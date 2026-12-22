@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    env,
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -8,7 +7,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use clap::Parser;
 use plestev::{
+    bench,
     config::ServiceConfig,
     controller::{
         OutletController, OutletReading, OutletState, SupplyReading, ValveDemand,
@@ -33,6 +34,20 @@ struct RuntimeSample {
     outlets: Vec<OutletReading>,
 }
 
+/// Runs the water-mixing service; the subcommands are bench tools for Modbus devices.
+#[derive(Debug, Parser)]
+#[command(version, about)]
+struct Cli {
+    /// Service configuration file.
+    #[arg(long, default_value = "/etc/plestev/config.toml")]
+    config: PathBuf,
+    /// Directory for persisted service state.
+    #[arg(long, default_value = "/var/lib/plestev")]
+    state_dir: PathBuf,
+    #[command(subcommand)]
+    command: Option<bench::Command>,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::registry()
@@ -43,28 +58,14 @@ async fn main() -> Result<()> {
         )
         .with(tracing_subscriber::fmt::layer())
         .init();
-    let (config_path, state_directory) = parse_args()?;
-    let config_text = fs::read_to_string(&config_path)
-        .with_context(|| format!("read configuration {}", config_path.display()))?;
-    let config = ServiceConfig::from_toml(&config_text)?;
-    run(config, state_directory).await
-}
-
-fn parse_args() -> Result<(PathBuf, PathBuf)> {
-    let mut args = env::args_os().skip(1);
-    let mut config = PathBuf::from("/etc/plestev/config.toml");
-    let mut state_directory = PathBuf::from("/var/lib/plestev");
-    while let Some(argument) = args.next() {
-        let value = args
-            .next()
-            .ok_or_else(|| anyhow!("argument {:?} requires a value", argument))?;
-        match argument.to_str() {
-            Some("--config") => config = PathBuf::from(value),
-            Some("--state-dir") => state_directory = PathBuf::from(value),
-            _ => bail!("unknown argument {:?}", argument),
-        }
+    let cli = Cli::parse();
+    if let Some(command) = cli.command {
+        return bench::run(command).await;
     }
-    Ok((config, state_directory))
+    let config_text = fs::read_to_string(&cli.config)
+        .with_context(|| format!("read configuration {}", cli.config.display()))?;
+    let config = ServiceConfig::from_toml(&config_text)?;
+    run(config, cli.state_dir).await
 }
 
 async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
@@ -474,4 +475,29 @@ async fn orderly_shutdown(
     }
     persist_faults_if_changed(state_path, controllers, persisted_faults)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn service_invocation_stays_compatible_and_bench_targets_are_exclusive() {
+        Cli::command().debug_assert();
+        let cli =
+            Cli::try_parse_from(["plestev", "--config", "/c.toml", "--state-dir", "/s"]).unwrap();
+        assert_eq!(
+            (cli.config, cli.state_dir, cli.command.is_none()),
+            (PathBuf::from("/c.toml"), PathBuf::from("/s"), true)
+        );
+        let move_to = |target: &[&str]| {
+            let base = ["plestev", "valve", "move", "--simulate", "--unit", "128"];
+            Cli::try_parse_from(base.iter().chain(target))
+        };
+        assert!(move_to(&["--to", "25"]).is_ok());
+        assert!(move_to(&["--raw", "2500"]).is_ok());
+        assert!(move_to(&[]).is_err());
+        assert!(move_to(&["--to", "25", "--raw", "2500"]).is_err());
+    }
 }

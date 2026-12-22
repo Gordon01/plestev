@@ -3,22 +3,27 @@ use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
+use plestev_devices::{
+    Device, Exception,
+    bus::{Branch, DeviceId, FlowmeterId, MAX_CHANNELS},
+    k24::K24Meter,
+    read_range,
+};
 use tokio::{
     net::{TcpListener, TcpStream},
     task::JoinHandle,
     time,
 };
 use tokio_modbus::{
-    ExceptionCode, Request, Response,
+    ExceptionCode, Request, Response, SlaveRequest,
     server::{Service, tcp::Server},
 };
 use tracing::{debug, warn};
 
-pub const UNIT_ID: u8 = 1;
 pub const SUPPLY_BASE: u16 = 0;
 pub const CHANNEL_BASE: u16 = 100;
 pub const CHANNEL_STRIDE: u16 = 10;
@@ -29,13 +34,6 @@ const DEFAULT_PRESSURE_KPA: f64 = 300.0;
 const MAX_BRANCH_FLOW_LPM: f64 = 10.0;
 const VALVE_FULL_SCALE: f64 = 1000.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ChannelReading {
-    pub hot_flow_lpm: f64,
-    pub cold_flow_lpm: f64,
-    pub mixed_temperature_c: f64,
-}
-
 #[derive(Clone, Debug)]
 pub struct PlantOptions {
     pub channels: usize,
@@ -44,8 +42,8 @@ pub struct PlantOptions {
 
 impl PlantOptions {
     pub fn validate(&self) -> Result<()> {
-        if self.channels == 0 || self.channels > 100 {
-            bail!("simulator channel count must be between 1 and 100");
+        if self.channels == 0 || self.channels > MAX_CHANNELS {
+            bail!("simulator channel count must be between 1 and {MAX_CHANNELS}");
         }
         if !self.capacity_lpm.is_finite() || self.capacity_lpm <= 0.0 {
             bail!("simulator capacity must be finite and positive");
@@ -60,6 +58,7 @@ impl PlantOptions {
 #[derive(Debug)]
 struct Plant {
     options: PlantOptions,
+    unix_time_s: f64,
     inlet_hot_c: f64,
     inlet_cold_c: f64,
     hot_pressure_kpa: f64,
@@ -67,37 +66,70 @@ struct Plant {
     channels: Vec<Actuator>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct Actuator {
     hot_command: u16,
     cold_command: u16,
     hot_position: f64,
     cold_position: f64,
-    reading: ChannelReading,
+    mixed_temperature_c: f64,
+    hot_flowmeter: K24Meter,
+    cold_flowmeter: K24Meter,
+}
+
+impl Actuator {
+    fn new(channel: usize) -> Result<Self> {
+        let meter = |branch| {
+            FlowmeterId::new(channel, branch)
+                .map(K24Meter::new)
+                .context("channel exceeds the flowmeter unit ID range")
+        };
+        Ok(Self {
+            hot_command: 0,
+            cold_command: 0,
+            hot_position: 0.0,
+            cold_position: 0.0,
+            mixed_temperature_c: DEFAULT_COLD_C,
+            hot_flowmeter: meter(Branch::Hot)?,
+            cold_flowmeter: meter(Branch::Cold)?,
+        })
+    }
 }
 
 impl Plant {
-    fn new(options: PlantOptions) -> Self {
-        Self {
-            channels: vec![
-                Actuator {
-                    reading: ChannelReading {
-                        mixed_temperature_c: DEFAULT_COLD_C,
-                        ..ChannelReading::default()
-                    },
-                    ..Actuator::default()
-                };
-                options.channels
-            ],
+    /// `unix_time_s` seeds the clock exposed by the flowmeters; the plant advances it itself.
+    fn new(options: PlantOptions, unix_time_s: f64) -> Result<Self> {
+        options.validate()?;
+        let channels = (0..options.channels)
+            .map(Actuator::new)
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            channels,
             options,
+            unix_time_s,
             inlet_hot_c: DEFAULT_HOT_C,
             inlet_cold_c: DEFAULT_COLD_C,
             hot_pressure_kpa: DEFAULT_PRESSURE_KPA,
             cold_pressure_kpa: DEFAULT_PRESSURE_KPA,
+        })
+    }
+
+    fn device_mut(&mut self, id: DeviceId) -> Option<&mut dyn Device> {
+        match id {
+            DeviceId::Controller => Some(self),
+            DeviceId::Flowmeter(id) => {
+                let channel = self.channels.get_mut(id.channel())?;
+                Some(match id.branch() {
+                    Branch::Hot => &mut channel.hot_flowmeter,
+                    Branch::Cold => &mut channel.cold_flowmeter,
+                })
+            }
         }
     }
 
     fn step(&mut self, elapsed_seconds: f64) {
+        self.unix_time_s += elapsed_seconds;
+        let unix_time = self.unix_time_s as u32;
         let position_step = (elapsed_seconds * 700.0).max(0.0);
         for channel in &mut self.channels {
             channel.hot_position = approach(
@@ -136,6 +168,12 @@ impl Plant {
         for (channel, (hot, cold)) in self.channels.iter_mut().zip(proposed) {
             let hot_flow = hot * shared_scale;
             let cold_flow = cold * shared_scale;
+            channel
+                .hot_flowmeter
+                .step(hot_flow, elapsed_seconds, unix_time);
+            channel
+                .cold_flowmeter
+                .step(cold_flow, elapsed_seconds, unix_time);
             let total = hot_flow + cold_flow;
             let measured_temperature = if total > 0.05 {
                 (hot_flow * self.inlet_hot_c + cold_flow * self.inlet_cold_c) / total
@@ -143,10 +181,8 @@ impl Plant {
                 self.inlet_cold_c
             };
             let alpha = (elapsed_seconds / 0.4).clamp(0.0, 1.0);
-            channel.reading.hot_flow_lpm = hot_flow;
-            channel.reading.cold_flow_lpm = cold_flow;
-            channel.reading.mixed_temperature_c +=
-                (measured_temperature - channel.reading.mixed_temperature_c) * alpha;
+            channel.mixed_temperature_c +=
+                (measured_temperature - channel.mixed_temperature_c) * alpha;
         }
     }
 
@@ -158,9 +194,7 @@ impl Plant {
         registers[3] = encode_pressure(self.cold_pressure_kpa);
         for (index, channel) in self.channels.iter().enumerate() {
             let base = usize::from(CHANNEL_BASE + index as u16 * CHANNEL_STRIDE);
-            registers[base] = encode_flow(channel.reading.hot_flow_lpm);
-            registers[base + 1] = encode_flow(channel.reading.cold_flow_lpm);
-            registers[base + 2] = encode_temperature(channel.reading.mixed_temperature_c);
+            registers[base] = encode_temperature(channel.mixed_temperature_c);
         }
         registers
     }
@@ -175,51 +209,6 @@ impl Plant {
         registers
     }
 
-    fn write_holding_registers(&mut self, address: u16, values: &[u16]) -> bool {
-        let Some(channel_index) = address
-            .checked_sub(CHANNEL_BASE)
-            .map(|offset| usize::from(offset / CHANNEL_STRIDE))
-        else {
-            return false;
-        };
-        let channel_base = CHANNEL_BASE + channel_index as u16 * CHANNEL_STRIDE;
-        if values.is_empty()
-            || values.len() > 2
-            || address < channel_base
-            || usize::from(address - channel_base) + values.len() > 2
-            || values.iter().any(|value| *value > 1000)
-        {
-            return false;
-        }
-        let Some(channel) = self.channels.get_mut(channel_index) else {
-            return false;
-        };
-        for (index, value) in values.iter().copied().enumerate() {
-            match address - channel_base + index as u16 {
-                0 => channel.hot_command = value,
-                1 => channel.cold_command = value,
-                _ => unreachable!("holding register range validated above"),
-            }
-        }
-        true
-    }
-
-    fn read_input_registers(
-        &self,
-        address: u16,
-        quantity: u16,
-    ) -> std::result::Result<Vec<u16>, ExceptionCode> {
-        self.read_map_range(address, quantity, 4, 3, &self.input_registers())
-    }
-
-    fn read_holding_registers(
-        &self,
-        address: u16,
-        quantity: u16,
-    ) -> std::result::Result<Vec<u16>, ExceptionCode> {
-        self.read_map_range(address, quantity, 0, 2, &self.holding_registers())
-    }
-
     fn read_map_range(
         &self,
         address: u16,
@@ -227,19 +216,57 @@ impl Plant {
         supply_registers: u16,
         channel_registers: u16,
         registers: &[u16],
-    ) -> std::result::Result<Vec<u16>, ExceptionCode> {
+    ) -> Result<Vec<u16>, Exception> {
         let end = address
             .checked_add(quantity)
-            .ok_or(ExceptionCode::IllegalDataAddress)?;
+            .ok_or(Exception::IllegalDataAddress)?;
         let supply_range = address < supply_registers && end <= supply_registers;
         let channel_range = (0..self.channels.len()).any(|index| {
             let base = CHANNEL_BASE + index as u16 * CHANNEL_STRIDE;
             address >= base && end <= base + channel_registers
         });
-        if quantity == 0 || (!supply_range && !channel_range) {
-            return Err(ExceptionCode::IllegalDataAddress);
+        if !supply_range && !channel_range {
+            return Err(Exception::IllegalDataAddress);
         }
         read_range(registers, address, quantity)
+    }
+}
+
+/// The unit-1 controller: supply readings, mixed temperatures and valve commands.
+impl Device for Plant {
+    fn read_input(&self, address: u16, quantity: u16) -> Result<Vec<u16>, Exception> {
+        self.read_map_range(address, quantity, 4, 1, &self.input_registers())
+    }
+
+    fn read_holding(&self, address: u16, quantity: u16) -> Result<Vec<u16>, Exception> {
+        self.read_map_range(address, quantity, 0, 2, &self.holding_registers())
+    }
+
+    fn write_registers(&mut self, address: u16, values: &[u16]) -> Result<(), Exception> {
+        let channel_index = address
+            .checked_sub(CHANNEL_BASE)
+            .map(|offset| usize::from(offset / CHANNEL_STRIDE))
+            .ok_or(Exception::IllegalDataAddress)?;
+        let channel_base = CHANNEL_BASE + channel_index as u16 * CHANNEL_STRIDE;
+        if values.is_empty()
+            || values.len() > 2
+            || usize::from(address - channel_base) + values.len() > 2
+            || values.iter().any(|value| *value > 1000)
+        {
+            return Err(Exception::IllegalDataAddress);
+        }
+        let channel = self
+            .channels
+            .get_mut(channel_index)
+            .ok_or(Exception::IllegalDataAddress)?;
+        for (index, value) in values.iter().copied().enumerate() {
+            match address - channel_base + index as u16 {
+                0 => channel.hot_command = value,
+                1 => channel.cold_command = value,
+                _ => unreachable!("holding register range validated above"),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -259,71 +286,49 @@ fn encode_pressure(kpa: f64) -> u16 {
     kpa.round().clamp(0.0, f64::from(u16::MAX)) as u16
 }
 
-fn encode_flow(lpm: f64) -> u16 {
-    (lpm * 10.0).round().clamp(0.0, f64::from(u16::MAX)) as u16
-}
-
 #[derive(Clone)]
 struct ModbusService(Arc<Mutex<Plant>>);
 
 impl Service for ModbusService {
-    type Request = Request<'static>;
+    type Request = SlaveRequest<'static>;
     type Response = Response;
     type Exception = ExceptionCode;
     type Future = Ready<std::result::Result<Response, ExceptionCode>>;
 
     fn call(&self, request: Self::Request) -> Self::Future {
-        let response = match request {
-            Request::ReadInputRegisters(address, quantity) => {
-                let plant = self.0.lock().expect("simulated plant mutex poisoned");
-                plant
-                    .read_input_registers(address, quantity)
-                    .map(Response::ReadInputRegisters)
-            }
-            Request::ReadHoldingRegisters(address, quantity) => {
-                let plant = self.0.lock().expect("simulated plant mutex poisoned");
-                plant
-                    .read_holding_registers(address, quantity)
-                    .map(Response::ReadHoldingRegisters)
-            }
-            Request::WriteSingleRegister(address, value) => {
-                let mut plant = self.0.lock().expect("simulated plant mutex poisoned");
-                if plant.write_holding_registers(address, &[value]) {
-                    Ok(Response::WriteSingleRegister(address, value))
-                } else {
-                    Err(ExceptionCode::IllegalDataAddress)
-                }
-            }
-            Request::WriteMultipleRegisters(address, values) => {
-                let mut plant = self.0.lock().expect("simulated plant mutex poisoned");
-                if plant.write_holding_registers(address, &values) {
-                    Ok(Response::WriteMultipleRegisters(
-                        address,
-                        values.len() as u16,
-                    ))
-                } else {
-                    Err(ExceptionCode::IllegalDataAddress)
-                }
-            }
-            _ => Err(ExceptionCode::IllegalFunction),
-        };
+        let SlaveRequest { slave, request } = request;
+        let mut plant = self.0.lock().expect("simulated plant mutex poisoned");
+        let response = DeviceId::from_unit_id(slave)
+            .and_then(|id| plant.device_mut(id))
+            .ok_or(ExceptionCode::GatewayTargetDevice)
+            .and_then(|device| dispatch(device, request).map_err(exception_code));
         ready(response)
     }
 }
 
-fn read_range(
-    registers: &[u16],
-    address: u16,
-    quantity: u16,
-) -> std::result::Result<Vec<u16>, ExceptionCode> {
-    let start = usize::from(address);
-    let end = start
-        .checked_add(usize::from(quantity))
-        .ok_or(ExceptionCode::IllegalDataAddress)?;
-    registers
-        .get(start..end)
-        .map(<[u16]>::to_vec)
-        .ok_or(ExceptionCode::IllegalDataAddress)
+fn dispatch(device: &mut dyn Device, request: Request<'_>) -> Result<Response, Exception> {
+    match request {
+        Request::ReadHoldingRegisters(address, quantity) => device
+            .read_holding(address, quantity)
+            .map(Response::ReadHoldingRegisters),
+        Request::ReadInputRegisters(address, quantity) => device
+            .read_input(address, quantity)
+            .map(Response::ReadInputRegisters),
+        Request::WriteSingleRegister(address, value) => device
+            .write_registers(address, &[value])
+            .map(|()| Response::WriteSingleRegister(address, value)),
+        Request::WriteMultipleRegisters(address, values) => device
+            .write_registers(address, &values)
+            .map(|()| Response::WriteMultipleRegisters(address, values.len() as u16)),
+        _ => Err(Exception::IllegalFunction),
+    }
+}
+
+fn exception_code(exception: Exception) -> ExceptionCode {
+    match exception {
+        Exception::IllegalFunction => ExceptionCode::IllegalFunction,
+        Exception::IllegalDataAddress => ExceptionCode::IllegalDataAddress,
+    }
 }
 
 pub struct Simulator {
@@ -335,12 +340,16 @@ pub struct Simulator {
 
 impl Simulator {
     pub async fn start(options: PlantOptions) -> Result<Self> {
-        options.validate()?;
+        let unix_time_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64();
+        let plant = Plant::new(options, unix_time_s)?;
         let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
             .await
             .context("bind loopback Modbus simulator")?;
         let address = listener.local_addr()?;
-        let state = Arc::new(Mutex::new(Plant::new(options)));
+        let state = Arc::new(Mutex::new(plant));
         let server_state = Arc::clone(&state);
         let server_task = tokio::spawn(async move {
             let server = Server::new(listener);
@@ -411,16 +420,6 @@ impl Simulator {
             .options
             .capacity_lpm = capacity_lpm;
     }
-
-    #[cfg(test)]
-    pub fn reading(&self, index: usize) -> Option<ChannelReading> {
-        self.state
-            .lock()
-            .expect("simulated plant mutex poisoned")
-            .channels
-            .get(index)
-            .map(|channel| channel.reading)
-    }
 }
 
 impl Drop for Simulator {
@@ -433,65 +432,95 @@ impl Drop for Simulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plestev_devices::k24::{INSTANTANEOUS_FLOW_RANGE, decode_flow_lpm, reg};
+
+    fn plant(channels: usize, capacity_lpm: f64) -> Plant {
+        Plant::new(
+            PlantOptions {
+                channels,
+                capacity_lpm,
+            },
+            1_000.0,
+        )
+        .unwrap()
+    }
+
+    fn flow_lpm(plant: &mut Plant, channel: usize, branch: Branch) -> f64 {
+        let id = DeviceId::Flowmeter(FlowmeterId::new(channel, branch).unwrap());
+        let range = INSTANTANEOUS_FLOW_RANGE;
+        let registers = plant
+            .device_mut(id)
+            .unwrap()
+            .read_holding(range.address, range.count)
+            .unwrap();
+        decode_flow_lpm(&registers).unwrap()
+    }
 
     #[test]
     fn input_registers_use_the_documented_fixed_point_encodings() {
         assert_eq!(encode_temperature(-1.2), (-12_i16) as u16);
         assert_eq!(encode_pressure(300.0), 300);
-        assert_eq!(encode_flow(7.5), 75);
     }
 
     #[test]
-    fn plant_register_layout_keeps_channels_at_ten_register_intervals() {
-        let mut plant = Plant::new(PlantOptions {
-            channels: 2,
-            capacity_lpm: 20.0,
-        });
-        plant.channels[0].reading = ChannelReading {
-            hot_flow_lpm: 2.0,
-            cold_flow_lpm: 3.0,
-            mixed_temperature_c: 35.5,
-        };
-        plant.channels[1].reading = ChannelReading {
-            hot_flow_lpm: 4.0,
-            cold_flow_lpm: 5.0,
-            mixed_temperature_c: 37.5,
-        };
+    fn plant_temperature_registers_keep_channels_at_ten_register_intervals() {
+        let mut plant = plant(2, 20.0);
+        plant.channels[0].mixed_temperature_c = 35.5;
+        plant.channels[1].mixed_temperature_c = 37.5;
         let registers = plant.input_registers();
-        assert_eq!(&registers[100..103], &[20, 30, 355]);
-        assert_eq!(&registers[110..113], &[40, 50, 375]);
+        assert_eq!(registers[100], 355);
+        assert_eq!(registers[110], 375);
+        assert!(plant.read_input(101, 1).is_err());
     }
 
     #[test]
     fn total_flow_is_limited_by_shared_capacity() {
-        let mut plant = Plant::new(PlantOptions {
-            channels: 2,
-            capacity_lpm: 4.0,
-        });
+        let mut plant = plant(2, 4.0);
         for channel in &mut plant.channels {
             channel.hot_command = 500;
             channel.cold_command = 500;
         }
         plant.step(2.0);
-        let total: f64 = plant
-            .channels
-            .iter()
-            .map(|channel| channel.reading.hot_flow_lpm + channel.reading.cold_flow_lpm)
+        let total: f64 = (0..2)
+            .flat_map(|channel| [(channel, Branch::Hot), (channel, Branch::Cold)])
+            .map(|(channel, branch)| flow_lpm(&mut plant, channel, branch))
             .sum();
         assert!((total - 4.0).abs() < 0.01);
     }
 
     #[test]
+    fn flowmeters_report_their_branch_flow_and_the_simulated_clock() {
+        let mut plant = plant(2, 40.0);
+        plant.write_registers(110, &[500, 300]).unwrap();
+        plant.step(2.5);
+        assert_eq!(flow_lpm(&mut plant, 0, Branch::Hot), 0.0);
+        assert_eq!(flow_lpm(&mut plant, 1, Branch::Hot), 5.0);
+        assert_eq!(flow_lpm(&mut plant, 1, Branch::Cold), 3.0);
+        let id = DeviceId::Flowmeter(FlowmeterId::new(1, Branch::Cold).unwrap());
+        let timestamp = plant
+            .device_mut(id)
+            .unwrap()
+            .read_holding(reg::TIMESTAMP as u16, 2)
+            .unwrap();
+        assert_eq!(timestamp, [0, 1002]);
+    }
+
+    #[test]
+    fn devices_missing_from_the_plant_are_not_addressable() {
+        let mut plant = plant(1, 10.0);
+        assert!(plant.device_mut(DeviceId::Controller).is_some());
+        let absent = FlowmeterId::new(1, Branch::Hot).unwrap();
+        assert!(plant.device_mut(DeviceId::Flowmeter(absent)).is_none());
+    }
+
+    #[test]
     fn invalid_ranges_and_valves_are_rejected_without_partial_writes() {
-        let mut plant = Plant::new(PlantOptions {
-            channels: 1,
-            capacity_lpm: 10.0,
-        });
-        assert!(plant.read_input_registers(4, 1).is_err());
-        assert!(plant.read_holding_registers(102, 1).is_err());
-        assert!(!plant.write_holding_registers(100, &[500, 1001]));
+        let mut plant = plant(1, 10.0);
+        assert!(plant.read_input(4, 1).is_err());
+        assert!(plant.read_holding(102, 1).is_err());
+        assert!(plant.write_registers(100, &[500, 1001]).is_err());
         assert_eq!(plant.holding_registers()[100..102], [0, 0]);
-        assert!(!plant.write_holding_registers(101, &[500, 300]));
+        assert!(plant.write_registers(101, &[500, 300]).is_err());
         assert_eq!(plant.holding_registers()[100..102], [0, 0]);
     }
 
@@ -505,7 +534,9 @@ mod tests {
         })
         .await
         .unwrap();
-        let mut client = tcp::connect_slave(simulator.address(), Slave(UNIT_ID))
+        let controller = DeviceId::Controller.unit_id();
+        let hot_meter = FlowmeterId::new(0, Branch::Hot).unwrap().unit_id();
+        let mut client = tcp::connect_slave(simulator.address(), Slave(controller))
             .await
             .unwrap();
         let supply = client.read_input_registers(0, 4).await.unwrap().unwrap();
@@ -524,5 +555,27 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(commands, vec![500, 300]);
+
+        client.set_slave(Slave(hot_meter));
+        let range = INSTANTANEOUS_FLOW_RANGE;
+        let deadline = time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let registers = client
+                .read_holding_registers(range.address, range.count)
+                .await
+                .unwrap()
+                .unwrap();
+            if decode_flow_lpm(&registers) == Some(5.0) {
+                break;
+            }
+            assert!(time::Instant::now() < deadline, "flow never settled");
+            time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let write = client.write_single_register(reg::ADDRESS as u16, 9).await;
+        assert_eq!(write.unwrap(), Err(ExceptionCode::IllegalFunction));
+        client.set_slave(Slave(hot_meter + 100));
+        let unknown = client.read_holding_registers(0, 1).await;
+        assert_eq!(unknown.unwrap(), Err(ExceptionCode::GatewayTargetDevice));
     }
 }

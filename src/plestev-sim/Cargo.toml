@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+plestev-devices = { path = "../plestev-devices" }
 tokio.workspace = true
 tokio-modbus.workspace = true
 tracing.workspace = true

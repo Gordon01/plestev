@@ -281,6 +281,7 @@ name = "plestev"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "plestev-devices",
  "plestev-sim",
  "rumqttc",
  "serde",
@@ -294,10 +295,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "plestev-devices"
+version = "0.1.0"
+
+[[package]]
 name = "plestev-sim"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "plestev-devices",
  "tokio",
  "tokio-modbus",
  "tracing",

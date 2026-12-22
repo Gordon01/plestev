@@ -7,20 +7,36 @@ devices. It is not suitable for controlling plumbing. Hardware maps, suitable
 independent hardware protections and a separate safety review are required
 before that boundary changes.
 
-Each configured outlet has a hot and cold proportional valve, a flowmeter on
-each branch and a mixed-water temperature probe. All channels share two inlet
-temperature and two inlet pressure sensors. The workspace includes
-`plestev-sim`, a multi-channel simulated supply, and a Modbus TCP client. Its
-example Modbus map is fictional and version 1:
+Each configured outlet has a hot and cold proportional valve, a K24 flowmeter
+on each branch and a mixed-water temperature probe. All channels share two
+inlet temperature and two inlet pressure sensors. `plestev-sim` models a
+multi-channel supply and K24 meters over a loopback Modbus TCP connection.
 
-| Register space | Address | Values | Encoding |
-| --- | ---: | --- | --- |
-| Input | 0-3 | Hot inlet temperature, cold inlet temperature, hot pressure, cold pressure | Signed 0.1 C; unsigned kPa |
-| Input | `100 + 10 * channel_index` through `+2` | Hot flow, cold flow, mixed temperature | Unsigned 0.1 L/min; signed 0.1 C |
-| Holding | `100 + 10 * channel_index` through `+1` | Hot and cold valve demand | 0-1000 per mille |
+The K24 datasheet specifies Modbus RTU over RS-485. The simulator uses Modbus
+TCP transport, but follows the K24 holding-register map and encodings; it does
+not emulate serial wiring or RTU CRC framing. The `plestev-devices` crate holds
+the transport-independent device layer shared by the simulator and the
+controller's client: the K24 register map and encodings, the `Device` trait the
+simulator serves, and the unit-ID plan. Each outlet's hot and cold meters use
+separate unit IDs, assigned from 2 in channel order (hot, then cold); a request
+to any other unit ID gets a gateway-target exception, and writes to a meter are
+rejected with Illegal Function.
+Instantaneous flow is read with function 03 from registers `0x0017-0x0018` as
+an unsigned big-endian 32-bit value in 0.01 L/min units. The simulator also
+provides the K24 cumulative-volume (shift accumulation and measured value equal
+the total, as no shift reset is simulated), one-minute average flow, timestamp,
+unit and identification registers described
+in the [K24 Modbus Protocol](./datasheets/K24%20Modbus%20Protocol.pdf). The
+meter's stated 0.1-50 L/min range and ±0.5% accuracy are in the
+[K24 Flowmeter datasheet](./datasheets/K24%20Micro%20Gear%20Flowmeter.pdf);
+the simulator models ideal readings and does not inject sensor error.
 
-Channels use zero-based indexes and Modbus unit ID 1. Only the listed address
-ranges are implemented. The simulator binds to `127.0.0.1` on an automatically
+The shared supply and valve/temperature map is simulation-specific: unit ID 1;
+input registers 0-3 contain hot/cold inlet temperatures and pressures (signed
+0.1 C and unsigned kPa), and input register `100 + 10 * channel_index` contains
+mixed temperature (signed 0.1 C). Holding registers at the same channel base
+and base + 1 contain hot/cold valve demand (0-1000 per mille). Channels use
+zero-based indexes. The simulator binds to `127.0.0.1` on an automatically
 assigned port; Plestev has no option to connect to another Modbus endpoint.
 
 ## Simulation profiles

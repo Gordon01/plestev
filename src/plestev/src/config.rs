@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::net::IpAddr;
 
 use anyhow::{Context, Result, bail};
+use plestev_devices::bus::MAX_CHANNELS;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -76,8 +77,8 @@ impl ServiceConfig {
 
     pub fn validate(&self) -> Result<()> {
         validate_id(&self.installation_id).context("invalid installation_id")?;
-        if self.outlets.is_empty() || self.outlets.len() > 100 {
-            bail!("configure between 1 and 100 outlets");
+        if self.outlets.is_empty() || self.outlets.len() > MAX_CHANNELS {
+            bail!("configure between 1 and {MAX_CHANNELS} outlets");
         }
         if self.mqtt.host.trim().is_empty() || self.mqtt.port == 0 {
             bail!("MQTT broker host and port must be configured");

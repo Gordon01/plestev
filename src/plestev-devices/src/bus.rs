@@ -1,15 +1,16 @@
 //! Unit-ID plan of the shared bus: the controller is unit 1, followed by one K24 flowmeter
-//! per branch (hot, then cold) of every channel.
+//! per branch (hot, then cold) of every channel, then the default valve addresses.
 
-pub const MAX_CHANNELS: usize = 100;
+pub const MAX_CHANNELS: usize = 63;
 
 const CONTROLLER_UNIT: u8 = 1;
 const FIRST_FLOWMETER_UNIT: u8 = 2;
-const MAX_UNIT: usize = 247;
+const FIRST_VALVE_UNIT: u8 = FIRST_FLOWMETER_UNIT + 2 * MAX_CHANNELS as u8;
+const MAX_VALVE_UNIT: usize = 254;
 
 const _: () = assert!(
-    FIRST_FLOWMETER_UNIT as usize + 2 * MAX_CHANNELS - 1 <= MAX_UNIT,
-    "every flowmeter needs a valid Modbus unit ID"
+    FIRST_VALVE_UNIT as usize + 2 * MAX_CHANNELS - 1 <= MAX_VALVE_UNIT,
+    "every default valve address must fit the A20-485 range 1-254"
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,9 +45,13 @@ impl FlowmeterId {
             Branch::Hot => 0,
             Branch::Cold => 1,
         };
-        // Lossless: MAX_CHANNELS bounds the result below MAX_UNIT (const-asserted above).
         FIRST_FLOWMETER_UNIT + (self.channel * 2 + branch) as u8
     }
+}
+
+pub fn default_valve_unit(channel: usize, branch: Branch) -> Option<u8> {
+    let meter = FlowmeterId::new(channel, branch)?;
+    Some(FIRST_VALVE_UNIT + (meter.unit_id() - FIRST_FLOWMETER_UNIT))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,5 +118,19 @@ mod tests {
         assert_eq!(DeviceId::from_unit_id(2 + 2 * MAX_CHANNELS as u8), None);
         assert_eq!(DeviceId::from_unit_id(255), None);
         assert_eq!(FlowmeterId::new(MAX_CHANNELS, Branch::Hot), None);
+    }
+
+    #[test]
+    fn default_valves_follow_the_meter_block_without_collisions() {
+        assert_eq!(default_valve_unit(0, Branch::Hot), Some(128));
+        assert_eq!(default_valve_unit(0, Branch::Cold), Some(129));
+        assert_eq!(default_valve_unit(62, Branch::Cold), Some(253));
+        assert_eq!(default_valve_unit(63, Branch::Hot), None);
+        for channel in 0..MAX_CHANNELS {
+            for branch in [Branch::Hot, Branch::Cold] {
+                let unit = default_valve_unit(channel, branch).unwrap();
+                assert_eq!(DeviceId::from_unit_id(unit), None);
+            }
+        }
     }
 }

@@ -9,7 +9,8 @@ use tokio_modbus::{
 
 use crate::controller::{OutletReading, SupplyReading, ValveDemand};
 use plestev_devices::{
-    bus::{Branch, DeviceId, FlowmeterId},
+    a20,
+    bus::{Branch, DeviceId, FlowmeterId, default_valve_unit},
     k24::{INSTANTANEOUS_FLOW_RANGE, decode_flow_lpm},
 };
 use plestev_sim::{CHANNEL_BASE, CHANNEL_STRIDE, SUPPLY_BASE};
@@ -131,11 +132,34 @@ impl ModbusAdapter {
     }
 
     pub async fn write_valves(&mut self, index: usize, demand: ValveDemand) -> Result<()> {
-        let address = channel_base(index)?;
-        let unit = DeviceId::Controller.unit_id();
-        self.transact(unit, "write simulated valve registers", async |context| {
+        let target = |branch, per_mille| -> Result<_> {
+            let unit =
+                default_valve_unit(index, branch).context("channel exceeds valve unit ID range")?;
+            let position =
+                a20::encode_per_mille(per_mille).context("valve demand exceeds 1000 per mille")?;
+            Ok((unit, position))
+        };
+        let (hot_unit, hot) = target(Branch::Hot, demand.hot_per_mille)?;
+        let (cold_unit, cold) = target(Branch::Cold, demand.cold_per_mille)?;
+        let hot_result = self.write_valve(hot_unit, hot).await;
+        if hot_result.is_err() && (hot != 0 || cold != 0) {
+            return hot_result;
+        }
+        // A close request should reach the cold valve even if the hot valve didn't respond.
+        let cold_result = self.write_valve(cold_unit, cold).await;
+        match (hot_result, cold_result) {
+            (Err(hot), Err(cold)) => {
+                Err(hot.context(format!("both valve writes failed; cold: {cold:#}")))
+            }
+            (hot, cold) => hot.and(cold),
+        }
+    }
+
+    async fn write_valve(&mut self, unit: u8, position: u16) -> Result<()> {
+        let what = format!("write A20-485 position on unit {unit}");
+        self.transact(unit, &what, async |context| {
             context
-                .write_multiple_registers(address, &[demand.hot_per_mille, demand.cold_per_mille])
+                .write_single_register(a20::POSITION_SETTING, position)
                 .await
         })
         .await
@@ -204,17 +228,46 @@ mod tests {
         };
         assert_eq!(readings.len(), 1);
 
-        let mut client =
-            tcp::connect_slave(simulator.address(), Slave(DeviceId::Controller.unit_id()))
+        let mut client = tcp::connect_slave(simulator.address(), Slave(128))
+            .await
+            .unwrap();
+        for (unit, position) in [(128, 5000), (129, 2500)] {
+            client.set_slave(Slave(unit));
+            let registers = client.read_holding_registers(1, 3).await.unwrap().unwrap();
+            assert_eq!(&registers[..2], &[position, 0]);
+            assert!(registers[2].abs_diff(position) <= 10);
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_still_reaches_the_cold_valve_if_the_hot_unit_is_missing() {
+        let simulator = Simulator::start(PlantOptions {
+            channels: 1,
+            capacity_lpm: 16.0,
+        })
+        .await
+        .unwrap();
+        let mut client = tcp::connect_slave(simulator.address(), Slave(128))
+            .await
+            .unwrap();
+        client.write_single_register(0, 254).await.unwrap().unwrap();
+        client.set_slave(Slave(129));
+        client
+            .write_single_register(1, 5000)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut adapter = ModbusAdapter::new(simulator.address(), 1);
+        assert!(
+            adapter
+                .write_valves(0, ValveDemand::default())
                 .await
-                .unwrap();
+                .is_err()
+        );
         assert_eq!(
-            client
-                .read_holding_registers(CHANNEL_BASE, 2)
-                .await
-                .unwrap()
-                .unwrap(),
-            vec![500, 250]
+            client.read_holding_registers(1, 1).await.unwrap().unwrap(),
+            [0]
         );
     }
 }

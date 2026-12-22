@@ -4,6 +4,7 @@
 //! sockets or Modbus framing. The simulator serves these devices; the controller's client
 //! uses the same constants and decoders to talk to them.
 
+pub mod a20;
 pub mod bus;
 pub mod k24;
 pub mod words;
@@ -12,6 +13,7 @@ pub mod words;
 pub enum Exception {
     IllegalFunction,
     IllegalDataAddress,
+    IllegalDataValue,
 }
 
 /// A Modbus slave. Unsupported functions answer [`Exception::IllegalFunction`].

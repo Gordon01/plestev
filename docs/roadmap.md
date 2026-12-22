@@ -28,11 +28,15 @@ matters and what it is waiting for.
    move the valve until flow readings are reliable.
 5. **Calibration.** Add a `calibrate` command that steps a valve through its
    range and records flow from its branch meter, producing a position-to-flow
-   curve. It must close the valve when it finishes, on any error and on
-   Ctrl+C.
+   curve. Sweep up and down to measure hysteresis, average the readings at
+   each step, fit a monotone curve, and record the dead zone and maximum flow
+   in a TOML file the service can load. It must close the valve when it
+   finishes, on any error and on Ctrl+C. A configurable valve travel time in
+   the simulator keeps its tests fast.
 6. **Hardware-in-the-loop tests.** Run the bench tests against real devices
    when `PLESTEV_HIL_ENDPOINT`, `PLESTEV_HIL_VALVE` and
-   `PLESTEV_HIL_FLOWMETER` are set, and skip them otherwise.
+   `PLESTEV_HIL_FLOWMETER` are set, and skip them otherwise: decode a probe,
+   move the valve to 30 % and see the feedback follow, then close it.
 
 ## Hardware and control
 

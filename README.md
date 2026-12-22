@@ -11,6 +11,8 @@ Each configured outlet has a hot and cold proportional valve, a K24 flowmeter
 on each branch and a mixed-water temperature probe. All channels share two
 inlet temperature and two inlet pressure sensors. `plestev-sim` models a
 multi-channel supply and K24 meters over a loopback Modbus TCP connection.
+See the [hardware inventory and logical topology](docs/hardware.md) for the
+documented device models and intended TCP-to-RTU gateway boundary.
 
 The K24 datasheet specifies Modbus RTU over RS-485. The simulator uses Modbus
 TCP transport, but follows the K24 holding-register map and encodings; it does

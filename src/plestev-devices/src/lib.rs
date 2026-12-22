@@ -21,6 +21,9 @@ pub enum Exception {
     IllegalFunction,
     IllegalDataAddress,
     IllegalDataValue,
+    /// Not a Modbus exception: the device drops the request and the client times out, as the
+    /// hardware does for some requests.
+    NoReply,
 }
 
 /// A Modbus slave. Unsupported functions answer [`Exception::IllegalFunction`].
@@ -33,8 +36,14 @@ pub trait Device {
         Err(Exception::IllegalFunction)
     }
 
+    /// Function 16.
     fn write_registers(&mut self, _address: u16, _values: &[u16]) -> Result<(), Exception> {
         Err(Exception::IllegalFunction)
+    }
+
+    /// Function 6.
+    fn write_register(&mut self, address: u16, value: u16) -> Result<(), Exception> {
+        self.write_registers(address, &[value])
     }
 }
 

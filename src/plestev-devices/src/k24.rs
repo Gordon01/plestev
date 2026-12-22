@@ -1,6 +1,8 @@
 //! K24 micro gear flowmeter (Modbus RTU registers, see `datasheets/K24 Modbus Protocol.pdf`).
 //!
-//! Only the read side of the map is modelled; the meter rejects writes.
+//! Only the read side of the map is modelled: the simulated meter rejects writes, while real
+//! meters accept them on the R/W registers. Like the meter on the bench, it reports flow per
+//! hour and does not answer reads of more than [`MAX_READ`] registers.
 
 use crate::{
     Device, Exception, RegisterRange,
@@ -25,19 +27,27 @@ pub mod reg {
     pub const CORRECTION_PULSE: usize = 0x14;
     pub const TIMESTAMP: usize = 0x15;
     pub const INSTANTANEOUS_FLOW: usize = 0x17;
+    /// [`super::TIME_UNIT_MINUTE`] or [`super::TIME_UNIT_HOUR`] for both flow rates.
+    pub const TIME_UNIT: usize = 0x19;
     pub const COUNT: usize = 0x1a;
 }
 
-/// Where a client reads the instantaneous flow rate.
+pub const TIME_UNIT_MINUTE: u16 = 0;
+pub const TIME_UNIT_HOUR: u16 = 1;
+
+/// The longest read a meter answers; a longer one gets no reply.
+pub const MAX_READ: u16 = 25;
+
+/// Instantaneous flow and its time unit, for [`decode_flow_lpm`].
 pub const INSTANTANEOUS_FLOW_RANGE: RegisterRange = RegisterRange {
     address: reg::INSTANTANEOUS_FLOW as u16,
-    count: 2,
+    count: (reg::COUNT - reg::INSTANTANEOUS_FLOW) as u16,
 };
 
-/// The whole modelled map, for [`Snapshot::decode`].
-pub const SNAPSHOT_RANGE: RegisterRange = RegisterRange {
+/// Everything before the instantaneous flow; the datasheet's own multi-register example.
+pub const INFO_RANGE: RegisterRange = RegisterRange {
     address: 0,
-    count: reg::COUNT as u16,
+    count: reg::INSTANTANEOUS_FLOW as u16,
 };
 
 /// Every modelled register of one meter, decoded. Totals assume the litre unit (code 3).
@@ -57,15 +67,23 @@ pub struct Snapshot {
     pub correction_pulse: u16,
     pub timestamp: u32,
     pub flow_lpm: f64,
+    pub time_unit: u16,
 }
 
 impl Snapshot {
-    /// Decodes a [`SNAPSHOT_RANGE`] read.
-    pub fn decode(registers: &[u16]) -> Option<Self> {
-        let registers = <&[u16; reg::COUNT]>::try_from(registers).ok()?;
+    /// Decodes an [`INFO_RANGE`] read and an [`INSTANTANEOUS_FLOW_RANGE`] read.
+    pub fn decode(info: &[u16], flow: &[u16]) -> Option<Self> {
+        if info.len() != INFO_RANGE.count.into()
+            || flow.len() != INSTANTANEOUS_FLOW_RANGE.count.into()
+        {
+            return None;
+        }
+        let registers = [info, flow].concat();
+        let time_unit = registers[reg::TIME_UNIT];
+        let minutes_per_unit = minutes_per_time_unit(time_unit)?;
         let u32_at = |address: usize| read_u32([registers[address], registers[address + 1]]);
         let liters = |address| f64::from(u32_at(address)) / TOTAL_SCALE;
-        let lpm = |address| f64::from(u32_at(address)) / FLOW_SCALE;
+        let lpm = |address| f64::from(u32_at(address)) / FLOW_SCALE / minutes_per_unit;
         Some(Self {
             address: registers[reg::ADDRESS],
             baud_rate: u32_at(reg::BAUD_RATE),
@@ -81,7 +99,16 @@ impl Snapshot {
             correction_pulse: registers[reg::CORRECTION_PULSE],
             timestamp: u32_at(reg::TIMESTAMP),
             flow_lpm: lpm(reg::INSTANTANEOUS_FLOW),
+            time_unit,
         })
+    }
+}
+
+fn minutes_per_time_unit(time_unit: u16) -> Option<f64> {
+    match time_unit {
+        TIME_UNIT_MINUTE => Some(1.0),
+        TIME_UNIT_HOUR => Some(60.0),
+        _ => None,
     }
 }
 
@@ -94,15 +121,17 @@ const AVERAGE_WINDOW_S: f64 = 60.0;
 const BAUD_RATE: u32 = 9600;
 const PRODUCT_INFO: u32 = 0x0114_2c01;
 const HARDWARE_INFO: u32 = 0x0114_0304;
-const SOFTWARE_INFO: u32 = 0x2c01_1500;
+const SOFTWARE_INFO: u32 = 0x1c01_1500;
 const UNIT_LITERS: u16 = 3;
 const COEFFICIENT: u16 = 1000;
 const CORRECTION_PULSE: u16 = 5000;
+const TIME_UNIT: u16 = TIME_UNIT_HOUR;
 
-/// Decodes an instantaneous flow read (`INSTANTANEOUS_FLOW_RANGE`) into litres per minute.
+/// Decodes an [`INSTANTANEOUS_FLOW_RANGE`] read into litres per minute; `None` for an
+/// undocumented time unit.
 pub fn decode_flow_lpm(registers: &[u16]) -> Option<f64> {
-    let words = <[u16; 2]>::try_from(registers).ok()?;
-    Some(f64::from(read_u32(words)) / FLOW_SCALE)
+    let [high, low, time_unit] = <[u16; 3]>::try_from(registers).ok()?;
+    Some(f64::from(read_u32([high, low])) / FLOW_SCALE / minutes_per_time_unit(time_unit)?)
 }
 
 /// An ideal K24: no sensor error, and no shift reset, so shift accumulation and the measured
@@ -150,26 +179,28 @@ impl K24Meter {
         for address in [reg::MEASURED_VALUE, reg::SHIFT_TOTAL, reg::TOTAL] {
             write_u32(&mut registers, address, total);
         }
+        let per_time_unit = minutes_per_time_unit(TIME_UNIT).expect("documented time unit");
+        let flow = |lpm: f64| scaled_u32(lpm * per_time_unit, FLOW_SCALE, MAX_FLOW_VALUE);
         write_u32(
             &mut registers,
             reg::AVERAGE_FLOW,
-            scaled_u32(self.average_flow_lpm, FLOW_SCALE, MAX_FLOW_VALUE),
+            flow(self.average_flow_lpm),
         );
         registers[reg::UNIT] = UNIT_LITERS;
         registers[reg::COEFFICIENT] = COEFFICIENT;
         registers[reg::CORRECTION_PULSE] = CORRECTION_PULSE;
         write_u32(&mut registers, reg::TIMESTAMP, self.unix_time);
-        write_u32(
-            &mut registers,
-            reg::INSTANTANEOUS_FLOW,
-            scaled_u32(self.flow_lpm, FLOW_SCALE, MAX_FLOW_VALUE),
-        );
+        write_u32(&mut registers, reg::INSTANTANEOUS_FLOW, flow(self.flow_lpm));
+        registers[reg::TIME_UNIT] = TIME_UNIT;
         registers
     }
 }
 
 impl Device for K24Meter {
     fn read_holding(&self, address: u16, quantity: u16) -> Result<Vec<u16>, Exception> {
+        if quantity > MAX_READ {
+            return Err(Exception::NoReply);
+        }
         read_range(&self.registers(), address, quantity)
     }
 }
@@ -187,6 +218,15 @@ mod tests {
         meter.read_holding(address as u16, quantity).unwrap()
     }
 
+    fn snapshot(meter: &K24Meter) -> Snapshot {
+        let read = |range: RegisterRange| read(meter, range.address.into(), range.count);
+        Snapshot::decode(&read(INFO_RANGE), &read(INSTANTANEOUS_FLOW_RANGE)).unwrap()
+    }
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-3, "{actual} != {expected}");
+    }
+
     #[test]
     fn registers_use_the_datasheet_encodings() {
         let mut meter = meter();
@@ -198,7 +238,11 @@ mod tests {
         for address in [reg::MEASURED_VALUE, reg::SHIFT_TOTAL, reg::TOTAL] {
             assert_eq!(read(&meter, address, 2), [0, 1135]);
         }
-        assert_eq!(read(&meter, reg::INSTANTANEOUS_FLOW, 2), [0, 227]);
+        // 2.27 L/min is 136.2 L/h, two decimals.
+        assert_eq!(
+            read(&meter, reg::INSTANTANEOUS_FLOW, 3),
+            [0, 13620, TIME_UNIT_HOUR]
+        );
         assert_eq!(
             read(&meter, reg::TIMESTAMP, 2),
             [(1_700_000_000_u32 >> 16) as u16, 1_700_000_000_u32 as u16]
@@ -206,31 +250,55 @@ mod tests {
     }
 
     #[test]
-    fn flow_reads_decode_to_litres_per_minute() {
+    fn flow_reads_decode_to_litres_per_minute_in_either_time_unit() {
+        // The datasheet example, 0x000000E3, is 2.27 per time unit.
+        assert_eq!(decode_flow_lpm(&[0, 227, TIME_UNIT_MINUTE]), Some(2.27));
+        assert_close(decode_flow_lpm(&[0, 13620, TIME_UNIT_HOUR]).unwrap(), 2.27);
+        assert_eq!(decode_flow_lpm(&[0, 227, 2]), None);
+        assert_eq!(decode_flow_lpm(&[0, 227]), None);
         let mut meter = meter();
         meter.step(12.34, 1.0, 0);
         let range = INSTANTANEOUS_FLOW_RANGE;
         let registers = meter.read_holding(range.address, range.count).unwrap();
-        assert_eq!(decode_flow_lpm(&registers), Some(12.34));
-        assert_eq!(decode_flow_lpm(&registers[..1]), None);
+        assert_close(decode_flow_lpm(&registers).unwrap(), 12.34);
     }
 
     #[test]
-    fn snapshot_decodes_the_whole_map() {
+    fn snapshot_decodes_both_reads() {
         let mut meter = meter();
         meter.step(2.27, 30.0, 1_700_000_000);
-        let range = SNAPSHOT_RANGE;
-        let registers = meter.read_holding(range.address, range.count).unwrap();
-        let snapshot = Snapshot::decode(&registers).unwrap();
+        let snapshot = snapshot(&meter);
         assert_eq!(
             (snapshot.address, snapshot.baud_rate, snapshot.unit),
             (5, 9600, 3)
         );
         assert_eq!(snapshot.product_info, PRODUCT_INFO);
         assert_eq!(snapshot.total_liters, 1.135);
-        assert_eq!(snapshot.flow_lpm, 2.27);
+        assert_close(snapshot.flow_lpm, 2.27);
         assert_eq!(snapshot.timestamp, 1_700_000_000);
-        assert_eq!(Snapshot::decode(&registers[1..]), None);
+        assert_eq!(Snapshot::decode(&[0; 22], &[0, 0, TIME_UNIT_HOUR]), None);
+        assert_eq!(Snapshot::decode(&[0; 23], &[0, 0, 2]), None);
+    }
+
+    #[test]
+    fn snapshot_decodes_the_bench_meter() {
+        let info = [
+            51, 0, 9600, 276, 11265, 276, 772, 7169, 5376, 0, 0, 0, 0, 0, 1248, 0, 0, 0, 3, 1000,
+            10000, 27170, 20693,
+        ];
+        let snapshot = Snapshot::decode(&info, &[0, 0, TIME_UNIT_HOUR]).unwrap();
+        assert_eq!((snapshot.address, snapshot.baud_rate), (51, 9600));
+        assert_eq!(
+            [
+                snapshot.product_info,
+                snapshot.hardware_info,
+                snapshot.software_info
+            ],
+            [PRODUCT_INFO, HARDWARE_INFO, SOFTWARE_INFO]
+        );
+        assert_eq!(snapshot.total_liters, 1.248);
+        assert_eq!(snapshot.correction_pulse, 10000);
+        assert_eq!(snapshot.flow_lpm, 0.0);
     }
 
     #[test]
@@ -239,17 +307,19 @@ mod tests {
         for _ in 0..60 {
             meter.step(10.0, 1.0, 0);
         }
-        let average = read(&meter, reg::AVERAGE_FLOW, 2)[1];
-        assert!((600..650).contains(&average), "average was {average}");
+        let average = snapshot(&meter).average_flow_lpm;
+        assert!((6.0..6.5).contains(&average), "average was {average}");
         for _ in 0..600 {
             meter.step(10.0, 1.0, 0);
         }
-        assert_eq!(read(&meter, reg::AVERAGE_FLOW, 2)[1], 1000);
+        assert_close(snapshot(&meter).average_flow_lpm, 10.0);
     }
 
     #[test]
-    fn out_of_range_reads_and_writes_are_rejected() {
+    fn long_reads_get_no_reply_and_out_of_range_requests_are_rejected() {
         let mut meter = meter();
+        assert_eq!(meter.read_holding(0, MAX_READ).map(|r| r.len()), Ok(25));
+        assert_eq!(meter.read_holding(0, MAX_READ + 1), Err(Exception::NoReply));
         assert_eq!(
             meter.read_holding(reg::COUNT as u16 - 1, 2),
             Err(Exception::IllegalDataAddress)

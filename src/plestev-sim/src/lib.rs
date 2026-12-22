@@ -134,13 +134,13 @@ impl Plant {
             .flat_map(|channel| [&mut channel.hot_valve, &mut channel.cold_valve])
     }
 
-    fn serve(&mut self, unit: u8, request: Request<'_>) -> Result<Response, ExceptionCode> {
+    /// `Ok(None)` sends no reply.
+    fn serve(&mut self, unit: u8, request: Request<'_>) -> Result<Option<Response>, ExceptionCode> {
         if let Some(device) = DeviceId::from_unit_id(unit).and_then(|id| self.device_mut(id)) {
-            return dispatch(device, request).map_err(exception_code);
+            return dispatch(device, request);
         }
 
         let new_address = match &request {
-            Request::WriteSingleRegister(a20::ADDRESS, value) => Some(*value),
             Request::WriteMultipleRegisters(a20::ADDRESS, values) => values.first().copied(),
             _ => None,
         };
@@ -158,8 +158,10 @@ impl Plant {
         if address_in_use {
             return Err(ExceptionCode::IllegalDataValue);
         }
-        let response = dispatch(valve, request).map_err(exception_code)?;
-        valve.mark_contact();
+        let response = dispatch(valve, request)?;
+        if response.is_some() {
+            valve.mark_contact();
+        }
         Ok(response)
     }
 
@@ -253,9 +255,9 @@ struct ModbusService(Arc<Mutex<Plant>>);
 
 impl Service for ModbusService {
     type Request = SlaveRequest<'static>;
-    type Response = Response;
+    type Response = Option<Response>;
     type Exception = ExceptionCode;
-    type Future = Ready<std::result::Result<Response, ExceptionCode>>;
+    type Future = Ready<std::result::Result<Option<Response>, ExceptionCode>>;
 
     fn call(&self, request: Self::Request) -> Self::Future {
         let SlaveRequest { slave, request } = request;
@@ -264,8 +266,11 @@ impl Service for ModbusService {
     }
 }
 
-fn dispatch(device: &mut dyn Device, request: Request<'_>) -> Result<Response, Exception> {
-    match request {
+fn dispatch(
+    device: &mut dyn Device,
+    request: Request<'_>,
+) -> Result<Option<Response>, ExceptionCode> {
+    let result = match request {
         Request::ReadHoldingRegisters(address, quantity) => device
             .read_holding(address, quantity)
             .map(Response::ReadHoldingRegisters),
@@ -273,20 +278,19 @@ fn dispatch(device: &mut dyn Device, request: Request<'_>) -> Result<Response, E
             .read_input(address, quantity)
             .map(Response::ReadInputRegisters),
         Request::WriteSingleRegister(address, value) => device
-            .write_registers(address, &[value])
+            .write_register(address, value)
             .map(|()| Response::WriteSingleRegister(address, value)),
         Request::WriteMultipleRegisters(address, values) => device
             .write_registers(address, &values)
             .map(|()| Response::WriteMultipleRegisters(address, values.len() as u16)),
         _ => Err(Exception::IllegalFunction),
-    }
-}
-
-fn exception_code(exception: Exception) -> ExceptionCode {
-    match exception {
-        Exception::IllegalFunction => ExceptionCode::IllegalFunction,
-        Exception::IllegalDataAddress => ExceptionCode::IllegalDataAddress,
-        Exception::IllegalDataValue => ExceptionCode::IllegalDataValue,
+    };
+    match result {
+        Ok(response) => Ok(Some(response)),
+        Err(Exception::NoReply) => Ok(None),
+        Err(Exception::IllegalFunction) => Err(ExceptionCode::IllegalFunction),
+        Err(Exception::IllegalDataAddress) => Err(ExceptionCode::IllegalDataAddress),
+        Err(Exception::IllegalDataValue) => Err(ExceptionCode::IllegalDataValue),
     }
 }
 
@@ -534,7 +538,7 @@ mod tests {
         for occupied in [controller, hot_meter, 129] {
             assert_eq!(
                 client
-                    .write_single_register(0, u16::from(occupied))
+                    .write_multiple_registers(0, &[u16::from(occupied)])
                     .await
                     .unwrap(),
                 Err(ExceptionCode::IllegalDataValue)
@@ -576,5 +580,15 @@ mod tests {
         client.set_slave(Slave(hot_meter + 100));
         let unknown = client.read_holding_registers(0, 1).await;
         assert_eq!(unknown.unwrap(), Err(ExceptionCode::GatewayTargetDevice));
+
+        client.set_slave(Slave(254));
+        let ignored = time::timeout(
+            Duration::from_millis(200),
+            client.write_single_register(a20::POSITION_SETTING, 0),
+        );
+        assert!(
+            ignored.await.is_err(),
+            "function 6 to a valve must get no reply"
+        );
     }
 }

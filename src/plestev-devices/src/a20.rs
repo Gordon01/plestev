@@ -1,4 +1,10 @@
 //! A20-485 proportional valve, Version C holding registers.
+//!
+//! Behaviour seen on real valves that the register map does not mention:
+//! - Writes work only through function 16; function 6 gets no reply on any register.
+//! - The target reads [`UNSET_TARGET`] until it is first written (observed at first contact
+//!   and again after a gateway reboot).
+//! - Feedback is signed: a closed valve reads a few counts below zero.
 
 use crate::{Device, Exception, RegisterRange};
 
@@ -23,6 +29,8 @@ pub const LOSS_RANGE: RegisterRange = RegisterRange {
 
 /// Position registers span 0-10,000 for 0-100 %.
 pub const FULL_SCALE: u16 = 10_000;
+/// What the target register holds before the first write.
+pub const UNSET_TARGET: u16 = 0x8000;
 const FULL_TRAVEL_SECONDS: f64 = 7.0;
 
 pub fn encode_per_mille(position: u16) -> Option<u16> {
@@ -35,9 +43,14 @@ pub fn encode_percent(percent: f64) -> Option<u16> {
         .then(|| (percent * f64::from(FULL_SCALE) / 100.0).round() as u16)
 }
 
-/// `None` for raw values outside the documented scale.
+/// Decodes a target; `None` for raw values outside the documented scale.
 pub fn decode_percent(raw: u16) -> Option<f64> {
     (raw <= FULL_SCALE).then(|| f64::from(raw) * 100.0 / f64::from(FULL_SCALE))
+}
+
+/// Decodes the signed feedback register.
+pub fn feedback_percent(feedback: i16) -> f64 {
+    f64::from(feedback) * 100.0 / f64::from(FULL_SCALE)
 }
 
 /// A [`STATUS_RANGE`] read, raw so that out-of-spec values stay visible.
@@ -46,7 +59,7 @@ pub struct Status {
     pub address: u16,
     pub target: u16,
     pub error: u16,
-    pub feedback: u16,
+    pub feedback: i16,
 }
 
 impl Status {
@@ -56,7 +69,7 @@ impl Status {
             address,
             target,
             error,
-            feedback,
+            feedback: feedback as i16,
         })
     }
 }
@@ -64,7 +77,7 @@ impl Status {
 #[derive(Debug)]
 pub struct Valve {
     unit: u8,
-    target: u16,
+    target: Option<u16>,
     position: f64,
     stalled: bool,
     loss_delay: u16,
@@ -76,7 +89,7 @@ impl Valve {
     pub fn new(unit: u8) -> Option<Self> {
         (1..=254).contains(&unit).then_some(Self {
             unit,
-            target: 0,
+            target: None,
             position: 0.0,
             stalled: false,
             loss_delay: 0,
@@ -102,7 +115,7 @@ impl Valve {
             let until_loss = (f64::from(self.loss_delay) - self.idle_seconds).max(0.0);
             if elapsed_seconds >= until_loss {
                 self.move_for(until_loss);
-                self.target = self.loss_target;
+                self.target = Some(self.loss_target);
                 self.idle_seconds = f64::from(self.loss_delay);
                 self.move_for(elapsed_seconds - until_loss);
                 return;
@@ -113,18 +126,18 @@ impl Valve {
     }
 
     fn move_for(&mut self, seconds: f64) {
-        if !self.stalled {
+        if let Some(target) = self.target.filter(|_| !self.stalled) {
             let limit = f64::from(FULL_SCALE) * (seconds / FULL_TRAVEL_SECONDS);
-            self.position += (f64::from(self.target) - self.position).clamp(-limit, limit);
+            self.position += (f64::from(target) - self.position).clamp(-limit, limit);
         }
     }
 
     fn register(&self, address: u16) -> Result<u16, Exception> {
         match address {
             ADDRESS => Ok(u16::from(self.unit)),
-            POSITION_SETTING => Ok(self.target),
+            POSITION_SETTING => Ok(self.target.unwrap_or(UNSET_TARGET)),
             ERROR_STATUS => Ok(u16::from(self.stalled)),
-            POSITION_FEEDBACK => Ok(self.position.round() as u16),
+            POSITION_FEEDBACK => Ok(self.position.round() as i16 as u16),
             COMMUNICATION_LOSS_DELAY => Ok(self.loss_delay),
             COMMUNICATION_LOSS_ACTION => Ok(self.loss_target),
             _ => Err(Exception::IllegalDataAddress),
@@ -168,7 +181,7 @@ impl Device for Valve {
         for (register, value) in writes {
             match register {
                 ADDRESS => self.unit = value as u8,
-                POSITION_SETTING => self.target = value,
+                POSITION_SETTING => self.target = Some(value),
                 ERROR_STATUS => self.stalled = value == 1,
                 COMMUNICATION_LOSS_DELAY => self.loss_delay = value,
                 COMMUNICATION_LOSS_ACTION => self.loss_target = value,
@@ -177,6 +190,10 @@ impl Device for Valve {
         }
         self.mark_contact();
         Ok(())
+    }
+
+    fn write_register(&mut self, _address: u16, _value: u16) -> Result<(), Exception> {
+        Err(Exception::NoReply)
     }
 }
 
@@ -206,7 +223,7 @@ mod tests {
         valve.step(1.5);
         valve.mark_contact();
         valve.step(1.5);
-        assert_eq!(valve.read_holding(1, 1), Ok(vec![0]));
+        assert_eq!(valve.read_holding(1, 1), Ok(vec![UNSET_TARGET]));
         valve.step(1.2);
         assert_eq!(valve.read_holding(1, 3), Ok(vec![5000, 0, 1000]));
         valve.write_registers(0x0010, &[0]).unwrap();
@@ -224,6 +241,27 @@ mod tests {
     }
 
     #[test]
+    fn feedback_is_signed_like_a_closed_valve_on_hardware() {
+        let status = Status::decode(&[71, 0, 0, 65520]).unwrap();
+        assert_eq!(status.feedback, -16);
+        assert_eq!(feedback_percent(status.feedback), -0.16);
+    }
+
+    #[test]
+    fn unset_target_holds_position_and_function_6_gets_no_reply() {
+        let mut valve = Valve::new(71).unwrap();
+        valve.step(10.0);
+        assert_eq!(valve.read_holding(1, 3), Ok(vec![UNSET_TARGET, 0, 0]));
+        assert_eq!(
+            valve.write_register(POSITION_SETTING, 5000),
+            Err(Exception::NoReply)
+        );
+        valve.write_registers(POSITION_SETTING, &[5000]).unwrap();
+        valve.step(10.0);
+        assert_eq!(valve.read_holding(1, 3), Ok(vec![5000, 0, 5000]));
+    }
+
+    #[test]
     fn invalid_writes_do_not_modify_the_valve() {
         let mut valve = Valve::new(128).unwrap();
         assert_eq!(
@@ -238,7 +276,7 @@ mod tests {
             valve.write_registers(0, &[255]),
             Err(Exception::IllegalDataValue)
         );
-        assert_eq!(valve.read_holding(0, 4), Ok(vec![128, 0, 0, 0]));
+        assert_eq!(valve.read_holding(0, 4), Ok(vec![128, UNSET_TARGET, 0, 0]));
         assert_eq!(valve.read_holding(3, 2), Err(Exception::IllegalDataAddress));
     }
 }

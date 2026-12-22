@@ -162,12 +162,19 @@ impl Bus {
 
     pub async fn read_flow_lpm(&mut self, unit: u8) -> Result<f64> {
         let registers = self.read_range(unit, INSTANTANEOUS_FLOW_RANGE).await?;
-        decode_flow_lpm(&registers).context("decode K24 instantaneous flow")
+        decode_flow_lpm(&registers).with_context(|| {
+            format!(
+                "K24 unit {unit} reports undocumented time unit {}",
+                registers[2]
+            )
+        })
     }
 
     pub async fn read_flowmeter(&mut self, unit: u8) -> Result<k24::Snapshot> {
-        let registers = self.read_range(unit, k24::SNAPSHOT_RANGE).await?;
-        k24::Snapshot::decode(&registers).context("decode K24 registers")
+        let info = self.read_range(unit, k24::INFO_RANGE).await?;
+        let flow = self.read_range(unit, INSTANTANEOUS_FLOW_RANGE).await?;
+        k24::Snapshot::decode(&info, &flow)
+            .with_context(|| format!("K24 unit {unit} reports undocumented time unit {}", flow[2]))
     }
 
     pub async fn read_valve(&mut self, unit: u8) -> Result<a20::Status> {
@@ -181,8 +188,9 @@ impl Bus {
         Ok((registers[0], registers[1]))
     }
 
+    /// Uses function 16: A20-485 valves do not answer function 6.
     pub async fn set_valve_target(&mut self, unit: u8, target: u16) -> Result<()> {
-        self.write_register(unit, a20::POSITION_SETTING, target)
+        self.write_registers(unit, a20::POSITION_SETTING, &[target])
             .await
     }
 }
@@ -376,10 +384,14 @@ mod tests {
         let mut client = tcp::connect_slave(simulator.address(), Slave(128))
             .await
             .unwrap();
-        client.write_single_register(0, 254).await.unwrap().unwrap();
+        client
+            .write_multiple_registers(0, &[254])
+            .await
+            .unwrap()
+            .unwrap();
         client.set_slave(Slave(129));
         client
-            .write_single_register(1, 5000)
+            .write_multiple_registers(1, &[5000])
             .await
             .unwrap()
             .unwrap();

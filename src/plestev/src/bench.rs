@@ -64,6 +64,10 @@ pub enum Command {
         /// First register, decimal or 0x-prefixed hex.
         #[arg(long, value_parser = parse_u16)]
         address: u16,
+        /// Use function 16 for a single value too. A20-485 valves never answer function 6,
+        /// and an unanswered request can stall a gateway until it is rebooted.
+        #[arg(long)]
+        multiple: bool,
         #[arg(required = true, value_parser = parse_u16)]
         values: Vec<u16>,
     },
@@ -235,15 +239,13 @@ impl Sample {
     pub const CSV_HEADER: &str = "elapsed_s,target,feedback,feedback_percent,error,flow_lpm";
 
     pub fn csv_row(&self) -> String {
-        let percent = a20::decode_percent(self.valve.feedback)
-            .map(|percent| format!("{percent:.2}"))
-            .unwrap_or_default();
+        let percent = a20::feedback_percent(self.valve.feedback);
         let flow = self
             .flow_lpm
             .map(|flow| format!("{flow:.2}"))
             .unwrap_or_default();
         format!(
-            "{:.3},{},{},{percent},{},{flow}",
+            "{:.3},{},{},{percent:.2},{},{flow}",
             self.elapsed_s, self.valve.target, self.valve.feedback, self.valve.error
         )
     }
@@ -256,7 +258,7 @@ impl fmt::Display for Sample {
             "{:8.2} s  target {}  feedback {}  error {}",
             self.elapsed_s,
             Position(self.valve.target),
-            Position(self.valve.feedback),
+            Feedback(self.valve.feedback),
             self.valve.error
         )?;
         if let Some(flow) = self.flow_lpm {
@@ -266,15 +268,26 @@ impl fmt::Display for Sample {
     }
 }
 
-/// A raw position register with its percentage, or a flag when it is off the documented scale.
+/// A raw target register with its percentage, or a flag when it is off the documented scale.
 struct Position(u16);
 
 impl fmt::Display for Position {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match a20::decode_percent(self.0) {
-            Some(percent) => write!(f, "{:5} ({percent:6.2} %)", self.0),
-            None => write!(f, "{:5} (off-scale)", self.0),
+        match (self.0, a20::decode_percent(self.0)) {
+            (_, Some(percent)) => write!(f, "{:5} ({percent:6.2} %)", self.0),
+            (a20::UNSET_TARGET, None) => write!(f, "{:5} (unset)", self.0),
+            (_, None) => write!(f, "{:5} (off-scale)", self.0),
         }
+    }
+}
+
+/// The signed feedback register with its percentage.
+struct Feedback(i16);
+
+impl fmt::Display for Feedback {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let percent = a20::feedback_percent(self.0);
+        write!(f, "{:5} ({percent:6.2} %)", self.0)
     }
 }
 
@@ -338,10 +351,10 @@ pub async fn move_valve(
                 "valve {} reports error status {} at feedback {}",
                 units.unit,
                 sample.valve.error,
-                Position(feedback)
+                Feedback(feedback)
             );
         }
-        if feedback.abs_diff(target) <= options.tolerance {
+        if (i32::from(feedback) - i32::from(target)).unsigned_abs() <= options.tolerance.into() {
             let since = *reached_since.get_or_insert(sample.elapsed_s);
             if sample.elapsed_s - since >= options.stable_for.as_secs_f64() {
                 return Ok(MoveReport {
@@ -359,7 +372,7 @@ pub async fn move_valve(
                 units.unit,
                 Position(target),
                 options.timeout.as_secs_f64(),
-                Position(feedback)
+                Feedback(feedback)
             );
         }
     }
@@ -448,7 +461,7 @@ pub fn describe_valve(unit: u8, status: a20::Status, (delay, action): (u16, u16)
         &mut out,
         a20::POSITION_FEEDBACK,
         "feedback",
-        Position(status.feedback),
+        Feedback(status.feedback),
     );
     let delay = match delay {
         0 => "0 (disabled)".to_owned(),
@@ -522,6 +535,12 @@ pub fn describe_flowmeter(unit: u8, meter: &k24::Snapshot) -> String {
         "flow",
         format!("{:.2} L/min", meter.flow_lpm),
     );
+    let time_unit = match meter.time_unit {
+        k24::TIME_UNIT_MINUTE => "0 (per minute)",
+        k24::TIME_UNIT_HOUR => "1 (per hour)",
+        _ => unreachable!("Snapshot::decode rejects other time units"),
+    };
+    line(reg::TIME_UNIT, "time unit", time_unit.to_owned());
     out
 }
 
@@ -576,11 +595,12 @@ pub async fn run(command: Command) -> Result<()> {
             connection,
             unit,
             address,
+            multiple,
             values,
         } => {
             let mut session = connection.open().await?;
             match values.as_slice() {
-                [value] => session.bus.write_register(unit, address, *value).await?,
+                [value] if !multiple => session.bus.write_register(unit, address, *value).await?,
                 values => session.bus.write_registers(unit, address, values).await?,
             }
             println!(
@@ -726,7 +746,7 @@ mod tests {
     #[tokio::test]
     async fn move_stops_when_the_valve_reports_a_stall() {
         let (_simulator, mut bus, units) = simulated().await;
-        bus.write_register(units.unit, a20::ERROR_STATUS, 1)
+        bus.write_registers(units.unit, a20::ERROR_STATUS, &[1])
             .await
             .unwrap();
         let error = move_valve(&mut bus, units, 5000, options(), |_| Ok(()))
@@ -752,7 +772,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(samples.len(), 3);
-        assert!(samples.iter().all(|sample| sample.valve.target == 0));
+        assert!(
+            samples
+                .iter()
+                .all(|sample| sample.valve.target == a20::UNSET_TARGET)
+        );
     }
 
     #[test]
@@ -765,17 +789,21 @@ mod tests {
             feedback: 975,
         };
         let text = describe_valve(71, status, (0, 0));
-        assert!(text.contains("32768 (off-scale)"), "{text}");
+        assert!(text.contains("32768 (unset)"), "{text}");
         assert!(text.contains("975 (  9.75 %)"), "{text}");
         assert!(text.contains("0 (disabled)"), "{text}");
+        // The same valve once closed.
         let status = a20::Status {
             address: 70,
+            target: 10_001,
             error: 2,
-            ..status
+            feedback: -16,
         };
         let text = describe_valve(71, status, (5, 0));
         assert!(text.contains("70 (differs from the unit ID)"), "{text}");
+        assert!(text.contains("10001 (off-scale)"), "{text}");
         assert!(text.contains("2 (undocumented)"), "{text}");
+        assert!(text.contains("-16 ( -0.16 %)"), "{text}");
     }
 
     #[test]

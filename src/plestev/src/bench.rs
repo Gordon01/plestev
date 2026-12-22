@@ -228,6 +228,7 @@ impl Recording {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
+    /// When the valve reading arrived; the flow is read after it.
     pub elapsed_s: f64,
     pub valve: a20::Status,
     pub flow_lpm: Option<f64>,
@@ -291,12 +292,13 @@ impl fmt::Display for Feedback {
 
 pub async fn read_sample(bus: &mut Bus, units: ValveUnits, started: Instant) -> Result<Sample> {
     let valve = bus.read_valve(units.unit).await?;
+    let elapsed_s = started.elapsed().as_secs_f64();
     let flow_lpm = match units.flowmeter {
         Some(unit) => Some(bus.read_flow_lpm(unit).await?),
         None => None,
     };
     Ok(Sample {
-        elapsed_s: started.elapsed().as_secs_f64(),
+        elapsed_s,
         valve,
         flow_lpm,
     })

@@ -24,6 +24,15 @@ matters and what it is waiting for.
    measure travel time against the datasheet's seven seconds per 90°. Flow
    readings now work alongside the valve's; see the
    [quiet time between units](gateway/README.md#quiet-time-between-units).
+   Check that the meter answers (`plestev probe --flowmeter 51`), then step
+   the valve with
+   `plestev valve move --unit 71 --to N --flowmeter 51 --csv FILE`, and close
+   it with `--to 0` at the end. Every sample then costs two requests, so for
+   finer timing also repeat a full stroke without `--flowmeter`. The measured
+   travel replaces the simulator's seven seconds (`FULL_TRAVEL_SECONDS` in
+   `src/plestev-devices/src/a20.rs`) and informs the `valve move` defaults
+   (`--timeout 20`, `--tolerance 1`, `--stable-for 0.5`). No hardware travel
+   has been timed yet.
 4. **Calibration.** Add a `calibrate` command that steps a valve through its
    range and records flow from its branch meter, producing a position-to-flow
    curve. Sweep up and down to measure hysteresis, average the readings at

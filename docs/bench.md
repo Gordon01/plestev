@@ -20,8 +20,10 @@ The `gateway` subcommands find, show and set up the serial gateway; see the
 [gateway notes](gateway/README.md#configuration).
 
 `valve move` writes the target, then samples until the feedback settles. It
-leaves the valve at that target. `write` uses function 06 for a single value
-unless `--multiple` is given, and the A20-485 needs `--multiple`.
+leaves the valve at that target. In its CSV, `elapsed_s` counts from sending
+the target to the valve reading; the flow is read straight after it. `write`
+uses function 06 for a single value unless `--multiple` is given, and the
+A20-485 needs `--multiple`.
 
 The bench gateway serves alternating requests to the valve and the meter once
 it enforces a quiet time on the bus (multi-host mode, 200 ms bus idle time).

@@ -5,7 +5,8 @@ use std::{
     fmt::{self, Write as _},
     fs::File,
     io::{BufWriter, Write as _},
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
+    num::ParseIntError,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -15,15 +16,12 @@ use clap::{Args, Subcommand};
 use plestev_devices::{
     a20,
     bus::{Branch, FlowmeterId, default_valve_unit},
-    k24::{self, reg},
+    k24::{self, TimeUnit, reg},
 };
 use plestev_sim::{PlantOptions, Simulator};
-use tokio::{
-    net::lookup_host,
-    time::{self, Instant, Interval, MissedTickBehavior},
-};
+use tokio::time::{self, Instant, Interval, MissedTickBehavior};
 
-use crate::{gateway, modbus::Bus};
+use crate::{gateway, modbus::Bus, net};
 
 const DEFAULT_PORT: u16 = 502;
 
@@ -117,7 +115,7 @@ pub enum ValveCommand {
 
 #[derive(Debug, Args)]
 pub struct Connection {
-    /// Modbus TCP endpoint as HOST:PORT; a bare IP address uses port 502.
+    /// Modbus TCP endpoint as HOST or HOST:PORT; the port defaults to 502.
     #[arg(long, env = "PLESTEV_ENDPOINT")]
     pub endpoint: Option<String>,
     /// Use an in-process simulator instead of --endpoint.
@@ -172,12 +170,9 @@ impl Connection {
 }
 
 async fn resolve(endpoint: &str) -> Result<SocketAddr> {
-    if let Ok(ip) = endpoint.parse::<IpAddr>() {
-        return Ok(SocketAddr::new(ip, DEFAULT_PORT));
-    }
-    lookup_host(endpoint)
-        .await
-        .with_context(|| format!("resolve Modbus endpoint {endpoint}"))?
+    net::resolve(endpoint, DEFAULT_PORT)
+        .await?
+        .into_iter()
         .next()
         .with_context(|| format!("Modbus endpoint {endpoint} has no address"))
 }
@@ -539,11 +534,14 @@ pub fn describe_flowmeter(unit: u8, meter: &k24::Snapshot) -> String {
         format!("{:.2} L/min", meter.flow_lpm),
     );
     let time_unit = match meter.time_unit {
-        k24::TIME_UNIT_MINUTE => "0 (per minute)",
-        k24::TIME_UNIT_HOUR => "1 (per hour)",
-        _ => unreachable!("Snapshot::decode rejects other time units"),
+        TimeUnit::Minute => "per minute",
+        TimeUnit::Hour => "per hour",
     };
-    line(reg::TIME_UNIT, "time unit", time_unit.to_owned());
+    line(
+        reg::TIME_UNIT,
+        "time unit",
+        format!("{} ({time_unit})", meter.time_unit.code()),
+    );
     out
 }
 
@@ -558,12 +556,12 @@ pub fn format_registers(address: u16, values: &[u16]) -> String {
         .collect()
 }
 
-fn parse_u16(text: &str) -> Result<u16, String> {
-    let parsed = match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+/// A register address or value, in decimal or with a 0x prefix.
+fn parse_u16(text: &str) -> Result<u16, ParseIntError> {
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         Some(hex) => u16::from_str_radix(hex, 16),
         None => text.parse(),
-    };
-    parsed.map_err(|error| format!("{text:?} is not a 16-bit register value: {error}"))
+    }
 }
 
 fn seconds(value: f64, flag: &str) -> Result<Duration> {

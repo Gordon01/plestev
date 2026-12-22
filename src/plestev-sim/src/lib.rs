@@ -570,7 +570,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            if decode_flow_lpm(&registers) == Some(5.0) {
+            if decode_flow_lpm(&registers) == Ok(5.0) {
                 break;
             }
             assert!(time::Instant::now() < deadline, "flow never settled");

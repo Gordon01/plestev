@@ -2,8 +2,9 @@
 
 The `plestev` subcommands talk to real A20-485 valves and K24 meters through a
 Modbus TCP gateway, outside the control loop. Use `--endpoint HOST[:PORT]` or
-`PLESTEV_ENDPOINT`; a bare IP address uses port 502. To try them without
-hardware, use `--simulate` instead.
+`PLESTEV_ENDPOINT`; the port defaults to 502, and an IPv6 address with a port
+needs brackets (`[::1]:502`). To try them without hardware, use `--simulate`
+instead.
 
 ```sh
 export PLESTEV_ENDPOINT=192.168.1.200

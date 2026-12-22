@@ -162,19 +162,14 @@ impl Bus {
 
     pub async fn read_flow_lpm(&mut self, unit: u8) -> Result<f64> {
         let registers = self.read_range(unit, INSTANTANEOUS_FLOW_RANGE).await?;
-        decode_flow_lpm(&registers).with_context(|| {
-            format!(
-                "K24 unit {unit} reports undocumented time unit {}",
-                registers[2]
-            )
-        })
+        decode_flow_lpm(&registers).with_context(|| format!("decode the flow of K24 unit {unit}"))
     }
 
     pub async fn read_flowmeter(&mut self, unit: u8) -> Result<k24::Snapshot> {
         let info = self.read_range(unit, k24::INFO_RANGE).await?;
         let flow = self.read_range(unit, INSTANTANEOUS_FLOW_RANGE).await?;
         k24::Snapshot::decode(&info, &flow)
-            .with_context(|| format!("K24 unit {unit} reports undocumented time unit {}", flow[2]))
+            .with_context(|| format!("decode the registers of K24 unit {unit}"))
     }
 
     pub async fn read_valve(&mut self, unit: u8) -> Result<a20::Status> {

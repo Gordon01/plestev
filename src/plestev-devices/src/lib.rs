@@ -1,14 +1,16 @@
 //! Transport-independent models of the Modbus devices on the plestev bus.
 //!
 //! The crate knows register maps, encodings and unit-ID assignments, and the serial gateway's
-//! management packets, and nothing about sockets or Modbus framing. The simulator serves these devices; the controller's client
-//! uses the same constants and decoders to talk to them.
+//! management packets, and nothing about sockets or Modbus framing. The simulator serves these
+//! devices; the controller's client uses the same constants and decoders to talk to them.
 
 pub mod a20;
 pub mod bus;
 pub mod gateway;
 pub mod k24;
 pub mod words;
+
+use thiserror::Error;
 
 /// A block of consecutive registers a client reads in one request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,13 +19,18 @@ pub struct RegisterRange {
     pub count: u16,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a device answers a request it does not carry out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum Exception {
+    #[error("illegal function")]
     IllegalFunction,
+    #[error("illegal data address")]
     IllegalDataAddress,
+    #[error("illegal data value")]
     IllegalDataValue,
     /// Not a Modbus exception: the device drops the request and the client times out, as the
     /// hardware does for some requests.
+    #[error("no reply")]
     NoReply,
 }
 

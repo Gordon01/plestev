@@ -4,6 +4,8 @@
 //! meters accept them on the R/W registers. Like the meter on the bench, it reports flow per
 //! hour and does not answer reads of more than [`MAX_READ`] registers.
 
+use thiserror::Error;
+
 use crate::{
     Device, Exception, RegisterRange,
     bus::FlowmeterId,
@@ -27,13 +29,57 @@ pub mod reg {
     pub const CORRECTION_PULSE: usize = 0x14;
     pub const TIMESTAMP: usize = 0x15;
     pub const INSTANTANEOUS_FLOW: usize = 0x17;
-    /// [`super::TIME_UNIT_MINUTE`] or [`super::TIME_UNIT_HOUR`] for both flow rates.
+    /// A [`super::TimeUnit`] code for both flow rates.
     pub const TIME_UNIT: usize = 0x19;
     pub const COUNT: usize = 0x1a;
 }
 
-pub const TIME_UNIT_MINUTE: u16 = 0;
-pub const TIME_UNIT_HOUR: u16 = 1;
+/// What both flow rates are per.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeUnit {
+    Minute,
+    Hour,
+}
+
+impl TimeUnit {
+    pub fn code(self) -> u16 {
+        match self {
+            Self::Minute => 0,
+            Self::Hour => 1,
+        }
+    }
+
+    pub fn from_code(code: u16) -> Result<Self, DecodeError> {
+        match code {
+            0 => Ok(Self::Minute),
+            1 => Ok(Self::Hour),
+            _ => Err(DecodeError::UndocumentedTimeUnit(code)),
+        }
+    }
+
+    fn minutes(self) -> f64 {
+        match self {
+            Self::Minute => 1.0,
+            Self::Hour => 60.0,
+        }
+    }
+}
+
+/// Why registers read from a meter do not decode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum DecodeError {
+    #[error("expected {expected} registers, got {got}")]
+    WrongLength { expected: usize, got: usize },
+    #[error("undocumented time unit {0}")]
+    UndocumentedTimeUnit(u16),
+}
+
+fn expect_len<const N: usize>(registers: &[u16]) -> Result<[u16; N], DecodeError> {
+    registers.try_into().map_err(|_| DecodeError::WrongLength {
+        expected: N,
+        got: registers.len(),
+    })
+}
 
 /// The longest read a meter answers; a longer one gets no reply.
 pub const MAX_READ: u16 = 25;
@@ -67,24 +113,21 @@ pub struct Snapshot {
     pub correction_pulse: u16,
     pub timestamp: u32,
     pub flow_lpm: f64,
-    pub time_unit: u16,
+    pub time_unit: TimeUnit,
 }
 
 impl Snapshot {
     /// Decodes an [`INFO_RANGE`] read and an [`INSTANTANEOUS_FLOW_RANGE`] read.
-    pub fn decode(info: &[u16], flow: &[u16]) -> Option<Self> {
-        if info.len() != INFO_RANGE.count.into()
-            || flow.len() != INSTANTANEOUS_FLOW_RANGE.count.into()
-        {
-            return None;
-        }
-        let registers = [info, flow].concat();
-        let time_unit = registers[reg::TIME_UNIT];
-        let minutes_per_unit = minutes_per_time_unit(time_unit)?;
+    pub fn decode(info: &[u16], flow: &[u16]) -> Result<Self, DecodeError> {
+        let info: [u16; reg::INSTANTANEOUS_FLOW] = expect_len(info)?;
+        let flow: [u16; reg::COUNT - reg::INSTANTANEOUS_FLOW] = expect_len(flow)?;
+        let registers = [&info[..], &flow[..]].concat();
+        let time_unit = TimeUnit::from_code(registers[reg::TIME_UNIT])?;
+        let minutes_per_unit = time_unit.minutes();
         let u32_at = |address: usize| read_u32([registers[address], registers[address + 1]]);
         let liters = |address| f64::from(u32_at(address)) / TOTAL_SCALE;
         let lpm = |address| f64::from(u32_at(address)) / FLOW_SCALE / minutes_per_unit;
-        Some(Self {
+        Ok(Self {
             address: registers[reg::ADDRESS],
             baud_rate: u32_at(reg::BAUD_RATE),
             product_info: u32_at(reg::PRODUCT_INFO),
@@ -104,14 +147,6 @@ impl Snapshot {
     }
 }
 
-fn minutes_per_time_unit(time_unit: u16) -> Option<f64> {
-    match time_unit {
-        TIME_UNIT_MINUTE => Some(1.0),
-        TIME_UNIT_HOUR => Some(60.0),
-        _ => None,
-    }
-}
-
 const FLOW_SCALE: f64 = 100.0;
 const TOTAL_SCALE: f64 = 1000.0;
 const MAX_FLOW_VALUE: u32 = 999_999_999;
@@ -125,13 +160,13 @@ const SOFTWARE_INFO: u32 = 0x1c01_1500;
 const UNIT_LITERS: u16 = 3;
 const COEFFICIENT: u16 = 1000;
 const CORRECTION_PULSE: u16 = 5000;
-const TIME_UNIT: u16 = TIME_UNIT_HOUR;
+const TIME_UNIT: TimeUnit = TimeUnit::Hour;
 
-/// Decodes an [`INSTANTANEOUS_FLOW_RANGE`] read into litres per minute; `None` for an
-/// undocumented time unit.
-pub fn decode_flow_lpm(registers: &[u16]) -> Option<f64> {
-    let [high, low, time_unit] = <[u16; 3]>::try_from(registers).ok()?;
-    Some(f64::from(read_u32([high, low])) / FLOW_SCALE / minutes_per_time_unit(time_unit)?)
+/// Decodes an [`INSTANTANEOUS_FLOW_RANGE`] read into litres per minute.
+pub fn decode_flow_lpm(registers: &[u16]) -> Result<f64, DecodeError> {
+    let [high, low, time_unit] = expect_len(registers)?;
+    let minutes = TimeUnit::from_code(time_unit)?.minutes();
+    Ok(f64::from(read_u32([high, low])) / FLOW_SCALE / minutes)
 }
 
 /// An ideal K24: no sensor error, and no shift reset, so shift accumulation and the measured
@@ -179,8 +214,7 @@ impl K24Meter {
         for address in [reg::MEASURED_VALUE, reg::SHIFT_TOTAL, reg::TOTAL] {
             write_u32(&mut registers, address, total);
         }
-        let per_time_unit = minutes_per_time_unit(TIME_UNIT).expect("documented time unit");
-        let flow = |lpm: f64| scaled_u32(lpm * per_time_unit, FLOW_SCALE, MAX_FLOW_VALUE);
+        let flow = |lpm: f64| scaled_u32(lpm * TIME_UNIT.minutes(), FLOW_SCALE, MAX_FLOW_VALUE);
         write_u32(
             &mut registers,
             reg::AVERAGE_FLOW,
@@ -191,7 +225,7 @@ impl K24Meter {
         registers[reg::CORRECTION_PULSE] = CORRECTION_PULSE;
         write_u32(&mut registers, reg::TIMESTAMP, self.unix_time);
         write_u32(&mut registers, reg::INSTANTANEOUS_FLOW, flow(self.flow_lpm));
-        registers[reg::TIME_UNIT] = TIME_UNIT;
+        registers[reg::TIME_UNIT] = TIME_UNIT.code();
         registers
     }
 }
@@ -241,7 +275,7 @@ mod tests {
         // 2.27 L/min is 136.2 L/h, two decimals.
         assert_eq!(
             read(&meter, reg::INSTANTANEOUS_FLOW, 3),
-            [0, 13620, TIME_UNIT_HOUR]
+            [0, 13620, TimeUnit::Hour.code()]
         );
         assert_eq!(
             read(&meter, reg::TIMESTAMP, 2),
@@ -252,10 +286,19 @@ mod tests {
     #[test]
     fn flow_reads_decode_to_litres_per_minute_in_either_time_unit() {
         // The datasheet example, 0x000000E3, is 2.27 per time unit.
-        assert_eq!(decode_flow_lpm(&[0, 227, TIME_UNIT_MINUTE]), Some(2.27));
-        assert_close(decode_flow_lpm(&[0, 13620, TIME_UNIT_HOUR]).unwrap(), 2.27);
-        assert_eq!(decode_flow_lpm(&[0, 227, 2]), None);
-        assert_eq!(decode_flow_lpm(&[0, 227]), None);
+        assert_eq!(decode_flow_lpm(&[0, 227, 0]), Ok(2.27));
+        assert_close(decode_flow_lpm(&[0, 13620, 1]).unwrap(), 2.27);
+        assert_eq!(
+            decode_flow_lpm(&[0, 227, 2]),
+            Err(DecodeError::UndocumentedTimeUnit(2))
+        );
+        assert_eq!(
+            decode_flow_lpm(&[0, 227]),
+            Err(DecodeError::WrongLength {
+                expected: 3,
+                got: 2
+            })
+        );
         let mut meter = meter();
         meter.step(12.34, 1.0, 0);
         let range = INSTANTANEOUS_FLOW_RANGE;
@@ -276,8 +319,18 @@ mod tests {
         assert_eq!(snapshot.total_liters, 1.135);
         assert_close(snapshot.flow_lpm, 2.27);
         assert_eq!(snapshot.timestamp, 1_700_000_000);
-        assert_eq!(Snapshot::decode(&[0; 22], &[0, 0, TIME_UNIT_HOUR]), None);
-        assert_eq!(Snapshot::decode(&[0; 23], &[0, 0, 2]), None);
+        assert_eq!(snapshot.time_unit, TimeUnit::Hour);
+        assert_eq!(
+            Snapshot::decode(&[0; 22], &[0, 0, 1]),
+            Err(DecodeError::WrongLength {
+                expected: 23,
+                got: 22
+            })
+        );
+        assert_eq!(
+            Snapshot::decode(&[0; 23], &[0, 0, 2]),
+            Err(DecodeError::UndocumentedTimeUnit(2))
+        );
     }
 
     #[test]
@@ -286,7 +339,7 @@ mod tests {
             51, 0, 9600, 276, 11265, 276, 772, 7169, 5376, 0, 0, 0, 0, 0, 1248, 0, 0, 0, 3, 1000,
             10000, 27170, 20693,
         ];
-        let snapshot = Snapshot::decode(&info, &[0, 0, TIME_UNIT_HOUR]).unwrap();
+        let snapshot = Snapshot::decode(&info, &[0, 0, 1]).unwrap();
         assert_eq!((snapshot.address, snapshot.baud_rate), (51, 9600));
         assert_eq!(
             [

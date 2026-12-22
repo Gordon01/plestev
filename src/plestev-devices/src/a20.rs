@@ -145,6 +145,41 @@ impl Valve {
     }
 }
 
+/// One register of a write, checked so that a rejected request changes nothing.
+enum Write {
+    Address(u8),
+    Target(u16),
+    Stalled(bool),
+    LossDelay(u16),
+    LossTarget(u16),
+}
+
+impl Write {
+    fn parse(register: u16, value: u16) -> Result<Self, Exception> {
+        let position = |write: fn(u16) -> Self| {
+            (value <= FULL_SCALE)
+                .then(|| write(value))
+                .ok_or(Exception::IllegalDataValue)
+        };
+        match register {
+            ADDRESS => u8::try_from(value)
+                .ok()
+                .filter(|unit| (1..=254).contains(unit))
+                .map(Self::Address)
+                .ok_or(Exception::IllegalDataValue),
+            POSITION_SETTING => position(Self::Target),
+            ERROR_STATUS => match value {
+                0 => Ok(Self::Stalled(false)),
+                1 => Ok(Self::Stalled(true)),
+                _ => Err(Exception::IllegalDataValue),
+            },
+            COMMUNICATION_LOSS_DELAY => Ok(Self::LossDelay(value)),
+            COMMUNICATION_LOSS_ACTION => position(Self::LossTarget),
+            _ => Err(Exception::IllegalDataAddress),
+        }
+    }
+}
+
 impl Device for Valve {
     fn read_holding(&self, address: u16, quantity: u16) -> Result<Vec<u16>, Exception> {
         let end = address
@@ -165,27 +200,17 @@ impl Device for Valve {
         let end = address
             .checked_add(values.len() as u16)
             .ok_or(Exception::IllegalDataAddress)?;
-        let writes = (address..end).zip(values.iter().copied());
-        for (register, value) in writes.clone() {
-            let valid = match register {
-                ADDRESS => (1..=254).contains(&value),
-                POSITION_SETTING | COMMUNICATION_LOSS_ACTION => value <= FULL_SCALE,
-                ERROR_STATUS => value <= 1,
-                COMMUNICATION_LOSS_DELAY => true,
-                _ => return Err(Exception::IllegalDataAddress),
-            };
-            if !valid {
-                return Err(Exception::IllegalDataValue);
-            }
-        }
-        for (register, value) in writes {
-            match register {
-                ADDRESS => self.unit = value as u8,
-                POSITION_SETTING => self.target = Some(value),
-                ERROR_STATUS => self.stalled = value == 1,
-                COMMUNICATION_LOSS_DELAY => self.loss_delay = value,
-                COMMUNICATION_LOSS_ACTION => self.loss_target = value,
-                _ => unreachable!("write range validated above"),
+        let writes = (address..end)
+            .zip(values)
+            .map(|(register, &value)| Write::parse(register, value))
+            .collect::<Result<Vec<_>, _>>()?;
+        for write in writes {
+            match write {
+                Write::Address(unit) => self.unit = unit,
+                Write::Target(target) => self.target = Some(target),
+                Write::Stalled(stalled) => self.stalled = stalled,
+                Write::LossDelay(seconds) => self.loss_delay = seconds,
+                Write::LossTarget(target) => self.loss_target = target,
             }
         }
         self.mark_contact();

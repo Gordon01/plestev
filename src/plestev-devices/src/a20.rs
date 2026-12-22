@@ -1,4 +1,4 @@
-//! A20-485 proportional valve, Version C holding registers.
+//! A20-485 proportional valve, Version C holding registers (see `docs/a20/`).
 //!
 //! Behaviour seen on real valves that the register map does not mention:
 //! - Writes work only through function 16; function 6 gets no reply on any register.

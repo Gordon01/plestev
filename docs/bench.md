@@ -1,0 +1,26 @@
+# Hardware bench
+
+The `plestev` subcommands talk to real A20-485 valves and K24 meters through a
+Modbus TCP gateway, outside the control loop. Use `--endpoint HOST[:PORT]` or
+`PLESTEV_ENDPOINT`; a bare IP address uses port 502. To try them without
+hardware, use `--simulate` instead.
+
+```sh
+export PLESTEV_ENDPOINT=192.168.1.200
+plestev probe --valve 71                       # decode every known register
+plestev probe --flowmeter 51
+plestev read --unit 51 --address 0x17 --count 3
+plestev valve watch --unit 71 --samples 10     # sample without writing
+plestev valve move --unit 71 --to 25 --csv move.csv
+plestev write --unit 71 --address 0x10 --multiple 0
+```
+
+`valve move` writes the target, then samples until the feedback settles. It
+leaves the valve at that target. `write` uses function 06 for a single value
+unless `--multiple` is given, and the A20-485 needs `--multiple`.
+
+The bench gateway does not yet serve alternating requests to different units
+reliably. Probing a valve and a meter together, or passing `--flowmeter` to
+`valve`, usually gets no reply from the second unit. Follow the
+[rules for bench use](gateway/README.md#rules-for-bench-use) until that is
+resolved.

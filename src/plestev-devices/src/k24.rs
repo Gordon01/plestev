@@ -1,4 +1,4 @@
-//! K24 micro gear flowmeter (Modbus RTU registers, see `datasheets/K24 Modbus Protocol.pdf`).
+//! K24 micro gear flowmeter (Modbus RTU registers, see `docs/k24/K24 Modbus Protocol.pdf`).
 //!
 //! Only the read side of the map is modelled: the simulated meter rejects writes, while real
 //! meters accept them on the R/W registers. Like the meter on the bench, it reports flow per

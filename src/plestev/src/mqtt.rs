@@ -1,10 +1,10 @@
 use std::{collections::HashMap, str, time::Duration};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use rumqttc::{
     Transport,
     v5::{
-        AsyncClient, Event, EventLoop, MqttOptions,
+        AsyncClient, ConnectionError, Event, EventLoop, MqttOptions,
         mqttbytes::{
             QoS,
             v5::{Filter, LastWill, Publish, RetainForwardRule},
@@ -13,7 +13,6 @@ use rumqttc::{
 };
 use serde_json::{Value, json};
 use tokio::{sync::mpsc, time};
-use tracing::warn;
 
 use crate::{
     config::{OutletConfig, ServiceConfig},
@@ -41,7 +40,7 @@ enum Route {
 
 pub struct MqttBridge {
     client: AsyncClient,
-    events: mpsc::Receiver<Result<Event, String>>,
+    events: mpsc::Receiver<Result<Event, ConnectionError>>,
     subscriptions: Vec<String>,
     routes: HashMap<String, Route>,
     base_topic: String,
@@ -119,7 +118,7 @@ impl MqttBridge {
         }
     }
 
-    pub async fn recv(&mut self) -> Option<Result<Event, String>> {
+    pub async fn recv(&mut self) -> Option<Result<Event, ConnectionError>> {
         self.events.recv().await
     }
 
@@ -234,26 +233,22 @@ impl MqttBridge {
                 QoS::AtLeastOnce,
                 true,
             )?;
-            publish_optional(
-                &self.client,
-                format!("{root}/temperature"),
-                reading.map(|value| format!("{:.1}", value.mixed_temperature_c)),
-            )?;
-            publish_optional(
-                &self.client,
-                format!("{root}/flow_hot"),
-                reading.map(|value| format!("{:.1}", value.hot_flow_lpm)),
-            )?;
-            publish_optional(
-                &self.client,
-                format!("{root}/flow_cold"),
-                reading.map(|value| format!("{:.1}", value.cold_flow_lpm)),
-            )?;
-            publish_optional(
-                &self.client,
-                format!("{root}/flow_total"),
-                reading.map(|value| format!("{:.1}", value.total_flow_lpm())),
-            )?;
+            for (name, value) in [
+                (
+                    "temperature",
+                    reading.map(|value| value.mixed_temperature_c),
+                ),
+                ("flow_hot", reading.map(|value| value.hot_flow_lpm)),
+                ("flow_cold", reading.map(|value| value.cold_flow_lpm)),
+                ("flow_total", reading.map(|value| value.total_flow_lpm())),
+            ] {
+                self.publish(
+                    format!("{root}/{name}"),
+                    value.map_or_else(|| "unknown".to_owned(), |value| format!("{value:.1}")),
+                    QoS::AtLeastOnce,
+                    true,
+                )?;
+            }
             self.publish(
                 format!("{root}/flow_shortfall"),
                 format!("{:.1}", controller.flow_shortfall_lpm()),
@@ -594,7 +589,7 @@ impl MqttBridge {
         let payload: Vec<u8> = payload.into();
         self.client
             .try_publish(topic, qos, retain, payload)
-            .map_err(|error| anyhow!("queue MQTT publish: {error}"))
+            .context("queue MQTT publish")
     }
 
     fn outlet_topic(&self, outlet_id: &str) -> String {
@@ -606,20 +601,18 @@ impl MqttBridge {
     }
 }
 
-async fn run_event_loop(mut eventloop: EventLoop, sender: mpsc::Sender<Result<Event, String>>) {
+async fn run_event_loop(
+    mut eventloop: EventLoop,
+    sender: mpsc::Sender<Result<Event, ConnectionError>>,
+) {
     loop {
-        match eventloop.poll().await {
-            Ok(event) => {
-                if sender.send(Ok(event)).await.is_err() {
-                    break;
-                }
-            }
-            Err(error) => {
-                if sender.send(Err(error.to_string())).await.is_err() {
-                    break;
-                }
-                time::sleep(Duration::from_secs(1)).await;
-            }
+        let event = eventloop.poll().await;
+        let failed = event.is_err();
+        if sender.send(event).await.is_err() {
+            break;
+        }
+        if failed {
+            time::sleep(Duration::from_secs(1)).await;
         }
     }
 }
@@ -639,17 +632,6 @@ fn merge(mut left: Value, right: Value) -> Value {
         left.extend(right.clone());
     }
     left
-}
-
-fn publish_optional(client: &AsyncClient, topic: String, value: Option<String>) -> Result<()> {
-    let value = value.unwrap_or_else(|| "unknown".to_owned());
-    client
-        .try_publish(topic, QoS::AtLeastOnce, true, value)
-        .map_err(|error| anyhow!("queue MQTT publish: {error}"))
-}
-
-pub fn publish_availability_error(error: &str) {
-    warn!(%error, "MQTT connection unavailable; local control continues");
 }
 
 #[cfg(test)]

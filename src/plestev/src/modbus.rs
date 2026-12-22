@@ -1,6 +1,7 @@
-use std::{fmt, net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, time::Duration};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
+use thiserror::Error;
 use tokio::time::timeout;
 use tokio_modbus::{
     ExceptionCode,
@@ -19,24 +20,13 @@ use plestev_sim::{CHANNEL_BASE, CHANNEL_STRIDE, SUPPLY_BASE};
 const IO_TIMEOUT: Duration = Duration::from_millis(400);
 
 /// A Modbus exception answered by a unit; the connection stays usable.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{what} on unit {unit}: Modbus exception {code:?}")]
 pub struct DeviceException {
     pub unit: u8,
     pub code: ExceptionCode,
     what: String,
 }
-
-impl fmt::Display for DeviceException {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} on unit {}: Modbus exception {:?}",
-            self.what, self.unit, self.code
-        )
-    }
-}
-
-impl std::error::Error for DeviceException {}
 
 /// One Modbus TCP connection shared by every unit behind an endpoint. Requests run one at a
 /// time; transport failures drop the connection so the next request reconnects.
@@ -60,18 +50,17 @@ impl Bus {
     }
 
     async fn context(&mut self) -> Result<&mut ModbusContext> {
-        if self.context.is_none() {
-            let endpoint = self.endpoint;
-            self.context = Some(
+        let context = match self.context.take() {
+            Some(context) => context,
+            None => {
+                let endpoint = self.endpoint;
                 timeout(self.timeout, tcp::connect(endpoint))
                     .await
                     .with_context(|| format!("timed out connecting to Modbus endpoint {endpoint}"))?
-                    .with_context(|| format!("connect to Modbus endpoint {endpoint}"))?,
-            );
-        }
-        self.context
-            .as_mut()
-            .ok_or_else(|| anyhow!("Modbus connection was not initialized"))
+                    .with_context(|| format!("connect to Modbus endpoint {endpoint}"))?
+            }
+        };
+        Ok(self.context.insert(context))
     }
 
     async fn transact<T>(
@@ -86,7 +75,9 @@ impl Bus {
             context.set_slave(Slave(unit));
             match timeout(io_timeout, request(context)).await {
                 Err(_) => bail!("timed out: {what} on unit {unit}"),
-                Ok(Err(error)) => bail!("{what} on unit {unit}: {error}"),
+                Ok(Err(error)) => {
+                    Err(anyhow::Error::new(error).context(format!("{what} on unit {unit}")))
+                }
                 Ok(Ok(result)) => Ok(result),
             }
         }

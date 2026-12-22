@@ -75,4 +75,6 @@ Follow [Rust error handling](https://mmapped.blog/posts/12-rust-error-handling).
   itself guarantees; never for input from a device, a file or a user.
 - **Tests match error variants** (`assert_eq!(x, Err(InvalidDataBits(9)))` or
   `downcast_ref::<GatewayError>()`) rather than substrings of messages.
+- **Show the whole chain.** `{}` on an `anyhow::Error` prints only the outermost context. Log
+  with `error = format_args!("{error:#}")` and build messages with `{error:#}`.
 - No `String` errors in library code.

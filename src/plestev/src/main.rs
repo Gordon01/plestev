@@ -17,7 +17,7 @@ use plestev::{
     },
     gateway::{self, GatewayConfig, Timing},
     modbus::ModbusAdapter,
-    mqtt::{MqttBridge, MqttCommand, publish_availability_error},
+    mqtt::{MqttBridge, MqttCommand},
 };
 use plestev_sim::{PlantOptions, Simulator};
 use rumqttc::v5::{Event, Incoming as Packet};
@@ -79,7 +79,11 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
     if let Some(gateway) = config.gateway.clone() {
         tokio::spawn(async move {
             if let Err(error) = set_up_gateway(&gateway).await {
-                error!(host = %gateway.host, "could not set up the serial gateway: {error:#}");
+                error!(
+                    host = %gateway.host,
+                    error = format_args!("{error:#}"),
+                    "could not set up the serial gateway"
+                );
             }
         });
     }
@@ -178,7 +182,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                         });
                     }
                     Err(error) => {
-                        warn!(%error, "shared Modbus read failed; latching all outlets closed");
+                        warn!(error = format_args!("{error:#}"), "shared Modbus read failed; latching all outlets closed");
                         for controller in &mut controllers {
                             controller.trip(now, "shared Modbus sensor read failed");
                         }
@@ -190,18 +194,18 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                 for index in 0..controllers.len() {
                     let demand = controllers[index].demand();
                     if let Err(error) = modbus.write_valves(index, demand).await {
-                        let reason = format!("shared Modbus valve write failed: {error}");
+                        let reason = format!("shared Modbus valve write failed: {error:#}");
                         for controller in &mut controllers {
                             controller.trip(now, reason.clone());
                         }
                         persist_faults_if_changed(&state_path, &controllers, &mut persisted_faults)?;
-                        error!(channel = index, %error, "valve write failed; retrying closure");
+                        error!(channel = index, error = format_args!("{error:#}"), "valve write failed; retrying closure");
                         for (close_index, _) in controllers.iter().enumerate() {
                             if let Err(close_error) = modbus
                                 .write_valves(close_index, ValveDemand::default())
                                 .await
                             {
-                                error!(channel = close_index, %close_error, "simulated valve closure could not be confirmed");
+                                error!(channel = close_index, close_error = format_args!("{close_error:#}"), "simulated valve closure could not be confirmed");
                             }
                         }
                         break;
@@ -214,7 +218,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                     last_sample.as_ref().map(|sample| sample.supply),
                     last_sample.as_ref().map(|sample| sample.outlets.as_slice()),
                 ) {
-                    warn!(%error, "could not queue Home Assistant telemetry; local control continues");
+                    warn!(error = format_args!("{error:#}"), "could not queue Home Assistant telemetry; local control continues");
                 }
             }
             event = mqtt.recv() => {
@@ -224,11 +228,11 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                 match event {
                     Err(error) => {
                         mqtt.on_disconnected();
-                        publish_availability_error(&error);
+                        warn!(%error, "MQTT connection unavailable; local control continues");
                     }
                     Ok(Event::Incoming(Packet::ConnAck(_))) => {
                         if let Err(error) = mqtt.on_connected(&config) {
-                            warn!(%error, "MQTT connection setup incomplete");
+                            warn!(error = format_args!("{error:#}"), "MQTT connection setup incomplete");
                         } else {
                             info!("connected to MQTT broker and published discovery");
                             if let Err(error) = mqtt.publish_state(
@@ -236,7 +240,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                                 last_sample.as_ref().map(|sample| sample.supply),
                                 last_sample.as_ref().map(|sample| sample.outlets.as_slice()),
                             ) {
-                                warn!(%error, "could not publish initial Home Assistant state");
+                                warn!(error = format_args!("{error:#}"), "could not publish initial Home Assistant state");
                             }
                         }
                     }
@@ -251,7 +255,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                                     &mut controllers,
                                     last_sample.as_ref(),
                                 ) {
-                                    warn!(%error, "Home Assistant command rejected");
+                                    warn!(error = format_args!("{error:#}"), "Home Assistant command rejected");
                                 } else {
                                     persist_faults_if_changed(
                                         &state_path,
@@ -261,7 +265,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                                 }
                             }
                             Ok(None) => {}
-                            Err(error) => warn!(%error, topic = %topic, "invalid MQTT command"),
+                            Err(error) => warn!(error = format_args!("{error:#}"), topic = %topic, "invalid MQTT command"),
                         }
                         if was_online != mqtt.is_ha_online() {
                             info!(online = mqtt.is_ha_online(), "Home Assistant MQTT presence changed");
@@ -270,7 +274,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                                 last_sample.as_ref().map(|sample| sample.supply),
                                 last_sample.as_ref().map(|sample| sample.outlets.as_slice()),
                             ) {
-                                warn!(%error, "could not publish MQTT presence update");
+                                warn!(error = format_args!("{error:#}"), "could not publish MQTT presence update");
                             }
                         }
                     }
@@ -316,9 +320,7 @@ fn apply_command(
                 .outlets
                 .get(index)
                 .ok_or_else(|| anyhow!("missing Modbus readings for outlet {index}"))?;
-            controller
-                .start(now, ha_online, sample.supply, reading)
-                .map_err(anyhow::Error::from)?;
+            controller.start(now, ha_online, sample.supply, reading)?;
         }
         MqttCommand::SetTemperature(index, temperature) => {
             if !ha_online {
@@ -328,9 +330,7 @@ fn apply_command(
                 .get_mut(index)
                 .ok_or_else(|| anyhow!("unknown outlet index {index}"))?;
             let sample = sample.context("cannot set temperature without fresh supply readings")?;
-            controller
-                .set_temperature_target(temperature, sample.supply)
-                .map_err(anyhow::Error::from)?;
+            controller.set_temperature_target(temperature, sample.supply)?;
         }
         MqttCommand::SetFlow(index, flow) => {
             if !ha_online {
@@ -339,8 +339,7 @@ fn apply_command(
             controllers
                 .get_mut(index)
                 .ok_or_else(|| anyhow!("unknown outlet index {index}"))?
-                .set_flow_target(flow)
-                .map_err(anyhow::Error::from)?;
+                .set_flow_target(flow)?;
         }
         MqttCommand::Reset(index) => {
             if !ha_online {
@@ -354,9 +353,7 @@ fn apply_command(
                 .outlets
                 .get(index)
                 .ok_or_else(|| anyhow!("missing Modbus readings for outlet {index}"))?;
-            controller
-                .reset_fault(sample.supply, reading)
-                .map_err(anyhow::Error::from)?;
+            controller.reset_fault(sample.supply, reading)?;
         }
     }
     Ok(())
@@ -429,7 +426,7 @@ async fn orderly_shutdown(
     for index in 0..controllers.len() {
         let demand = controllers[index].demand();
         if let Err(error) = modbus.write_valves(index, demand).await {
-            let reason = format!("orderly shutdown valve write failed: {error}");
+            let reason = format!("orderly shutdown valve write failed: {error:#}");
             for controller in controllers.iter_mut() {
                 controller.trip(now, reason.clone());
             }
@@ -450,7 +447,7 @@ async fn orderly_shutdown(
                 for index in 0..controllers.len() {
                     let demand = controllers[index].demand();
                     if let Err(error) = modbus.write_valves(index, demand).await {
-                        let reason = format!("orderly shutdown valve write failed: {error}");
+                        let reason = format!("orderly shutdown valve write failed: {error:#}");
                         for controller in controllers.iter_mut() {
                             controller.trip(Instant::now(), reason.clone());
                         }
@@ -459,10 +456,18 @@ async fn orderly_shutdown(
                                 .write_valves(close_index, ValveDemand::default())
                                 .await
                             {
-                                error!(channel = close_index, %close_error, "simulated valve closure could not be confirmed");
+                                error!(
+                                    channel = close_index,
+                                    close_error = format_args!("{close_error:#}"),
+                                    "simulated valve closure could not be confirmed"
+                                );
                             }
                         }
-                        error!(channel = index, %error, "valve write failed during shutdown");
+                        error!(
+                            channel = index,
+                            error = format_args!("{error:#}"),
+                            "valve write failed during shutdown"
+                        );
                         break;
                     }
                 }
@@ -470,7 +475,10 @@ async fn orderly_shutdown(
                     break;
                 }
             }
-            Err(error) => warn!(%error, "could not verify simulated flow during shutdown"),
+            Err(error) => warn!(
+                error = format_args!("{error:#}"),
+                "could not verify simulated flow during shutdown"
+            ),
         }
         time::sleep(Duration::from_millis(100)).await;
     }

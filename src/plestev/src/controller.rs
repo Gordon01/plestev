@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use crate::config::OutletConfig;
 
@@ -96,34 +97,21 @@ impl OutletState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Error)]
 pub enum CommandError {
+    #[error("Home Assistant is offline or its status is unknown")]
     HomeAssistantOffline,
+    #[error("outlet must be off and not faulted")]
     OutletNotIdle,
+    #[error("requested temperature is outside configured or feasible limits")]
     InvalidTemperature,
+    #[error("requested flow is outside configured limits")]
     InvalidFlow,
+    #[error("fresh, healthy sensor readings are required")]
     InvalidReadings,
+    #[error("fault reset requires healthy supply and verified stopped flow")]
     FaultNotRecoverable,
 }
-
-impl std::fmt::Display for CommandError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::HomeAssistantOffline => "Home Assistant is offline or its status is unknown",
-            Self::OutletNotIdle => "outlet must be off and not faulted",
-            Self::InvalidTemperature => {
-                "requested temperature is outside configured or feasible limits"
-            }
-            Self::InvalidFlow => "requested flow is outside configured limits",
-            Self::InvalidReadings => "fresh, healthy sensor readings are required",
-            Self::FaultNotRecoverable => {
-                "fault reset requires healthy supply and verified stopped flow"
-            }
-        })
-    }
-}
-
-impl std::error::Error for CommandError {}
 
 pub struct OutletController {
     config: OutletConfig,

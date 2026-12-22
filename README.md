@@ -15,7 +15,8 @@ models a multi-channel supply, K24 meters and A20-485 valves over a loopback
 Modbus TCP connection. The `plestev-devices` crate holds the
 transport-independent device layer shared by the simulator and the
 controller's client: the K24 and A20-485 register maps and encodings, the
-`Device` trait the simulator serves, and the unit-ID plan.
+serial gateway's management packets, the `Device` trait the simulator serves,
+and the unit-ID plan.
 
 ## Documentation
 
@@ -137,6 +138,12 @@ broker authentication.
 ## Development
 
 Enter the development shell with `nix develop`, or install Rust from
-[rustup](https://rustup.rs/). Run `cargo test --workspace`, `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
-`nix fmt` formats the repository and `nix flake check` builds the service
-package and runs configured checks.
+[rustup](https://rustup.rs/). Run `cargo test --workspace`,
+`cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings`. `nix fmt` formats the
+repository and `nix flake check` builds the service package and runs
+configured checks.
+
+[AGENTS.md](AGENTS.md) holds the working rules for contributors and coding
+agents: the checks to run before each commit, the hardware rules learned on
+the bench, the code quality bar and the error-handling conventions.

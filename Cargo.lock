@@ -401,6 +401,7 @@ dependencies = [
  "rumqttc",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
  "tokio-modbus",
  "tokio-rustls",
@@ -412,6 +413,9 @@ dependencies = [
 [[package]]
 name = "plestev-devices"
 version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "plestev-sim"

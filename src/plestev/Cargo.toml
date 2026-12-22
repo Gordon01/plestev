@@ -12,6 +12,7 @@ plestev-sim = { path = "../plestev-sim" }
 rumqttc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tokio-modbus.workspace = true
 tokio-rustls.workspace = true

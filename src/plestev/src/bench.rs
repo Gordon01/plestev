@@ -1,5 +1,5 @@
 //! Bench tools for the Modbus devices behind any endpoint, real or simulated: decoded probes,
-//! raw register access, and valve moves sampled alongside a flowmeter.
+//! raw register access, valve moves sampled alongside a flowmeter, and serial gateway set-up.
 
 use std::{
     fmt::{self, Write as _},
@@ -23,7 +23,7 @@ use tokio::{
     time::{self, Instant, Interval, MissedTickBehavior},
 };
 
-use crate::modbus::Bus;
+use crate::{gateway, modbus::Bus};
 
 const DEFAULT_PORT: u16 = 502;
 
@@ -74,6 +74,9 @@ pub enum Command {
     /// Move or watch an A20-485 valve.
     #[command(subcommand)]
     Valve(ValveCommand),
+    /// Find, show and set up serial gateways over their management port.
+    #[command(subcommand)]
+    Gateway(gateway::Command),
 }
 
 #[derive(Debug, Subcommand)]
@@ -657,6 +660,7 @@ pub async fn run(command: Command) -> Result<()> {
             )
             .await
         }
+        Command::Gateway(command) => gateway::run(command).await,
     }
 }
 

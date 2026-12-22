@@ -16,6 +16,22 @@ allow_retained_presence = true
 [simulator]
 capacity_lpm = 16.0
 
+# Bring the serial gateway to these settings when the service starts. The service writes only
+# when a setting differs, and carries on if the gateway cannot be set up. Omitted settings are
+# left alone; see docs/gateway/README.md.
+# [gateway]
+# host = "192.168.1.200"
+# device_id = "28-82-C7-34-23-DE"
+#
+# [gateway.settings]
+# modbus_port = 502
+# baud = 9600
+# parity = "none"
+# data_bits = 8
+# stop_bits = 1
+# protocol = "modbus-tcp"
+# mode = "simple"
+
 [[outlets]]
 id = "shower"
 name = "Shower"

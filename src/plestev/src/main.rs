@@ -10,11 +10,12 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use plestev::{
     bench,
-    config::ServiceConfig,
+    config::{GatewayConfig, ServiceConfig},
     controller::{
         OutletController, OutletReading, OutletState, SupplyReading, ValveDemand,
         validate_fault_store,
     },
+    gateway,
     modbus::ModbusAdapter,
     mqtt::{MqttBridge, MqttCommand, publish_availability_error},
 };
@@ -34,7 +35,8 @@ struct RuntimeSample {
     outlets: Vec<OutletReading>,
 }
 
-/// Runs the water-mixing service; the subcommands are bench tools for Modbus devices.
+/// Runs the water-mixing service; the subcommands are bench tools for Modbus devices and
+/// serial gateways.
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Cli {
@@ -73,6 +75,10 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
         .with_context(|| format!("create state directory {}", state_directory.display()))?;
     let state_path = state_directory.join("faults.json");
     let mut persisted_faults = load_faults(&state_path)?;
+
+    if let Some(gateway) = &config.gateway {
+        set_up_gateway(gateway).await;
+    }
 
     let simulator = Simulator::start(PlantOptions {
         channels: config.outlets.len(),
@@ -477,6 +483,24 @@ async fn orderly_shutdown(
     Ok(())
 }
 
+/// The control loop does not use the gateway yet, so a gateway that cannot be set up is
+/// reported and the service carries on, instead of restarting into another write.
+async fn set_up_gateway(config: &GatewayConfig) {
+    match gateway::apply_config(config).await {
+        Ok(report) if report.written => info!(
+            changes = %report
+                .changes
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+            "applied serial gateway settings"
+        ),
+        Ok(_) => info!(host = %config.host, "serial gateway settings already applied"),
+        Err(error) => error!(host = %config.host, "could not set up the serial gateway: {error:#}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,5 +523,14 @@ mod tests {
         assert!(move_to(&["--raw", "2500"]).is_ok());
         assert!(move_to(&[]).is_err());
         assert!(move_to(&["--to", "25", "--raw", "2500"]).is_err());
+
+        let set = |args: &[&str]| {
+            let base = ["plestev", "gateway", "set", "--simulate"];
+            Cli::try_parse_from(base.iter().chain(args))
+        };
+        assert!(set(&["--mode", "multi-host", "--multi-host-wait-ms", "288"]).is_ok());
+        assert!(set(&["--device-id", "28-82-C7-34-23-DE", "--parity", "even"]).is_ok());
+        assert!(set(&["--mode", "queued"]).is_err());
+        assert!(set(&["--device-id", "28-82"]).is_err());
     }
 }

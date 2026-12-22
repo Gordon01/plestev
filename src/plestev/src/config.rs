@@ -2,10 +2,12 @@ use std::collections::HashSet;
 use std::net::IpAddr;
 
 use anyhow::{Context, Result, bail};
-use plestev_devices::bus::MAX_CHANNELS;
-use serde::{Deserialize, Serialize};
+use plestev_devices::{bus::MAX_CHANNELS, gateway::DeviceId};
+use serde::Deserialize;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+use crate::gateway::{self, Settings};
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct ServiceConfig {
     #[serde(default = "default_installation_id")]
     pub installation_id: String,
@@ -13,10 +15,12 @@ pub struct ServiceConfig {
     pub mqtt: MqttConfig,
     #[serde(default)]
     pub simulator: SimulatorConfig,
+    /// A serial gateway to bring to its settings when the service starts.
+    pub gateway: Option<GatewayConfig>,
     pub outlets: Vec<OutletConfig>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct MqttConfig {
     pub host: String,
@@ -44,7 +48,7 @@ impl Default for MqttConfig {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct SimulatorConfig {
     pub capacity_lpm: f64,
@@ -56,7 +60,19 @@ impl Default for SimulatorConfig {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayConfig {
+    /// HOST or HOST:PORT of the management port, which defaults to 1092.
+    pub host: String,
+    /// Refuse to write to a gateway with another device ID.
+    #[serde(default, deserialize_with = "gateway::parse")]
+    pub device_id: Option<DeviceId>,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct OutletConfig {
     pub id: String,
     pub name: String,
@@ -100,6 +116,15 @@ impl ServiceConfig {
             || !(0.1..=100.0).contains(&self.simulator.capacity_lpm)
         {
             bail!("simulator capacity must be between 0.1 and 100 L/min");
+        }
+        if let Some(gateway) = &self.gateway {
+            if gateway.host.trim().is_empty() {
+                bail!("gateway host must not be empty");
+            }
+            gateway
+                .settings
+                .validate()
+                .context("invalid gateway settings")?;
         }
 
         let mut ids = HashSet::with_capacity(self.outlets.len());
@@ -174,12 +199,14 @@ fn default_installation_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plestev_devices::gateway::{Mode, Parity};
 
     fn config() -> ServiceConfig {
         ServiceConfig {
             installation_id: "house".to_owned(),
             mqtt: MqttConfig::default(),
             simulator: SimulatorConfig::default(),
+            gateway: None,
             outlets: vec![OutletConfig {
                 id: "shower".to_owned(),
                 name: "Shower (simulation)".to_owned(),
@@ -228,6 +255,55 @@ max_run_seconds = 180
         assert_eq!(loaded.outlets[0].id, "bathroom-hand-faucet");
         assert!(validate_id("Kitchen").is_err());
         assert!(validate_id("bad id").is_err());
+    }
+
+    #[test]
+    fn gateway_settings_are_checked_when_loading() {
+        let load = |gateway: &str| {
+            ServiceConfig::from_toml(&format!(
+                r#"{gateway}
+
+[[outlets]]
+id = "shower"
+name = "Shower"
+default_temperature_c = 38.0
+max_temperature_c = 40.0
+trip_temperature_c = 42.0
+default_flow_lpm = 7.0
+max_flow_lpm = 8.0
+max_run_seconds = 900
+"#
+            ))
+        };
+        let loaded = load(
+            r#"
+[gateway]
+host = "192.168.1.200"
+device_id = "28-82-C7-34-23-DE"
+
+[gateway.settings]
+parity = "even"
+mode = "multi-host"
+multi_host_wait_ms = 288
+"#,
+        )
+        .unwrap();
+        let gateway = loaded.gateway.unwrap();
+        assert_eq!(gateway.device_id.unwrap().to_string(), "28-82-C7-34-23-DE");
+        assert_eq!(gateway.settings.parity, Some(Parity::Even));
+        assert_eq!(gateway.settings.mode, Some(Mode::MultiHost));
+        assert!(load("").unwrap().gateway.is_none());
+
+        for bad in [
+            "[gateway]\nhost = \"\"",
+            "[gateway]\nhost = \"gw\"\nport = 1092",
+            "[gateway]\nhost = \"gw\"\ndevice_id = \"28-82\"",
+            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nspeed = 9600",
+            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nparity = \"evn\"",
+            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nmode = \"storage\"",
+        ] {
+            assert!(load(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

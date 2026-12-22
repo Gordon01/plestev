@@ -25,6 +25,8 @@ use tokio_modbus::{
 };
 use tracing::{debug, warn};
 
+pub mod gateway;
+
 pub const SUPPLY_BASE: u16 = 0;
 pub const CHANNEL_BASE: u16 = 100;
 pub const CHANNEL_STRIDE: u16 = 10;

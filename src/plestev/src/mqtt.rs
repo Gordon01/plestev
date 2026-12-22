@@ -666,6 +666,7 @@ mod tests {
                 ..MqttConfig::default()
             },
             simulator: SimulatorConfig::default(),
+            gateway: None,
             outlets: vec![OutletConfig {
                 id: "shower".to_owned(),
                 name: "Shower (simulation)".to_owned(),

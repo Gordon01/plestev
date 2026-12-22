@@ -3,7 +3,7 @@
 //! Only the read side of the map is modelled; the meter rejects writes.
 
 use crate::{
-    Device, Exception,
+    Device, Exception, RegisterRange,
     bus::FlowmeterId,
     read_range,
     words::{read_u32, scaled_u32, write_u32},
@@ -28,17 +28,62 @@ pub mod reg {
     pub const COUNT: usize = 0x1a;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RegisterRange {
-    pub address: u16,
-    pub count: u16,
-}
-
 /// Where a client reads the instantaneous flow rate.
 pub const INSTANTANEOUS_FLOW_RANGE: RegisterRange = RegisterRange {
     address: reg::INSTANTANEOUS_FLOW as u16,
     count: 2,
 };
+
+/// The whole modelled map, for [`Snapshot::decode`].
+pub const SNAPSHOT_RANGE: RegisterRange = RegisterRange {
+    address: 0,
+    count: reg::COUNT as u16,
+};
+
+/// Every modelled register of one meter, decoded. Totals assume the litre unit (code 3).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Snapshot {
+    pub address: u16,
+    pub baud_rate: u32,
+    pub product_info: u32,
+    pub hardware_info: u32,
+    pub software_info: u32,
+    pub measured_liters: f64,
+    pub shift_total_liters: f64,
+    pub total_liters: f64,
+    pub average_flow_lpm: f64,
+    pub unit: u16,
+    pub coefficient: u16,
+    pub correction_pulse: u16,
+    pub timestamp: u32,
+    pub flow_lpm: f64,
+}
+
+impl Snapshot {
+    /// Decodes a [`SNAPSHOT_RANGE`] read.
+    pub fn decode(registers: &[u16]) -> Option<Self> {
+        let registers = <&[u16; reg::COUNT]>::try_from(registers).ok()?;
+        let u32_at = |address: usize| read_u32([registers[address], registers[address + 1]]);
+        let liters = |address| f64::from(u32_at(address)) / TOTAL_SCALE;
+        let lpm = |address| f64::from(u32_at(address)) / FLOW_SCALE;
+        Some(Self {
+            address: registers[reg::ADDRESS],
+            baud_rate: u32_at(reg::BAUD_RATE),
+            product_info: u32_at(reg::PRODUCT_INFO),
+            hardware_info: u32_at(reg::HARDWARE_INFO),
+            software_info: u32_at(reg::SOFTWARE_INFO),
+            measured_liters: liters(reg::MEASURED_VALUE),
+            shift_total_liters: liters(reg::SHIFT_TOTAL),
+            total_liters: liters(reg::TOTAL),
+            average_flow_lpm: lpm(reg::AVERAGE_FLOW),
+            unit: registers[reg::UNIT],
+            coefficient: registers[reg::COEFFICIENT],
+            correction_pulse: registers[reg::CORRECTION_PULSE],
+            timestamp: u32_at(reg::TIMESTAMP),
+            flow_lpm: lpm(reg::INSTANTANEOUS_FLOW),
+        })
+    }
+}
 
 const FLOW_SCALE: f64 = 100.0;
 const TOTAL_SCALE: f64 = 1000.0;
@@ -168,6 +213,24 @@ mod tests {
         let registers = meter.read_holding(range.address, range.count).unwrap();
         assert_eq!(decode_flow_lpm(&registers), Some(12.34));
         assert_eq!(decode_flow_lpm(&registers[..1]), None);
+    }
+
+    #[test]
+    fn snapshot_decodes_the_whole_map() {
+        let mut meter = meter();
+        meter.step(2.27, 30.0, 1_700_000_000);
+        let range = SNAPSHOT_RANGE;
+        let registers = meter.read_holding(range.address, range.count).unwrap();
+        let snapshot = Snapshot::decode(&registers).unwrap();
+        assert_eq!(
+            (snapshot.address, snapshot.baud_rate, snapshot.unit),
+            (5, 9600, 3)
+        );
+        assert_eq!(snapshot.product_info, PRODUCT_INFO);
+        assert_eq!(snapshot.total_liters, 1.135);
+        assert_eq!(snapshot.flow_lpm, 2.27);
+        assert_eq!(snapshot.timestamp, 1_700_000_000);
+        assert_eq!(Snapshot::decode(&registers[1..]), None);
     }
 
     #[test]

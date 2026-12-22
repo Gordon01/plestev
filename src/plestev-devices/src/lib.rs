@@ -9,6 +9,13 @@ pub mod bus;
 pub mod k24;
 pub mod words;
 
+/// A block of consecutive registers a client reads in one request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegisterRange {
+    pub address: u16,
+    pub count: u16,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exception {
     IllegalFunction,

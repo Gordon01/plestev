@@ -1,6 +1,6 @@
 //! A20-485 proportional valve, Version C holding registers.
 
-use crate::{Device, Exception};
+use crate::{Device, Exception, RegisterRange};
 
 pub const ADDRESS: u16 = 0x0000;
 pub const POSITION_SETTING: u16 = 0x0001;
@@ -9,11 +9,56 @@ pub const POSITION_FEEDBACK: u16 = 0x0003;
 pub const COMMUNICATION_LOSS_DELAY: u16 = 0x0010;
 pub const COMMUNICATION_LOSS_ACTION: u16 = 0x0011;
 
-const FULL_SCALE: u16 = 10_000;
+/// Address, target, error status and feedback in one read.
+pub const STATUS_RANGE: RegisterRange = RegisterRange {
+    address: ADDRESS,
+    count: 4,
+};
+
+/// Communication-loss delay and action in one read.
+pub const LOSS_RANGE: RegisterRange = RegisterRange {
+    address: COMMUNICATION_LOSS_DELAY,
+    count: 2,
+};
+
+/// Position registers span 0-10,000 for 0-100 %.
+pub const FULL_SCALE: u16 = 10_000;
 const FULL_TRAVEL_SECONDS: f64 = 7.0;
 
 pub fn encode_per_mille(position: u16) -> Option<u16> {
     (position <= 1000).then(|| position * (FULL_SCALE / 1000))
+}
+
+pub fn encode_percent(percent: f64) -> Option<u16> {
+    (0.0..=100.0)
+        .contains(&percent)
+        .then(|| (percent * f64::from(FULL_SCALE) / 100.0).round() as u16)
+}
+
+/// `None` for raw values outside the documented scale.
+pub fn decode_percent(raw: u16) -> Option<f64> {
+    (raw <= FULL_SCALE).then(|| f64::from(raw) * 100.0 / f64::from(FULL_SCALE))
+}
+
+/// A [`STATUS_RANGE`] read, raw so that out-of-spec values stay visible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub address: u16,
+    pub target: u16,
+    pub error: u16,
+    pub feedback: u16,
+}
+
+impl Status {
+    pub fn decode(registers: &[u16]) -> Option<Self> {
+        let [address, target, error, feedback] = <[u16; 4]>::try_from(registers).ok()?;
+        Some(Self {
+            address,
+            target,
+            error,
+            feedback,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -168,6 +213,14 @@ mod tests {
         valve.write_registers(1, &[2000]).unwrap();
         valve.step(10.0);
         assert_eq!(valve.read_holding(1, 3), Ok(vec![2000, 0, 2000]));
+    }
+
+    #[test]
+    fn percentages_use_the_full_scale_and_reject_out_of_range_values() {
+        assert_eq!(encode_percent(37.5), Some(3750));
+        assert_eq!(encode_percent(100.01), None);
+        assert_eq!(decode_percent(2500), Some(25.0));
+        assert_eq!(decode_percent(FULL_SCALE + 1), None);
     }
 
     #[test]

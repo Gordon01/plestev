@@ -1,45 +1,72 @@
-use std::{net::SocketAddr, time::Duration};
+use std::{fmt, net::SocketAddr, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::time::timeout;
 use tokio_modbus::{
+    ExceptionCode,
     client::{Context as ModbusContext, tcp},
     prelude::{Reader, Slave, SlaveContext, Writer},
 };
 
 use crate::controller::{OutletReading, SupplyReading, ValveDemand};
 use plestev_devices::{
-    a20,
+    RegisterRange, a20,
     bus::{Branch, DeviceId, FlowmeterId, default_valve_unit},
-    k24::{INSTANTANEOUS_FLOW_RANGE, decode_flow_lpm},
+    k24::{self, INSTANTANEOUS_FLOW_RANGE, decode_flow_lpm},
 };
 use plestev_sim::{CHANNEL_BASE, CHANNEL_STRIDE, SUPPLY_BASE};
 
 const IO_TIMEOUT: Duration = Duration::from_millis(400);
 
-pub struct ModbusAdapter {
-    address: SocketAddr,
-    context: Option<ModbusContext>,
-    channels: usize,
+/// A Modbus exception answered by a unit; the connection stays usable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceException {
+    pub unit: u8,
+    pub code: ExceptionCode,
+    what: String,
 }
 
-impl ModbusAdapter {
-    pub fn new(address: SocketAddr, channels: usize) -> Self {
+impl fmt::Display for DeviceException {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} on unit {}: Modbus exception {:?}",
+            self.what, self.unit, self.code
+        )
+    }
+}
+
+impl std::error::Error for DeviceException {}
+
+/// One Modbus TCP connection shared by every unit behind an endpoint. Requests run one at a
+/// time; transport failures drop the connection so the next request reconnects.
+pub struct Bus {
+    endpoint: SocketAddr,
+    timeout: Duration,
+    context: Option<ModbusContext>,
+}
+
+impl Bus {
+    pub fn new(endpoint: SocketAddr, timeout: Duration) -> Self {
         Self {
-            address,
+            endpoint,
+            timeout,
             context: None,
-            channels,
         }
+    }
+
+    pub fn endpoint(&self) -> SocketAddr {
+        self.endpoint
     }
 
     async fn context(&mut self) -> Result<&mut ModbusContext> {
         if self.context.is_none() {
-            let controller = Slave(DeviceId::Controller.unit_id());
+            let endpoint = self.endpoint;
             self.context = Some(
-                timeout(IO_TIMEOUT, tcp::connect_slave(self.address, controller))
+                timeout(self.timeout, tcp::connect(endpoint))
                     .await
-                    .context("timed out connecting to simulated Modbus device")?
-                    .context("connect to simulated Modbus device")?,
+                    .with_context(|| format!("timed out connecting to Modbus endpoint {endpoint}"))?
+                    .with_context(|| format!("connect to Modbus endpoint {endpoint}"))?,
             );
         }
         self.context
@@ -47,29 +74,131 @@ impl ModbusAdapter {
             .ok_or_else(|| anyhow!("Modbus connection was not initialized"))
     }
 
-    /// Runs one request against `unit` on the shared bus connection. Any failure drops the
-    /// connection so the next call reconnects.
     async fn transact<T>(
         &mut self,
         unit: u8,
         what: &str,
         request: impl AsyncFnOnce(&mut ModbusContext) -> tokio_modbus::Result<T>,
     ) -> Result<T> {
+        let io_timeout = self.timeout;
         let result = async {
             let context = self.context().await?;
             context.set_slave(Slave(unit));
-            match timeout(IO_TIMEOUT, request(context)).await {
-                Err(_) => bail!("timed out: {what}"),
-                Ok(Err(error)) => bail!("{what}: {error}"),
-                Ok(Ok(Err(code))) => bail!("{what}: Modbus exception {code:?}"),
-                Ok(Ok(Ok(value))) => Ok(value),
+            match timeout(io_timeout, request(context)).await {
+                Err(_) => bail!("timed out: {what} on unit {unit}"),
+                Ok(Err(error)) => bail!("{what} on unit {unit}: {error}"),
+                Ok(Ok(result)) => Ok(result),
             }
         }
         .await;
-        if result.is_err() {
-            self.context = None;
+        match result {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(code)) => Err(DeviceException {
+                unit,
+                code,
+                what: what.to_owned(),
+            }
+            .into()),
+            Err(error) => {
+                self.context = None;
+                Err(error)
+            }
         }
-        result
+    }
+
+    pub async fn read_holding(&mut self, unit: u8, address: u16, count: u16) -> Result<Vec<u16>> {
+        let what = format!("read holding registers {address:#06x}+{count}");
+        let registers = self
+            .transact(unit, &what, async |context| {
+                context.read_holding_registers(address, count).await
+            })
+            .await?;
+        self.expect_len(unit, &what, registers, count)
+    }
+
+    pub async fn read_input(&mut self, unit: u8, address: u16, count: u16) -> Result<Vec<u16>> {
+        let what = format!("read input registers {address:#06x}+{count}");
+        let registers = self
+            .transact(unit, &what, async |context| {
+                context.read_input_registers(address, count).await
+            })
+            .await?;
+        self.expect_len(unit, &what, registers, count)
+    }
+
+    fn expect_len(
+        &mut self,
+        unit: u8,
+        what: &str,
+        registers: Vec<u16>,
+        count: u16,
+    ) -> Result<Vec<u16>> {
+        if registers.len() != usize::from(count) {
+            self.context = None;
+            bail!("{what} on unit {unit}: got {} registers", registers.len());
+        }
+        Ok(registers)
+    }
+
+    async fn read_range(&mut self, unit: u8, range: RegisterRange) -> Result<Vec<u16>> {
+        self.read_holding(unit, range.address, range.count).await
+    }
+
+    pub async fn write_register(&mut self, unit: u8, address: u16, value: u16) -> Result<()> {
+        let what = format!("write register {address:#06x}={value}");
+        self.transact(unit, &what, async |context| {
+            context.write_single_register(address, value).await
+        })
+        .await
+    }
+
+    pub async fn write_registers(&mut self, unit: u8, address: u16, values: &[u16]) -> Result<()> {
+        let what = format!("write registers {address:#06x}={values:?}");
+        self.transact(unit, &what, async |context| {
+            context.write_multiple_registers(address, values).await
+        })
+        .await
+    }
+
+    pub async fn read_flow_lpm(&mut self, unit: u8) -> Result<f64> {
+        let registers = self.read_range(unit, INSTANTANEOUS_FLOW_RANGE).await?;
+        decode_flow_lpm(&registers).context("decode K24 instantaneous flow")
+    }
+
+    pub async fn read_flowmeter(&mut self, unit: u8) -> Result<k24::Snapshot> {
+        let registers = self.read_range(unit, k24::SNAPSHOT_RANGE).await?;
+        k24::Snapshot::decode(&registers).context("decode K24 registers")
+    }
+
+    pub async fn read_valve(&mut self, unit: u8) -> Result<a20::Status> {
+        let registers = self.read_range(unit, a20::STATUS_RANGE).await?;
+        a20::Status::decode(&registers).context("decode A20-485 status")
+    }
+
+    /// Communication-loss delay (seconds) and the target applied when it expires.
+    pub async fn read_valve_loss(&mut self, unit: u8) -> Result<(u16, u16)> {
+        let registers = self.read_range(unit, a20::LOSS_RANGE).await?;
+        Ok((registers[0], registers[1]))
+    }
+
+    pub async fn set_valve_target(&mut self, unit: u8, target: u16) -> Result<()> {
+        self.write_register(unit, a20::POSITION_SETTING, target)
+            .await
+    }
+}
+
+/// The controller's view of the simulated plant: unit 1 plus the per-channel meters and valves.
+pub struct ModbusAdapter {
+    bus: Bus,
+    channels: usize,
+}
+
+impl ModbusAdapter {
+    pub fn new(address: SocketAddr, channels: usize) -> Self {
+        Self {
+            bus: Bus::new(address, IO_TIMEOUT),
+            channels,
+        }
     }
 
     /// Reads happen one device at a time because the units share a single bus connection.
@@ -94,41 +223,15 @@ impl ModbusAdapter {
     }
 
     async fn read_controller_inputs(&mut self, address: u16, count: u16) -> Result<Vec<u16>> {
-        let unit = DeviceId::Controller.unit_id();
-        let registers = self
-            .transact(unit, "read simulated Modbus registers", async |context| {
-                context.read_input_registers(address, count).await
-            })
-            .await?;
-        if registers.len() != usize::from(count) {
-            self.context = None;
-            bail!(
-                "simulated Modbus device returned {} registers; expected {count}",
-                registers.len()
-            );
-        }
-        Ok(registers)
+        self.bus
+            .read_input(DeviceId::Controller.unit_id(), address, count)
+            .await
     }
 
     async fn read_flow_lpm(&mut self, channel: usize, branch: Branch) -> Result<f64> {
         let meter =
             FlowmeterId::new(channel, branch).context("channel index exceeds K24 unit ID range")?;
-        let range = INSTANTANEOUS_FLOW_RANGE;
-        let registers = self
-            .transact(meter.unit_id(), "read K24 flowmeter", async |context| {
-                context
-                    .read_holding_registers(range.address, range.count)
-                    .await
-            })
-            .await?;
-        decode_flow_lpm(&registers).ok_or_else(|| {
-            self.context = None;
-            anyhow!(
-                "K24 flowmeter returned {} registers; expected {}",
-                registers.len(),
-                range.count
-            )
-        })
+        self.bus.read_flow_lpm(meter.unit_id()).await
     }
 
     pub async fn write_valves(&mut self, index: usize, demand: ValveDemand) -> Result<()> {
@@ -141,28 +244,18 @@ impl ModbusAdapter {
         };
         let (hot_unit, hot) = target(Branch::Hot, demand.hot_per_mille)?;
         let (cold_unit, cold) = target(Branch::Cold, demand.cold_per_mille)?;
-        let hot_result = self.write_valve(hot_unit, hot).await;
+        let hot_result = self.bus.set_valve_target(hot_unit, hot).await;
         if hot_result.is_err() && (hot != 0 || cold != 0) {
             return hot_result;
         }
         // A close request should reach the cold valve even if the hot valve didn't respond.
-        let cold_result = self.write_valve(cold_unit, cold).await;
+        let cold_result = self.bus.set_valve_target(cold_unit, cold).await;
         match (hot_result, cold_result) {
             (Err(hot), Err(cold)) => {
                 Err(hot.context(format!("both valve writes failed; cold: {cold:#}")))
             }
             (hot, cold) => hot.and(cold),
         }
-    }
-
-    async fn write_valve(&mut self, unit: u8, position: u16) -> Result<()> {
-        let what = format!("write A20-485 position on unit {unit}");
-        self.transact(unit, &what, async |context| {
-            context
-                .write_single_register(a20::POSITION_SETTING, position)
-                .await
-        })
-        .await
     }
 }
 
@@ -237,6 +330,39 @@ mod tests {
             assert_eq!(&registers[..2], &[position, 0]);
             assert!(registers[2].abs_diff(position) <= 10);
         }
+    }
+
+    #[tokio::test]
+    async fn bus_decodes_devices_and_reports_exceptions_as_typed_errors() {
+        let simulator = Simulator::start(PlantOptions {
+            channels: 1,
+            capacity_lpm: 16.0,
+        })
+        .await
+        .unwrap();
+        let mut bus = Bus::new(simulator.address(), IO_TIMEOUT);
+        let error = bus.set_valve_target(128, 10_001).await.unwrap_err();
+        let exception = error.downcast_ref::<DeviceException>().unwrap();
+        assert_eq!(
+            (exception.unit, exception.code),
+            (128, ExceptionCode::IllegalDataValue)
+        );
+        assert!(bus.context.is_some(), "an exception must not drop the link");
+
+        bus.set_valve_target(128, 2500).await.unwrap();
+        let status = bus.read_valve(128).await.unwrap();
+        assert_eq!(
+            (status.address, status.target, status.error),
+            (128, 2500, 0)
+        );
+        assert_eq!(bus.read_valve_loss(128).await.unwrap(), (0, 0));
+        let meter = bus.read_flowmeter(2).await.unwrap();
+        assert_eq!((meter.address, meter.baud_rate), (2, 9600));
+        let missing = bus.read_valve(200).await.unwrap_err();
+        assert_eq!(
+            missing.downcast_ref::<DeviceException>().unwrap().code,
+            ExceptionCode::GatewayTargetDevice
+        );
     }
 
     #[tokio::test]

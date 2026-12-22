@@ -43,7 +43,13 @@ matters and what it is waiting for.
    replies than valve replies, with an oscilloscope or a bus sniffer. Check the
    RS-485 termination too; Waveshare's FAQ recommends removing the 120 Ω
    resistors on short buses. A shorter quiet time would speed up every poll.
-8. **Hardware control.** The service is simulation-only. Driving plumbing
+8. **Client-side quiet time.** Research whether Plestev's Modbus client should
+   enforce a delay between requests to different unit IDs, rather than relying
+   only on gateway conflict detection. Compare reliability and latency against
+   the gateway's 200 ms bus-idle setting, including concurrent clients and
+   gateways that do not provide bus-idle enforcement; use the results to decide
+   whether and how to implement it.
+9. **Hardware control.** The service is simulation-only. Driving plumbing
    needs hardware register maps, independent hardware protections and a
    separate safety review. Its 400 ms Modbus timeout suits the simulator only;
    through the bench gateway a request can take 450 ms, or about 700 ms with

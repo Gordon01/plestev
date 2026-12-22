@@ -1,0 +1,11 @@
+[package]
+name = "plestev-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+tokio-modbus.workspace = true
+tracing.workspace = true

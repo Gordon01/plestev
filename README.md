@@ -1,11 +1,12 @@
 # Plestev
 
 Plestev is a local Rust service for independently regulating multiple hot/cold
-water outlets. The first release is **simulation-only**: it exercises actual
-Modbus TCP on an ephemeral loopback socket and cannot connect to physical
+water outlets. The service is **simulation-only**: it exercises actual
+Modbus TCP on an ephemeral loopback socket and cannot drive physical
 devices. It is not suitable for controlling plumbing. Hardware maps, suitable
 independent hardware protections and a separate safety review are required
-before that boundary changes.
+before that boundary changes. Separate [bench subcommands](#hardware-bench) can
+inspect and move real devices by hand, outside the control loop.
 
 Each configured outlet has a hot and cold A20-485 proportional valve, a K24 flowmeter
 on each branch and a mixed-water temperature probe. All channels share two
@@ -24,7 +25,11 @@ outlets. Hot and cold meters use separate unit IDs starting at 2 in channel
 order (hot, then cold). An unassigned unit returns a gateway-target exception,
 and writes to a meter return Illegal Function.
 Instantaneous flow is read with function 03 from registers `0x0017-0x0018` as
-an unsigned big-endian 32-bit value in 0.01 L/min units. The simulator also
+an unsigned big-endian 32-bit value in 0.01 L per time unit. Register `0x0019`
+selects the unit: 0 means per minute and 1 means per hour. The bench meter and
+the simulator report per hour, and the client converts to L/min. The K24 does
+not answer reads of more than 25 registers, so the client reads
+`0x0000-0x0016` and `0x0017-0x0019` separately. The simulator also
 provides the K24 cumulative-volume (shift accumulation and measured value equal
 the total, as no shift reset is simulated), one-minute average flow, timestamp,
 unit and identification registers described
@@ -41,12 +46,15 @@ fully open. The Version C holding registers are:
 | Address | Access | Value |
 | --- | --- | --- |
 | `0x0000` | R/W | Unit ID (1–254; must not already be in use) |
-| `0x0001` | R/W | Target position (0–10,000 for 0–100%) |
+| `0x0001` | R/W | Target position (0–10,000 for 0–100%; reads `0x8000` until first written) |
 | `0x0002` | R/W | Error status (0 normal, 1 stalled; stalls hold position) |
-| `0x0003` | R | Actual position (same scale as target) |
+| `0x0003` | R | Actual position (same scale as target, signed: a closed valve reads slightly below zero) |
 | `0x0010` | R/W | Communication-loss delay in seconds (0 disables, the default) |
 | `0x0011` | R/W | Target position after communication loss (same scale as target) |
 
+The bench valve never answers function 06, so the client writes with function
+16, even for a single register. The simulated valve also stays silent on
+function 06, and it holds its position until a target is first written.
 Successful requests to a valve reset its communication-loss timer. On expiry,
 the valve moves toward the preset target. Address writes take effect after the
 reply; the controller client continues to use the default addresses, so
@@ -56,8 +64,8 @@ The shared supply and temperature map is simulation-specific: unit ID 1;
 input registers 0-3 contain hot/cold inlet temperatures and pressures (signed
 0.1 C and unsigned kPa), and input register `100 + 10 * channel_index` contains
 mixed temperature (signed 0.1 C). Channels use zero-based indexes. The
-simulator binds to `127.0.0.1` on an automatically assigned port; Plestev has
-no option to connect to another Modbus endpoint.
+simulator binds to `127.0.0.1` on an automatically assigned port; the service
+has no option to connect to another Modbus endpoint.
 
 ## Simulation profiles
 
@@ -119,6 +127,32 @@ starts with configured targets and all outlets off. A latched fault requires
 healthy readings, verified stopped flow, an explicit reset and a separate new
 start. Normal stops close the hot valve first, then close cold after hot flow
 is verified stopped. A fault commands both valves closed immediately.
+
+## Hardware bench
+
+The `plestev` subcommands talk to real A20-485 valves and K24 meters through a
+Modbus TCP gateway. Use `--endpoint HOST[:PORT]` or `PLESTEV_ENDPOINT`. To try
+them without hardware, use `--simulate` instead.
+
+```sh
+export PLESTEV_ENDPOINT=192.168.1.200
+plestev probe --valve 71                       # decode every known register
+plestev probe --flowmeter 51
+plestev read --unit 51 --address 0x17 --count 3
+plestev valve watch --unit 71 --samples 10     # sample without writing
+plestev valve move --unit 71 --to 25 --csv move.csv
+plestev write --unit 71 --address 0x10 --multiple 0
+```
+
+`valve move` writes the target, then samples until the feedback settles. It
+leaves the valve at that target. `write` uses function 06 for a single value
+unless `--multiple` is given, and the A20-485 needs `--multiple`.
+
+The bench gateway's current storage mode serves only one unit at a time.
+Probing a valve and a meter together, or passing `--flowmeter` to `valve`,
+usually gets no reply from the second unit. See
+[bench gateway behaviour](docs/hardware.md#bench-gateway-behaviour) for the
+measurements and the configuration change.
 
 ## NixOS service
 

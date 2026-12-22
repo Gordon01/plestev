@@ -5,11 +5,11 @@ matters and what it is waiting for.
 
 ## Gateway
 
-1. **Configuration tool.** Read and apply the gateway's settings over its UDP
-   management port, both by hand and when the service starts. The packet format
-   comes from two independent open-source implementations; the write and
-   restart behaviour still needs checking against a Wireshark capture of Vircom
-   (search, open the settings, save one harmless change).
+1. **Configuration tool.** `plestev gateway` and the service's `[gateway]`
+   section read and apply the serial and Modbus settings; a reversible name
+   change was verified on the bench. Still to do: compare a Wireshark capture
+   of Vircom (search, open the settings, save one harmless change) with
+   Plestev's packets, and decide whether to manage network settings.
 2. **Web interface.** Port 80 accepts connections but serves nothing. Download
    the 2043 web page package with Vircom, as described in the
    [gateway notes](gateway/README.md#web-interface), then confirm that

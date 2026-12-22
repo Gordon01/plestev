@@ -23,7 +23,8 @@ controller's client: the K24 and A20-485 register maps and encodings, the
 - [K24 flowmeter](docs/k24/README.md) and [A20-485 valve](docs/a20/README.md):
   datasheets, the registers Plestev uses, bench quirks and how the simulator
   models them
-- [Waveshare gateway](docs/gateway/README.md): settings and observed behaviour
+- [Waveshare gateway](docs/gateway/README.md): configuration, settings and
+  observed behaviour
 - [Hardware bench](docs/bench.md): subcommands for inspecting and moving real
   devices
 - [Roadmap](docs/roadmap.md): open work

@@ -58,8 +58,13 @@ bench use are in the [gateway notes](gateway/README.md#observed-behaviour).
 
 The service is simulation-only. `plestev-sim` serves simulated device
 registers over Modbus TCP on loopback, and the control loop does not connect to
-a physical field device. The [bench subcommands](bench.md) are the exception:
-they connect to a Modbus TCP endpoint to inspect and move real devices.
+a physical field device. There are two exceptions:
+
+- The [bench subcommands](bench.md) connect to a Modbus TCP endpoint to inspect
+  and move real devices.
+- With a `[gateway]` section in the configuration, the service sets up the
+  serial gateway at startup through its management port (see the
+  [gateway notes](gateway/README.md#at-service-start)).
 
 The K24 documentation describes RTU, while the simulator uses TCP transport and
 models the register map only. See the [project overview](../README.md) for the

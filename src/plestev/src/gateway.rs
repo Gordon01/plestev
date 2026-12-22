@@ -20,7 +20,7 @@ use tokio::{
     net::{UdpSocket, lookup_host},
     time::{self, Instant},
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::config::GatewayConfig;
 
@@ -412,7 +412,7 @@ pub async fn ensure(
     }
     let acknowledged = write(gateway, &desired, timing).await?;
     if !acknowledged {
-        warn!(%gateway, "no reply to the write; checking whether the gateway applied it");
+        debug!(%gateway, "no reply to the write; reading back to check it");
     }
     let deadline = Instant::now() + timing.restart;
     loop {

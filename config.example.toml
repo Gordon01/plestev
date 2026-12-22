@@ -1,0 +1,47 @@
+# All outlets and Modbus devices in this example are simulated.
+installation_id = "home"
+
+[mqtt]
+host = "127.0.0.1"
+port = 1883
+client_id = "plestev-sim"
+tls = false
+ha_status_topic = "homeassistant/status"
+# Enable only when Home Assistant publishes retained online AND offline status.
+allow_retained_presence = true
+# For an authenticated broker, use environment variable names, not secret values:
+# username_env = "PL_ESTEV_MQTT_USERNAME"
+# password_env = "PL_ESTEV_MQTT_PASSWORD"
+
+[simulator]
+capacity_lpm = 16.0
+
+[[outlets]]
+id = "shower"
+name = "Shower"
+default_temperature_c = 38.0
+max_temperature_c = 40.0
+trip_temperature_c = 42.0
+default_flow_lpm = 7.0
+max_flow_lpm = 8.0
+max_run_seconds = 900
+
+[[outlets]]
+id = "bathroom-hand-faucet"
+name = "Bathroom hand faucet"
+default_temperature_c = 35.0
+max_temperature_c = 38.0
+trip_temperature_c = 40.0
+default_flow_lpm = 4.0
+max_flow_lpm = 6.0
+max_run_seconds = 180
+
+[[outlets]]
+id = "kitchen"
+name = "Kitchen faucet"
+default_temperature_c = 35.0
+max_temperature_c = 42.0
+trip_temperature_c = 44.0
+default_flow_lpm = 5.0
+max_flow_lpm = 6.0
+max_run_seconds = 180

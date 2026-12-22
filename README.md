@@ -3,12 +3,15 @@
 Plestev is a local Rust service for independently regulating multiple hot/cold
 water outlets. The first release is **simulation-only**: it exercises actual
 Modbus TCP on an ephemeral loopback socket and cannot connect to physical
-devices. Hardware maps and a separate safety review are required before that
-boundary changes.
+devices. It is not suitable for controlling plumbing. Hardware maps, suitable
+independent hardware protections and a separate safety review are required
+before that boundary changes.
 
-The workspace includes `plestev-sim`, a simulated shared water supply with two
-proportional valves, two flowmeters and a mixed-water temperature probe per
-channel. Its example Modbus map is fictional and version 1:
+Each configured outlet has a hot and cold proportional valve, a flowmeter on
+each branch and a mixed-water temperature probe. All channels share two inlet
+temperature and two inlet pressure sensors. The workspace includes
+`plestev-sim`, a multi-channel simulated supply, and a Modbus TCP client. Its
+example Modbus map is fictional and version 1:
 
 | Register space | Address | Values | Encoding |
 | --- | ---: | --- | --- |
@@ -18,12 +21,102 @@ channel. Its example Modbus map is fictional and version 1:
 
 Channels use zero-based indexes and Modbus unit ID 1. Only the listed address
 ranges are implemented. The simulator binds to `127.0.0.1` on an automatically
-assigned port.
+assigned port; Plestev has no option to connect to another Modbus endpoint.
+
+## Simulation profiles
+
+`config.example.toml` defines a shower, bathroom hand faucet and kitchen faucet.
+Each has independent start/stop, target temperature and total-flow controls.
+When shared capacity is limited but pressures and sensors remain healthy, all
+outlets continue at reduced flow while Plestev prioritizes temperature and
+reports flow shortfall. No outlet is preferred or stopped merely because it
+started later. Restoring capacity clears the shortfall without extending run
+deadlines.
+
+The sample settings are **simulation design choices, not certified safety
+limits**. The hand-faucet flow cap uses the basin-tap efficiency value from the
+[original EU Ecolabel criteria](https://www.legislation.gov.uk/eudn/2013/250/annex/adopted).
+That document is an efficiency benchmark, not a plumbing safety code.
+
+## Home Assistant
+
+Set up the Home Assistant MQTT integration and a private local broker. Plestev
+publishes MQTT Discovery devices for the shared supply and each simulated
+outlet. Controls include start/stop, temperature target, flow target and fault
+reset. Sensors include inlet readings, mixed temperature, branch/total flow,
+valve commands, operating state, closure verification and flow shortfall.
+Entities require both the service and Home Assistant to be available.
+
+The service subscribes to `homeassistant/status` by default. It blocks new
+starts if Home Assistant is offline or presence is unknown, but continues an
+already active local run to its original deadline unless a fault occurs. For
+retained online presence, configure Home Assistant and the broker to retain
+**both** `online` birth and `offline` last-will messages, then set
+`allow_retained_presence = true`. Retained `online` can be stale after a broker
+outage and is not proof Home Assistant is live. Otherwise leave the option
+`false` and trigger a fresh Home Assistant online message after service
+reconnects.
+
+Plestev uses MQTT 5 with retain-as-published subscriptions and a clean session.
+It ignores retained start, target and reset commands, including retained
+commands published while already connected; a retained `OFF` is still honored.
+It never restores an active run or replays a start after reconnect. Discovery
+and state are retained. For a broker outside the local machine, enable TLS.
+Keep credentials out of TOML and the Nix store: configure `username_env` and
+`password_env` to environment variable **names**, then supply their values
+with a protected systemd environment file.
+
+## Run locally
+
+Copy `config.example.toml` to a private working location, set the MQTT broker
+and presence options, then run:
+
+```sh
+nix develop
+cargo run -p plestev -- --config ./config.example.toml --state-dir /tmp/plestev-state
+```
+
+Without a broker, the service keeps the local simulator/control loop running
+but blocks starts. Press Ctrl-C to request closure and wait for zero-flow
+verification. Faults are stored atomically in `faults.json`; a service restart
+starts with configured targets and all outlets off. A latched fault requires
+healthy readings, verified stopped flow, an explicit reset and a separate new
+start. Normal stops close the hot valve first, then close cold after hot flow
+is verified stopped. A fault commands both valves closed immediately.
+
+## NixOS service
+
+Add the Plestev flake as an input in the NixOS configuration and import its
+module:
+
+```nix
+{
+  imports = [ plestev.nixosModules.plestev ];
+
+  services.plestev = {
+    enable = true;
+    configFile = "/etc/plestev/config.toml";
+    environmentFile = "/run/secrets/plestev-mqtt.env";
+  };
+}
+```
+
+`environmentFile` is optional and should be root-owned with mode `0600`. The
+systemd service runs unprivileged, uses `/var/lib/plestev` for persistent fault
+latches and logs to the journal. Install a broker and configuration separately.
+Example secret file entries:
+
+```text
+PL_ESTEV_MQTT_USERNAME=plestev
+PL_ESTEV_MQTT_PASSWORD=replace-with-a-private-password
+```
+
+Configure the TOML `username_env` and `password_env` to these names when using
+broker authentication.
 
 ## Development
 
 Enter the development shell with `nix develop`, or install Rust from
-[rustup](https://rustup.rs/). Run `cargo test --workspace`, `cargo fmt --all
---check` and `cargo clippy --workspace --all-targets -- -D warnings`.
-`nix fmt` formats the repository and `nix flake check` runs the configured
-checks.
+[rustup](https://rustup.rs/). Run `cargo test --workspace`, `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
+`nix fmt` formats the repository and `nix flake check` builds the service
+package and runs configured checks.

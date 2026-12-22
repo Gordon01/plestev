@@ -7,6 +7,7 @@
         packages = with pkgs; [
           cargo
           clippy
+          mosquitto
           rustc
           rustfmt
         ];

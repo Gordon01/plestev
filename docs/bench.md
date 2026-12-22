@@ -22,8 +22,11 @@ The `gateway` subcommands find, show and set up the serial gateway; see the
 leaves the valve at that target. `write` uses function 06 for a single value
 unless `--multiple` is given, and the A20-485 needs `--multiple`.
 
-The bench gateway does not yet serve alternating requests to different units
-reliably. Probing a valve and a meter together, or passing `--flowmeter` to
-`valve`, usually gets no reply from the second unit. Follow the
-[rules for bench use](gateway/README.md#rules-for-bench-use) until that is
-resolved.
+The bench gateway serves alternating requests to the valve and the meter once
+it enforces a quiet time on the bus (multi-host mode, 200 ms bus idle time).
+Each request then takes 150–450 ms, so keep the default 1 s `--io-timeout-ms`.
+`plestev probe --valve 71 --flowmeter 51` and
+`plestev valve watch --unit 71 --flowmeter 51` check both units together.
+If replies stop, the gateway's byte counters in `plestev gateway show` tell a
+silent device from a lost request. See the
+[rules for bench use](gateway/README.md#rules-for-bench-use).

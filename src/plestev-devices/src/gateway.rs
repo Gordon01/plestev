@@ -55,8 +55,12 @@ const KEY_TO_MODIFY: u8 = 0x04;
 const MULTI_HOST_WAIT: usize = 0x71;
 const SERIAL_FLAGS: usize = 0x72;
 const TWO_STOP_BITS: u8 = 0x01;
+/// A `type, length, data` list ending at a zero type.
+const TLV_LIST: usize = 0x73;
+const TLV_BYTES_FROM_NETWORK: u8 = 9;
+const TLV_BYTES_FROM_SERIAL: u8 = 10;
 
-/// The parameters read from the bench gateway (see `docs/gateway/`).
+/// The parameters first read from the bench gateway, in simple mode (see `docs/gateway/`).
 const BENCH: [u8; BLOCK_LEN] = [
     0xc0, 0xa8, 0x01, 0xc8, 0xff, 0xff, 0xff, 0x00, 0xc0, 0xa8, 0x01, 0x01, 0xc0, 0xa8, 0x01, 0x03,
     0x01, 0xf6, 0x10, 0x64, 0x00, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x28,
@@ -219,6 +223,17 @@ named!(WorkMode {
     Multicast => "multicast",
 });
 
+/// Byte counters the gateway keeps in its parameter list (TLV types 9 and 10). Each request
+/// or reply adds its length as received, so a request that leaves `from_serial` unchanged got
+/// no reply at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Traffic {
+    /// Bytes received from network clients, such as 12 per Modbus TCP read.
+    pub from_network: u32,
+    /// Bytes received from the serial bus, such as an RTU reply.
+    pub from_serial: u32,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Block([u8; BLOCK_LEN]);
 
@@ -306,6 +321,28 @@ impl Block {
     /// Whether Vircom must send a key with every change.
     pub fn key_required(&self) -> bool {
         self.0[FLAGS] & KEY_TO_MODIFY != 0
+    }
+
+    /// Bytes received since the gateway last restarted; `None` if it does not count them.
+    pub fn traffic(&self) -> Option<Traffic> {
+        Some(Traffic {
+            from_network: self.tlv_u32(TLV_BYTES_FROM_NETWORK)?,
+            from_serial: self.tlv_u32(TLV_BYTES_FROM_SERIAL)?,
+        })
+    }
+
+    fn tlv_u32(&self, wanted: u8) -> Option<u32> {
+        let mut at = TLV_LIST;
+        while let [kind, len, ..] = self.0[at..]
+            && kind != 0
+        {
+            let data = self.0.get(at + 2..at + 2 + usize::from(len))?;
+            if kind == wanted {
+                return Some(u32::from_be_bytes(data.try_into().ok()?));
+            }
+            at += 2 + usize::from(len);
+        }
+        None
     }
 
     pub fn name(&self) -> String {
@@ -539,6 +576,25 @@ mod tests {
         assert_eq!(block.mode(), Mode::Simple);
         assert_eq!(block.multi_host_wait_ms(), 0);
         assert_eq!(Packet::Parameters(block).encode(), reply);
+    }
+
+    #[test]
+    fn reads_traffic_counters_from_the_parameter_list() {
+        let mut block = Block::bench();
+        block.0[0x75..0x79].copy_from_slice(&[0x00, 0x00, 0x08, 0xac]);
+        block.0[0x7b..0x7f].copy_from_slice(&[0x00, 0x00, 0x08, 0xd1]);
+        assert_eq!(
+            block.traffic(),
+            Some(Traffic {
+                from_network: 2220,
+                from_serial: 2257
+            })
+        );
+        let mut overrun = block.clone();
+        overrun.0[TLV_LIST + 1] = 0xff;
+        assert_eq!(overrun.traffic(), None);
+        block.0[TLV_LIST] = 0;
+        assert_eq!(block.traffic(), None);
     }
 
     #[test]

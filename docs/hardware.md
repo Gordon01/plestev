@@ -50,9 +50,12 @@ A20-485 valve and one K24 meter share a single RS-485 bus behind one gateway.
 
 ## Bench gateway behaviour
 
-The bench gateway does not yet serve alternating requests to the valve and the
-meter reliably. The measurements, the gateway modes tried and the rules for
-bench use are in the [gateway notes](gateway/README.md#observed-behaviour).
+A device on the bench bus ignores a request that arrives within about 150 ms
+of the other device's reply. The bench gateway therefore runs in multi-host
+mode with a 200 ms bus idle time, which makes it wait for a quiet bus before
+every request. Alternating requests to the valve and the meter then work. The
+measurements, the gateway modes tried and the rules for bench use are in the
+[gateway notes](gateway/README.md#observed-behaviour).
 
 ## Current software boundary
 

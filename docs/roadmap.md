@@ -14,35 +14,37 @@ matters and what it is waiting for.
    the 2043 web page package with Vircom, as described in the
    [gateway notes](gateway/README.md#web-interface), then confirm that
    `http://192.168.1.200/` loads.
-3. **Alternating units.** The gateway serves one unit at a time, while Modbus
-   Poll mostly manages both. Compare request timing with Modbus Poll, then try
-   the multi-host modes with a wait of at least 262 ms, Vircom's minimum for
-   9600 baud. Check the RS-485 termination too; Waveshare's FAQ recommends
-   removing the 120 Ω resistors on short buses. Everything below that needs
-   flow readings waits on this.
 
 ## Bench and calibration
 
-4. **Valve travel.** Move the bench valve while watching the meter, and
-   measure travel time against the datasheet's seven seconds per 90°. Do not
-   move the valve until flow readings are reliable.
-5. **Calibration.** Add a `calibrate` command that steps a valve through its
+3. **Valve travel.** Move the bench valve while watching the meter, and
+   measure travel time against the datasheet's seven seconds per 90°. Flow
+   readings now work alongside the valve's; see the
+   [quiet time between units](gateway/README.md#quiet-time-between-units).
+4. **Calibration.** Add a `calibrate` command that steps a valve through its
    range and records flow from its branch meter, producing a position-to-flow
    curve. Sweep up and down to measure hysteresis, average the readings at
    each step, fit a monotone curve, and record the dead zone and maximum flow
    in a TOML file the service can load. It must close the valve when it
    finishes, on any error and on Ctrl+C. A configurable valve travel time in
    the simulator keeps its tests fast.
-6. **Hardware-in-the-loop tests.** Run the bench tests against real devices
+5. **Hardware-in-the-loop tests.** Run the bench tests against real devices
    when `PLESTEV_HIL_ENDPOINT`, `PLESTEV_HIL_VALVE` and
    `PLESTEV_HIL_FLOWMETER` are set, and skip them otherwise: decode a probe,
    move the valve to 30 % and see the feedback follow, then close it.
 
 ## Hardware and control
 
-7. **Inventory.** Identify the pressure transmitters and the temperature
+6. **Inventory.** Identify the pressure transmitters and the temperature
    probes, and the installed device counts (the **TBD** entries in the
    [hardware inventory](hardware.md)).
+7. **Bus timing.** Find out why a device ignores requests that follow the
+   other device's reply too closely, and why Modbus Poll lost more meter
+   replies than valve replies, with an oscilloscope or a bus sniffer. Check the
+   RS-485 termination too; Waveshare's FAQ recommends removing the 120 Ω
+   resistors on short buses. A shorter quiet time would speed up every poll.
 8. **Hardware control.** The service is simulation-only. Driving plumbing
    needs hardware register maps, independent hardware protections and a
-   separate safety review.
+   separate safety review. Its 400 ms Modbus timeout suits the simulator only;
+   through the bench gateway a request can take 450 ms, or about 700 ms with
+   another client polling.

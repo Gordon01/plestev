@@ -18,7 +18,9 @@ capacity_lpm = 16.0
 
 # Bring the serial gateway to these settings when the service starts. The service writes only
 # when a setting differs, and carries on if the gateway cannot be set up. Omitted settings are
-# left alone; see docs/gateway/README.md.
+# left alone; see docs/gateway/README.md. The bench devices ignore a request sent too soon after
+# the other device's reply, so the gateway runs in multi-host mode and waits for 200 ms of bus
+# silence before each request.
 # [gateway]
 # host = "192.168.1.200"
 # device_id = "28-82-C7-34-23-DE"
@@ -30,7 +32,9 @@ capacity_lpm = 16.0
 # data_bits = 8
 # stop_bits = 1
 # protocol = "modbus-tcp"
-# mode = "simple"
+# mode = "multi-host"
+# multi_host_wait_ms = 512
+# bus_idle_ms = 200
 
 [[outlets]]
 id = "shower"

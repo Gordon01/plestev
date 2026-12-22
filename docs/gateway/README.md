@@ -15,6 +15,11 @@ The bench gateway is at `192.168.1.200` and serves Modbus TCP on port 502. Its
 serial side runs at 9600 baud, 8N1. The A20-485 valve (unit 71) and the K24
 meter (unit 51) share its single RS-485 bus.
 
+It converts Modbus TCP to RTU in multi-host mode with a 512 ms multi-host
+wait, a 200 ms bus idle time and a 3 ms packet interval. The bus idle time is
+what lets clients alternate between the two units; see
+[quiet time between units](#quiet-time-between-units).
+
 ## Configuration
 
 Vircom configures the gateway over UDP port 1092 (manual section 9), and
@@ -45,9 +50,9 @@ On the bench gateway:
 
 ```sh
 plestev gateway discover                      # broadcast a search
-plestev gateway show --host 192.168.1.200     # identity, network and settings
+plestev gateway show --host 192.168.1.200     # identity, settings, counters
 plestev gateway set --host 192.168.1.200 --device-id 28-82-C7-34-23-DE \
-    --mode multi-host --multi-host-wait-ms 288 --dry-run
+    --mode multi-host --multi-host-wait-ms 512 --bus-idle-ms 200 --dry-run
 ```
 
 `--host` also reads `PLESTEV_GATEWAY`, and `--simulate` uses an in-process
@@ -81,6 +86,15 @@ writes one step more than it shows, so the wait it shows grows each time it
 saves. Plestev rounds up to the next step and shows what the gateway stores.
 At 9600 baud Vircom suggests at least a 262 ms wait and a 20 ms bus idle time.
 
+`show` also prints two byte counters from the parameter block's list of
+optional entries (types 9 and 10, which VirCom-KF5O leaves unidentified).
+They count the bytes the gateway received from network clients and from the
+serial bus since it last restarted, and every write restarts it. A Modbus TCP
+read adds 12 to the network count. Its reply adds its RTU length to the serial
+count: 13 bytes for four valve registers, 11 for three meter registers. A
+request that leaves the serial count unchanged got no reply at all, not a
+garbled one. Management searches are not counted.
+
 ### At service start
 
 ```toml
@@ -90,7 +104,9 @@ device_id = "28-82-C7-34-23-DE"
 
 [gateway.settings]
 protocol = "modbus-tcp"
-mode = "simple"
+mode = "multi-host"
+multi_host_wait_ms = 512
+bus_idle_ms = 200
 ```
 
 With a `[gateway]` section, the service brings the gateway to its settings
@@ -144,8 +160,63 @@ The cross-unit failures continued:
 Modbus Poll on a Windows PC on the same LAN polled both units every 200 ms:
 the valve's holding registers `0-5` and the meter's `0-22`. It received most
 replies but still had errors: 20 out of 1,013 requests failed for the valve and
-77 out of 1,015 for the meter. The cause of the difference from Plestev's
-tools is still open.
+77 out of 1,015 for the meter.
+
+### Quiet time between units
+
+The simple-mode failures are not caused by the gateway's Modbus conversion. A
+device ignores a request that arrives too soon after the *other* device's
+reply. Measured in simple mode with a raw Modbus client on one connection,
+reading the valve's registers `0-3` and the meter's flow `0x17-0x19`:
+
+- Each unit answered on its own, the valve in 35–47 ms and the meter in
+  100–130 ms. Reads of the same unit sent straight after its reply all
+  succeeded.
+- A read of the other unit sent straight after a reply was never answered,
+  in either order, and no late reply arrived.
+- With the gateway passing raw RTU frames (`protocol = "none"`), the failures
+  were the same, and no stray bytes arrived within 300 ms of any reply.
+- The gateway's serial byte counter did not change for the failed requests,
+  so the device sent nothing.
+
+Pausing after a reply before sending the next request:
+
+| Next request | Pauses that failed | Pauses that worked |
+| ------------ | ------------------ | ------------------ |
+| Meter after a valve reply | 5 and 10 ms | 20 ms and more |
+| Valve after a meter reply | 50 and 75 ms | 130 ms and more |
+
+At 100 ms, 3 of 4 valve reads were answered.
+
+Why the devices need this time is unknown; finding out would take an
+oscilloscope or a bus sniffer. It explains the earlier results: an unanswered
+request costs the client its full timeout, which leaves the bus quiet, so the
+unit polled first always answers. Modbus Poll's two polls, each running every
+200 ms, probably left long enough pauses most of the time; its timing was not
+measured. This does not explain why Modbus Poll lost more meter replies than
+valve replies.
+
+In multi-host mode the gateway sends a request only after the bus has been
+idle for the bus idle time; simple mode ignores that setting. With a 512 ms
+multi-host wait and the client sending each request straight after the last
+reply, in rounds of one valve read and one meter read:
+
+| Bus idle | Valve answered | Meter answered |
+| -------- | -------------- | -------------- |
+| 80 ms | 1 of 30 | 30 of 30 |
+| 110 ms | 1 of 30 | 30 of 30 |
+| 130 ms | 20 of 30 | 30 of 30 |
+| 150 ms | 60 of 60 | 60 of 60 |
+| 200 ms | 60 of 60 | 60 of 60 |
+
+The bench uses 200 ms to leave a margin over the 130–150 ms the valve needs.
+The gateway waits for it before every request, so at 200 ms the valve
+answered in 210 ms on average (330 ms at most) and the meter in 277 ms
+(434 ms at most). A round of both took about 490 ms. Two clients on separate
+connections, one per unit, both got 30 of 30 replies; each waited 480 ms on
+average and up to 681 ms, because the gateway queues their requests. Plestev's
+`probe` of both units and `valve watch --flowmeter` work in this mode.
+Multi-host mode does not cache: every request goes to the bus.
 
 ### Requests devices never answer
 
@@ -155,11 +226,19 @@ stopped answering everything for minutes, until it was rebooted.
 
 ### Rules for bench use
 
-Until alternating reads are reliable:
+- Keep the gateway in multi-host mode with a bus idle time of at least 200 ms.
+- Give requests a timeout of at least 1 s, since each one waits for the bus
+  idle time and possibly for other clients' requests.
+- Never send requests a device does not answer.
+- If replies stop, compare `plestev gateway show` before and after a read: a
+  serial count that does not grow means the device did not answer.
 
-- query one unit at a time;
-- wait at least 6 s before switching units;
-- never send requests a device does not answer.
+To restore the bench settings:
+
+```sh
+plestev gateway set --host 192.168.1.200 --device-id 28-82-C7-34-23-DE \
+    --mode multi-host --multi-host-wait-ms 512 --bus-idle-ms 200
+```
 
 ## Web interface
 

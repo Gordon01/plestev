@@ -488,10 +488,23 @@ pub fn describe(block: &Block) -> String {
         ),
     ];
     let mut out = String::new();
+    let traffic = block.traffic().map(|traffic| {
+        [
+            ("from_network", format!("{} bytes", traffic.from_network)),
+            ("from_serial", format!("{} bytes", traffic.from_serial)),
+        ]
+    });
     for (heading, lines) in [
         ("identity and network (change with Vircom)", &identity[..]),
         ("settings", &settings_of(block)[..]),
+        (
+            "received since the last restart",
+            traffic.as_ref().map_or(&[][..], |lines| &lines[..]),
+        ),
     ] {
+        if lines.is_empty() {
+            continue;
+        }
         out.push_str(heading);
         out.push('\n');
         for (name, value) in lines {

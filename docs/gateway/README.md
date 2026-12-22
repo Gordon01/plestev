@@ -34,7 +34,7 @@ parameter block:
 | `00` | Search, unicast or broadcast; the block is all zeros |
 | `01` | Parameters, the answer to a search |
 | `02` | Write: replaces the whole block, then the gateway restarts |
-| `0C` | Refused, when changes need a key |
+| `0C` | Refused, when changes need a key (from VirCom-KF5O; not seen on the bench) |
 
 On the bench gateway:
 
@@ -45,6 +45,9 @@ On the bench gateway:
   changed differ, and Modbus TCP works again afterwards.
 - The gateway ignores a write whose device ID (`28-82-C7-34-23-DE`, not the
   MAC address) is not its own, so every write starts from a fresh read.
+- The "key to modify" flag (bit 2 of `0x6E`, `key_required` in `show`) is
+  clear. Plestev cannot send a key, so it refuses to write when the flag is
+  set instead of waiting for a `0C` refusal.
 
 ### Command line
 
@@ -55,10 +58,14 @@ plestev gateway set --host 192.168.1.200 --device-id 28-82-C7-34-23-DE \
     --mode multi-host --multi-host-wait-ms 512 --bus-idle-ms 200 --dry-run
 ```
 
-`--host` also reads `PLESTEV_GATEWAY`, and `--simulate` uses an in-process
-gateway that starts with the bench parameters. `set` reads the gateway and
-writes only if a setting differs. It then reads again until the gateway
-reports every new value, for up to 15 s. With `--device-id` it refuses to
+`--host` also reads `PLESTEV_GATEWAY`. `--simulate` uses an in-process
+gateway that starts with the bench parameters and, like the bench gateway,
+never answers a write and stays silent for 2.6 s while it restarts.
+
+`set` reads the gateway and applies the settings to the block it read. It
+writes only if that changes a byte, and `--dry-run` lists the changes without
+writing. Since the write gets no reply, `set` then reads again until the
+gateway reports the settings, for up to 15 s. With `--device-id` it refuses to
 write to another gateway.
 
 Plestev changes only the settings below. It sends every other byte back as it
@@ -74,8 +81,12 @@ read it, so the IP address, work mode and anything else still need Vircom.
 | `stop_bits` | 1 or 2 |
 | `protocol` | `modbus-tcp` (TCP to RTU), `none` (raw bytes), `realcom` |
 | `mode` | `simple`, `multi-host`, `storage`, `client-and-slave` |
-| `multi_host_wait_ms` | 32 to 8,160, rounded up to 32 ms steps; every mode but `simple` needs it |
+| `multi_host_wait_ms` | 32 to 8,160, rounded up to 32 ms steps; every mode but `simple` needs one |
 | `bus_idle_ms` | 0 to 255; every mode but `simple` needs a non-zero value |
+
+A mode other than `simple` without `multi_host_wait_ms` keeps the gateway's
+current wait. A wait on its own keeps the gateway's mode, so it fails on a
+gateway in simple mode.
 | `packet_interval_ms` | 0 to 255, the silence that ends a serial frame |
 
 Vircom derives the mode from two bytes. A non-zero multi-host wait (`0x71`)
@@ -109,12 +120,14 @@ multi_host_wait_ms = 512
 bus_idle_ms = 200
 ```
 
-With a `[gateway]` section, the service brings the gateway to its settings
-before it starts the simulator, writing only when a setting differs. If the
-gateway cannot be set up, the service logs an error and carries on: the
-control loop does not use the gateway yet, and a restart would only try to
-write again. The configuration is checked when it loads, so a mode other than
-`simple` must come with its `multi_host_wait_ms`.
+With a `[gateway]` section, the service brings the gateway to its settings in
+the background as it starts, the same way `set` does. If the gateway cannot be
+set up, the service logs an error and carries on: the control loop does not
+use the gateway yet, and a restart would only try to write again. Loading the
+configuration rejects values out of range and combinations no gateway takes
+(`simple` with a wait, a queued mode with `bus_idle_ms = 0`). Whether the rest
+fits depends on the gateway's current mode, so that is checked against a
+fresh read.
 
 ## Observed behaviour
 

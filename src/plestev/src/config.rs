@@ -2,10 +2,10 @@ use std::collections::HashSet;
 use std::net::IpAddr;
 
 use anyhow::{Context, Result, bail};
-use plestev_devices::{bus::MAX_CHANNELS, gateway::DeviceId};
+use plestev_devices::bus::MAX_CHANNELS;
 use serde::Deserialize;
 
-use crate::gateway::{self, Settings};
+use crate::gateway::GatewayConfig;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ServiceConfig {
@@ -61,18 +61,6 @@ impl Default for SimulatorConfig {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GatewayConfig {
-    /// HOST or HOST:PORT of the management port, which defaults to 1092.
-    pub host: String,
-    /// Refuse to write to a gateway with another device ID.
-    #[serde(default, deserialize_with = "gateway::parse")]
-    pub device_id: Option<DeviceId>,
-    #[serde(default)]
-    pub settings: Settings,
-}
-
-#[derive(Clone, Debug, Deserialize)]
 pub struct OutletConfig {
     pub id: String,
     pub name: String,
@@ -123,7 +111,7 @@ impl ServiceConfig {
             }
             gateway
                 .settings
-                .validate()
+                .check()
                 .context("invalid gateway settings")?;
         }
 
@@ -293,6 +281,12 @@ multi_host_wait_ms = 288
         assert_eq!(gateway.settings.parity, Some(Parity::Even));
         assert_eq!(gateway.settings.mode, Some(Mode::MultiHost));
         assert!(load("").unwrap().gateway.is_none());
+        let wait_only =
+            load("[gateway]\nhost = \"gw\"\n[gateway.settings]\nmulti_host_wait_ms = 512")
+                .unwrap()
+                .gateway
+                .unwrap();
+        assert_eq!(wait_only.settings.multi_host_wait_ms.unwrap().ms(), 512);
 
         for bad in [
             "[gateway]\nhost = \"\"",
@@ -300,7 +294,11 @@ multi_host_wait_ms = 288
             "[gateway]\nhost = \"gw\"\ndevice_id = \"28-82\"",
             "[gateway]\nhost = \"gw\"\n[gateway.settings]\nspeed = 9600",
             "[gateway]\nhost = \"gw\"\n[gateway.settings]\nparity = \"evn\"",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nmode = \"storage\"",
+            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nbaud = 9601",
+            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nmodbus_port = 0",
+            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nname = \"much too long\"",
+            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nmulti_host_wait_ms = 9000",
+            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nmode = \"simple\"\nmulti_host_wait_ms = 512",
         ] {
             assert!(load(bad).is_err(), "{bad}");
         }

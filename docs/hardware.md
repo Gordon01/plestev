@@ -66,7 +66,8 @@ a physical field device. There are two exceptions:
 - The [bench subcommands](bench.md) connect to a Modbus TCP endpoint to inspect
   and move real devices.
 - With a `[gateway]` section in the configuration, the service sets up the
-  serial gateway at startup through its management port (see the
+  serial gateway in the background at startup, through its management port
+  (see the
   [gateway notes](gateway/README.md#at-service-start)).
 
 The K24 documentation describes RTU, while the simulator uses TCP transport and

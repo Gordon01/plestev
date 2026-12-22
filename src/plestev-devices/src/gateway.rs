@@ -2,12 +2,22 @@
 //! (see `docs/gateway/`).
 //!
 //! The gateway is a ZLAN design and speaks the protocol Vircom uses. A packet is [`MAGIC`], a
-//! command byte and, except for a refusal, the [`BLOCK_LEN`]-byte parameter block; a search
-//! carries an all-zero block. A write replaces the whole block and restarts the gateway, which
-//! ignores a write whose device ID is not its own. A write therefore starts from a fresh read
-//! and changes only the bytes it means to.
+//! command byte and the [`BLOCK_LEN`]-byte parameter block; a search carries an all-zero
+//! block. A write replaces the whole block and restarts the gateway without a reply, and the
+//! gateway ignores a write whose device ID is not its own. A write therefore starts from a
+//! fresh read, changes only the bytes it means to, and is confirmed by reading back.
+//!
+//! Settings are typed so that a value which parses can always be stored: setters for them
+//! cannot fail. Only the mode and its multi-host wait depend on each other.
 
-use std::{fmt, net::Ipv4Addr, str::FromStr};
+use std::{
+    fmt,
+    net::Ipv4Addr,
+    num::{NonZeroU8, NonZeroU16},
+    str::FromStr,
+};
+
+use thiserror::Error;
 
 pub const MANAGEMENT_PORT: u16 = 1092;
 pub const MAGIC: [u8; 2] = *b"ZL";
@@ -27,7 +37,6 @@ pub const MAX_NAME_LEN: usize = NAME_LEN - 1;
 const SEARCH: u8 = 0x00;
 const PARAMETERS: u8 = 0x01;
 const WRITE: u8 = 0x02;
-const REFUSED: u8 = 0x0C;
 
 const IP: usize = 0x00;
 const NETMASK: usize = 0x04;
@@ -79,26 +88,23 @@ const BENCH: [u8; BLOCK_LEN] = [
 pub enum Packet {
     /// Asks for the parameters; sent to one gateway or broadcast.
     Search,
-    /// The parameters, sent in answer to a search or an accepted write.
+    /// The parameters, sent in answer to a search.
     Parameters(Block),
-    /// Replaces the parameters and restarts the gateway.
+    /// Replaces the parameters and restarts the gateway, which sends no reply.
     Write(Block),
-    /// The gateway refused a write because changes need a key.
-    Refused,
 }
 
 impl Packet {
     pub fn encode(&self) -> Vec<u8> {
         let (command, block) = match self {
-            Self::Search => (SEARCH, Some(&[0; BLOCK_LEN])),
-            Self::Parameters(block) => (PARAMETERS, Some(&block.0)),
-            Self::Write(block) => (WRITE, Some(&block.0)),
-            Self::Refused => (REFUSED, None),
+            Self::Search => (SEARCH, &[0; BLOCK_LEN]),
+            Self::Parameters(block) => (PARAMETERS, &block.0),
+            Self::Write(block) => (WRITE, &block.0),
         };
         let mut packet = Vec::with_capacity(PACKET_LEN);
         packet.extend_from_slice(&MAGIC);
         packet.push(command);
-        packet.extend_from_slice(block.map_or(&[][..], |block| &block[..]));
+        packet.extend_from_slice(block);
         packet
     }
 
@@ -109,7 +115,6 @@ impl Packet {
             SEARCH => Some(Self::Search),
             PARAMETERS => Block::from_bytes(rest).map(Self::Parameters),
             WRITE => Block::from_bytes(rest).map(Self::Write),
-            REFUSED => Some(Self::Refused),
             _ => None,
         }
     }
@@ -118,6 +123,10 @@ impl Packet {
 /// Identifies one gateway; a write must carry it. Not the MAC address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DeviceId(pub [u8; 6]);
+
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+#[error("{0:?} is not a device ID such as 28-82-C7-34-23-DE")]
+pub struct InvalidDeviceId(pub String);
 
 impl fmt::Display for DeviceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -132,28 +141,41 @@ impl fmt::Display for DeviceId {
 }
 
 impl FromStr for DeviceId {
-    type Err = String;
+    type Err = InvalidDeviceId;
 
     /// Twelve hex digits, optionally separated by `-` or `:`.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let digits: String = text.chars().filter(|c| !matches!(c, '-' | ':')).collect();
-        let invalid = || format!("{text:?} is not a device ID such as 28-82-C7-34-23-DE");
-        if digits.len() != 12 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        let invalid = || InvalidDeviceId(text.to_owned());
+        let digits: Vec<u8> = text
+            .chars()
+            .filter(|c| !matches!(c, '-' | ':'))
+            .map(|c| c.to_digit(16).map(|digit| digit as u8))
+            .collect::<Option<_>>()
+            .ok_or_else(invalid)?;
+        let (pairs, []) = digits.as_chunks::<2>() else {
             return Err(invalid());
-        }
-        let mut id = [0; 6];
-        for (byte, at) in id.iter_mut().zip((0..12).step_by(2)) {
-            *byte = u8::from_str_radix(&digits[at..at + 2], 16).map_err(|_| invalid())?;
-        }
-        Ok(Self(id))
+        };
+        let pairs: &[[u8; 2]; 6] = pairs.try_into().map_err(|_| invalid())?;
+        Ok(Self(pairs.map(|[high, low]| high << 4 | low)))
     }
 }
 
-/// Enums with the lowercase names used on the command line and in the configuration.
+/// A name that is not one of an enum's choices.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+#[error("{given:?} is not one of {}", expected.join(", "))]
+pub struct UnknownChoice {
+    pub given: String,
+    pub expected: Vec<&'static str>,
+}
+
+/// Enums with the byte the block stores for each variant and the lowercase name used on the
+/// command line and in the configuration.
 macro_rules! named {
     (
         $(#[$meta:meta])*
-        $name:ident { $($(#[$variant_meta:meta])* $variant:ident => $text:literal),+ $(,)? }
+        $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident = $code:literal => $text:literal),+ $(,)?
+        }
     ) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +187,17 @@ macro_rules! named {
             pub fn name(self) -> &'static str {
                 match self { $(Self::$variant => $text),+ }
             }
+
+            pub fn code(self) -> u8 {
+                match self { $(Self::$variant => $code),+ }
+            }
+
+            pub fn from_code(code: u8) -> Option<Self> {
+                match code {
+                    $($code => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
         }
 
         impl fmt::Display for $name {
@@ -174,12 +207,14 @@ macro_rules! named {
         }
 
         impl FromStr for $name {
-            type Err = String;
+            type Err = UnknownChoice;
 
             fn from_str(text: &str) -> Result<Self, Self::Err> {
                 Self::ALL.iter().copied().find(|value| value.name() == text).ok_or_else(|| {
-                    let names: Vec<_> = Self::ALL.iter().map(|value| value.name()).collect();
-                    format!("{text:?} is not one of {}", names.join(", "))
+                    UnknownChoice {
+                        given: text.to_owned(),
+                        expected: Self::ALL.iter().map(|value| value.name()).collect(),
+                    }
                 })
             }
         }
@@ -187,41 +222,228 @@ macro_rules! named {
 }
 
 named!(Parity {
-    None => "none",
-    Odd => "odd",
-    Even => "even",
-    Mark => "mark",
-    Space => "space",
+    None = 0 => "none",
+    Odd = 1 => "odd",
+    Even = 2 => "even",
+    Mark = 3 => "mark",
+    Space = 4 => "space",
 });
 
 named!(
     /// What the gateway does with Modbus TCP: `None` passes bytes through unchanged.
     Protocol {
-        None => "none",
-        ModbusTcp => "modbus-tcp",
-        RealCom => "realcom",
+        None = 0 => "none",
+        ModbusTcp = 1 => "modbus-tcp",
+        RealCom = 2 => "realcom",
     }
 );
 
 named!(
-    /// How the gateway shares the serial bus between TCP clients, as Vircom names it.
+    /// How the gateway shares the serial bus between TCP clients, as Vircom names it. The code
+    /// is the conflict-mode byte, which only counts when a multi-host wait is set.
     Mode {
         /// Forwards each request as it arrives.
-        Simple => "simple",
+        Simple = 0 => "simple",
         /// Queues requests from several clients and waits for each reply in turn.
-        MultiHost => "multi-host",
+        MultiHost = 2 => "multi-host",
         /// Polls the devices itself and answers clients from stored replies.
-        Storage => "storage",
-        ClientAndSlave => "client-and-slave",
+        Storage = 3 => "storage",
+        ClientAndSlave = 4 => "client-and-slave",
     }
 );
 
 named!(WorkMode {
-    TcpServer => "tcp-server",
-    TcpClient => "tcp-client",
-    Udp => "udp",
-    Multicast => "multicast",
+    TcpServer = 0 => "tcp-server",
+    TcpClient = 1 => "tcp-client",
+    Udp = 2 => "udp",
+    Multicast = 3 => "multicast",
 });
+
+/// The gateway's name as Vircom shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Name(String);
+
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+#[error("{0:?} is not 1-{max} printable ASCII characters", max = MAX_NAME_LEN)]
+pub struct InvalidName(pub String);
+
+impl FromStr for Name {
+    type Err = InvalidName;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let printable = text
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() || byte == b' ');
+        if text.is_empty() || text.len() > MAX_NAME_LEN || !printable {
+            return Err(InvalidName(text.to_owned()));
+        }
+        Ok(Self(text.to_owned()))
+    }
+}
+
+impl Name {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A serial rate the gateway supports, stored as its index in [`BAUD_RATES`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Baud(u8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[error("the gateway does not support {0} baud")]
+pub struct UnsupportedBaud(pub u32);
+
+impl TryFrom<u32> for Baud {
+    type Error = UnsupportedBaud;
+
+    fn try_from(rate: u32) -> Result<Self, Self::Error> {
+        let index = BAUD_RATES.iter().position(|&known| known == rate);
+        index
+            .and_then(|index| u8::try_from(index).ok())
+            .map(Self)
+            .ok_or(UnsupportedBaud(rate))
+    }
+}
+
+impl Baud {
+    pub fn rate(self) -> u32 {
+        BAUD_RATES[usize::from(self.0)]
+    }
+
+    fn from_code(code: u8) -> Option<Self> {
+        (usize::from(code) < BAUD_RATES.len()).then_some(Self(code))
+    }
+}
+
+impl fmt::Display for Baud {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.rate())
+    }
+}
+
+/// 5 to 8 data bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DataBits(u8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[error("data bits must be between 5 and 8, not {0}")]
+pub struct InvalidDataBits(pub u8);
+
+impl TryFrom<u8> for DataBits {
+    type Error = InvalidDataBits;
+
+    fn try_from(bits: u8) -> Result<Self, Self::Error> {
+        (5..=8)
+            .contains(&bits)
+            .then_some(Self(bits))
+            .ok_or(InvalidDataBits(bits))
+    }
+}
+
+impl DataBits {
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl fmt::Display for DataBits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopBits {
+    One,
+    Two,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[error("stop bits must be 1 or 2, not {0}")]
+pub struct InvalidStopBits(pub u8);
+
+impl TryFrom<u8> for StopBits {
+    type Error = InvalidStopBits;
+
+    fn try_from(bits: u8) -> Result<Self, Self::Error> {
+        match bits {
+            1 => Ok(Self::One),
+            2 => Ok(Self::Two),
+            _ => Err(InvalidStopBits(bits)),
+        }
+    }
+}
+
+impl fmt::Display for StopBits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::One => "1",
+            Self::Two => "2",
+        })
+    }
+}
+
+/// How long the gateway waits for a reply before serving the next queued request, stored in
+/// 32 ms steps. Converting from milliseconds rounds up, so the gateway never waits less than
+/// asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MultiHostWait(NonZeroU8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[error(
+    "the multi-host wait must be between {min} and {max} ms, not {0}",
+    min = MULTI_HOST_WAIT_STEP_MS,
+    max = MAX_MULTI_HOST_WAIT_MS
+)]
+pub struct InvalidMultiHostWait(pub u16);
+
+impl TryFrom<u16> for MultiHostWait {
+    type Error = InvalidMultiHostWait;
+
+    fn try_from(wait_ms: u16) -> Result<Self, Self::Error> {
+        Some(wait_ms)
+            .filter(|ms| (MULTI_HOST_WAIT_STEP_MS..=MAX_MULTI_HOST_WAIT_MS).contains(ms))
+            .and_then(|ms| u8::try_from(ms.div_ceil(MULTI_HOST_WAIT_STEP_MS)).ok())
+            .and_then(NonZeroU8::new)
+            .map(Self)
+            .ok_or(InvalidMultiHostWait(wait_ms))
+    }
+}
+
+impl MultiHostWait {
+    pub fn ms(self) -> u16 {
+        u16::from(self.0.get()) * MULTI_HOST_WAIT_STEP_MS
+    }
+}
+
+impl fmt::Display for MultiHostWait {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.ms())
+    }
+}
+
+/// A mode and multi-host wait the block cannot hold together: a non-zero wait is what turns
+/// the queued modes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum ModeError {
+    #[error("simple mode has no multi-host wait")]
+    WaitInSimpleMode,
+    #[error("{0} mode needs a multi-host wait")]
+    MissingWait(Mode),
+}
+
+/// Vircom refuses to save a queued mode without a bus idle time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[error("{0} mode needs a non-zero bus idle time")]
+pub struct BusIdleRequired(pub Mode);
 
 /// Byte counters the gateway keeps in its parameter list (TLV types 9 and 10). Each request
 /// or reply adds its length as received, so a request that leaves `from_serial` unchanged got
@@ -248,7 +470,7 @@ impl fmt::Debug for Block {
 }
 
 impl Block {
-    /// The parameters read from the bench gateway.
+    /// The parameters first read from the bench gateway, for the simulator.
     pub fn bench() -> Self {
         Self(BENCH)
     }
@@ -307,7 +529,7 @@ impl Block {
     }
 
     pub fn work_mode(&self) -> Option<WorkMode> {
-        WorkMode::ALL.get(usize::from(self.0[WORK_MODE])).copied()
+        WorkMode::from_code(self.0[WORK_MODE])
     }
 
     pub fn http_port(&self) -> u16 {
@@ -321,6 +543,14 @@ impl Block {
     /// Whether Vircom must send a key with every change.
     pub fn key_required(&self) -> bool {
         self.0[FLAGS] & KEY_TO_MODIFY != 0
+    }
+
+    pub fn set_key_required(&mut self, required: bool) {
+        if required {
+            self.0[FLAGS] |= KEY_TO_MODIFY;
+        } else {
+            self.0[FLAGS] &= !KEY_TO_MODIFY;
+        }
     }
 
     /// Bytes received since the gateway last restarted; `None` if it does not count them.
@@ -345,25 +575,15 @@ impl Block {
         None
     }
 
+    /// As stored; a name Vircom wrote may not be valid ASCII.
     pub fn name(&self) -> String {
         self.text_at(NAME, NAME_LEN)
     }
 
-    pub fn set_name(&mut self, name: &str) -> Result<(), String> {
-        if name.is_empty()
-            || name.len() > MAX_NAME_LEN
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_graphic() || byte == b' ')
-        {
-            return Err(format!(
-                "the gateway name must be 1-{MAX_NAME_LEN} printable ASCII characters"
-            ));
-        }
+    pub fn set_name(&mut self, name: &Name) {
         let field = &mut self.0[NAME..NAME + NAME_LEN];
         field.fill(0);
-        field[..name.len()].copy_from_slice(name.as_bytes());
-        Ok(())
+        field[..name.0.len()].copy_from_slice(name.0.as_bytes());
     }
 
     /// The TCP port the gateway serves Modbus TCP on in server mode.
@@ -371,76 +591,57 @@ impl Block {
         self.u16_at(LOCAL_PORT)
     }
 
-    pub fn set_local_port(&mut self, port: u16) -> Result<(), String> {
-        if port == 0 {
-            return Err("the gateway port must not be 0".to_owned());
-        }
-        self.0[LOCAL_PORT..LOCAL_PORT + 2].copy_from_slice(&port.to_be_bytes());
-        Ok(())
+    pub fn set_local_port(&mut self, port: NonZeroU16) {
+        self.0[LOCAL_PORT..LOCAL_PORT + 2].copy_from_slice(&port.get().to_be_bytes());
     }
 
-    pub fn baud(&self) -> Option<u32> {
-        BAUD_RATES.get(usize::from(self.0[BAUD])).copied()
+    pub fn baud(&self) -> Option<Baud> {
+        Baud::from_code(self.0[BAUD])
     }
 
-    pub fn set_baud(&mut self, baud: u32) -> Result<(), String> {
-        let index = BAUD_RATES
-            .iter()
-            .position(|&rate| rate == baud)
-            .ok_or_else(|| format!("the gateway does not support {baud} baud"))?;
-        self.0[BAUD] = index as u8;
-        Ok(())
+    pub fn set_baud(&mut self, baud: Baud) {
+        self.0[BAUD] = baud.0;
     }
 
     pub fn parity(&self) -> Option<Parity> {
-        Parity::ALL.get(usize::from(self.0[PARITY])).copied()
+        Parity::from_code(self.0[PARITY])
     }
 
     pub fn set_parity(&mut self, parity: Parity) {
-        self.0[PARITY] = Parity::ALL
-            .iter()
-            .position(|&value| value == parity)
-            .expect("every parity is listed") as u8;
+        self.0[PARITY] = parity.code();
     }
 
-    pub fn data_bits(&self) -> Option<u8> {
-        8u8.checked_sub(self.0[DATA_BITS]).filter(|bits| *bits >= 5)
+    /// Stored as eight minus the count.
+    pub fn data_bits(&self) -> Option<DataBits> {
+        8u8.checked_sub(self.0[DATA_BITS])
+            .and_then(|bits| DataBits::try_from(bits).ok())
     }
 
-    pub fn set_data_bits(&mut self, bits: u8) -> Result<(), String> {
-        if !(5..=8).contains(&bits) {
-            return Err("data bits must be between 5 and 8".to_owned());
-        }
-        self.0[DATA_BITS] = 8 - bits;
-        Ok(())
+    pub fn set_data_bits(&mut self, bits: DataBits) {
+        self.0[DATA_BITS] = 8 - bits.0;
     }
 
-    pub fn stop_bits(&self) -> u8 {
+    pub fn stop_bits(&self) -> StopBits {
         if self.0[SERIAL_FLAGS] & TWO_STOP_BITS != 0 {
-            2
+            StopBits::Two
         } else {
-            1
+            StopBits::One
         }
     }
 
-    pub fn set_stop_bits(&mut self, bits: u8) -> Result<(), String> {
+    pub fn set_stop_bits(&mut self, bits: StopBits) {
         match bits {
-            1 => self.0[SERIAL_FLAGS] &= !TWO_STOP_BITS,
-            2 => self.0[SERIAL_FLAGS] |= TWO_STOP_BITS,
-            _ => return Err("stop bits must be 1 or 2".to_owned()),
+            StopBits::One => self.0[SERIAL_FLAGS] &= !TWO_STOP_BITS,
+            StopBits::Two => self.0[SERIAL_FLAGS] |= TWO_STOP_BITS,
         }
-        Ok(())
     }
 
     pub fn protocol(&self) -> Option<Protocol> {
-        Protocol::ALL.get(usize::from(self.0[PROTOCOL])).copied()
+        Protocol::from_code(self.0[PROTOCOL])
     }
 
     pub fn set_protocol(&mut self, protocol: Protocol) {
-        self.0[PROTOCOL] = Protocol::ALL
-            .iter()
-            .position(|&value| value == protocol)
-            .expect("every protocol is listed") as u8;
+        self.0[PROTOCOL] = protocol.code();
     }
 
     /// The silence that ends a serial frame.
@@ -464,76 +665,45 @@ impl Block {
     /// A non-zero multi-host wait is what turns the queued modes on; Vircom then reads the
     /// conflict-mode byte as storage unless it says otherwise.
     pub fn mode(&self) -> Mode {
-        if self.0[MULTI_HOST_WAIT] == 0 {
+        if self.multi_host_wait().is_none() {
             return Mode::Simple;
         }
-        match self.0[CONFLICT_MODE] {
-            2 => Mode::MultiHost,
-            4 => Mode::ClientAndSlave,
-            _ => Mode::Storage,
+        match Mode::from_code(self.0[CONFLICT_MODE]) {
+            None | Some(Mode::Simple) => Mode::Storage,
+            Some(mode) => mode,
         }
     }
 
-    /// How long the gateway waits for a reply before serving the next queued request; 0 in
-    /// simple mode.
-    pub fn multi_host_wait_ms(&self) -> u16 {
-        u16::from(self.0[MULTI_HOST_WAIT]) * MULTI_HOST_WAIT_STEP_MS
+    /// `None` in simple mode.
+    pub fn multi_host_wait(&self) -> Option<MultiHostWait> {
+        NonZeroU8::new(self.0[MULTI_HOST_WAIT]).map(MultiHostWait)
     }
 
-    /// Switches the mode. Every mode but simple needs a multi-host wait: `wait_ms`, or the
+    /// Switches the mode. Every mode but simple needs a multi-host wait: `wait`, or the
     /// current one.
-    pub fn set_mode(&mut self, mode: Mode, wait_ms: Option<u16>) -> Result<(), String> {
-        let code = match mode {
-            Mode::Simple => {
-                if wait_ms.is_some() {
-                    return Err("simple mode has no multi-host wait".to_owned());
-                }
-                self.0[CONFLICT_MODE] = 0;
-                self.0[MULTI_HOST_WAIT] = 0;
-                return Ok(());
-            }
-            Mode::MultiHost => 2,
-            Mode::Storage => 3,
-            Mode::ClientAndSlave => 4,
+    pub fn set_mode(&mut self, mode: Mode, wait: Option<MultiHostWait>) -> Result<(), ModeError> {
+        let wait = match mode {
+            Mode::Simple if wait.is_some() => return Err(ModeError::WaitInSimpleMode),
+            Mode::Simple => 0,
+            _ => wait
+                .or(self.multi_host_wait())
+                .ok_or(ModeError::MissingWait(mode))?
+                .0
+                .get(),
         };
-        let wait = match wait_ms {
-            Some(wait_ms) => encode_multi_host_wait(wait_ms)?,
-            None if self.0[MULTI_HOST_WAIT] != 0 => self.0[MULTI_HOST_WAIT],
-            None => return Err(format!("{mode} mode needs a multi-host wait")),
-        };
-        self.0[CONFLICT_MODE] = code;
+        self.0[CONFLICT_MODE] = mode.code();
         self.0[MULTI_HOST_WAIT] = wait;
         Ok(())
     }
 
-    /// Changes the wait in the current mode, which must not be simple.
-    pub fn set_multi_host_wait_ms(&mut self, wait_ms: u16) -> Result<(), String> {
-        if self.mode() == Mode::Simple {
-            return Err("the multi-host wait does not apply in simple mode".to_owned());
-        }
-        self.0[MULTI_HOST_WAIT] = encode_multi_host_wait(wait_ms)?;
-        Ok(())
-    }
-
-    /// Checks the rules that span several settings, as Vircom does before it saves.
-    pub fn validate(&self) -> Result<(), String> {
+    /// Checks the rule that spans several settings, as Vircom does before it saves.
+    pub fn validate(&self) -> Result<(), BusIdleRequired> {
         let mode = self.mode();
         if mode != Mode::Simple && self.bus_idle_ms() == 0 {
-            return Err(format!("{mode} mode needs a non-zero bus idle time"));
+            return Err(BusIdleRequired(mode));
         }
         Ok(())
     }
-}
-
-/// Rounds up to the next 32 ms step, so the gateway never waits less than asked.
-fn encode_multi_host_wait(wait_ms: u16) -> Result<u8, String> {
-    if !(MULTI_HOST_WAIT_STEP_MS..=MAX_MULTI_HOST_WAIT_MS).contains(&wait_ms) {
-        return Err(format!(
-            "the multi-host wait must be between {MULTI_HOST_WAIT_STEP_MS} and \
-             {MAX_MULTI_HOST_WAIT_MS} ms"
-        ));
-    }
-    Ok(wait_ms.div_ceil(MULTI_HOST_WAIT_STEP_MS) as u8)
 }
 
 #[cfg(test)]
@@ -544,6 +714,10 @@ mod tests {
         (0..BLOCK_LEN)
             .filter(|&at| before.0[at] != after.0[at])
             .collect()
+    }
+
+    fn wait(ms: u16) -> MultiHostWait {
+        MultiHostWait::try_from(ms).unwrap()
     }
 
     #[test]
@@ -566,15 +740,15 @@ mod tests {
         assert!(!block.key_required());
         assert_eq!(block.name(), "WSDEV0001");
         assert_eq!(block.local_port(), 502);
-        assert_eq!(block.baud(), Some(9600));
+        assert_eq!(block.baud().map(Baud::rate), Some(9600));
         assert_eq!(block.parity(), Some(Parity::None));
-        assert_eq!(block.data_bits(), Some(8));
-        assert_eq!(block.stop_bits(), 1);
+        assert_eq!(block.data_bits().map(DataBits::get), Some(8));
+        assert_eq!(block.stop_bits(), StopBits::One);
         assert_eq!(block.protocol(), Some(Protocol::ModbusTcp));
         assert_eq!(block.packet_interval_ms(), 3);
         assert_eq!(block.bus_idle_ms(), 20);
         assert_eq!(block.mode(), Mode::Simple);
-        assert_eq!(block.multi_host_wait_ms(), 0);
+        assert_eq!(block.multi_host_wait(), None);
         assert_eq!(Packet::Parameters(block).encode(), reply);
     }
 
@@ -608,11 +782,9 @@ mod tests {
         let write = Packet::Write(Block::bench()).encode();
         assert_eq!(write[2], 0x02);
         assert_eq!(Packet::decode(&write), Some(Packet::Write(Block::bench())));
-        assert_eq!(Packet::Refused.encode(), [0x5A, 0x4C, 0x0C]);
-        assert_eq!(Packet::decode(&[0x5A, 0x4C, 0x0C]), Some(Packet::Refused));
 
         assert_eq!(Packet::decode(&write[..PACKET_LEN - 1]), None);
-        assert_eq!(Packet::decode(&[0x5A, 0x4C, 0x0B]), None);
+        assert_eq!(Packet::decode(&[0x5A, 0x4C, 0x0C]), None);
         assert_eq!(Packet::decode(&[0x5A, 0x4D, 0x00]), None);
         assert_eq!(Packet::decode(&[0x5A, 0x4C]), None);
     }
@@ -621,88 +793,134 @@ mod tests {
     fn setters_change_only_their_own_bytes() {
         let bench = Block::bench();
         let mut block = bench.clone();
-        block.set_name("plestev").unwrap();
+        block.set_name(&"plestev".parse().unwrap());
         assert_eq!(block.name(), "plestev");
         assert_eq!(
             changed_bytes(&bench, &block),
             (0x26..0x2F).collect::<Vec<_>>()
         );
-        block.set_name("WSDEV0001").unwrap();
+        block.set_name(&"WSDEV0001".parse().unwrap());
         assert_eq!(block, bench);
 
-        block.set_local_port(4196).unwrap();
-        block.set_baud(115_200).unwrap();
+        block.set_local_port(NonZeroU16::new(4196).unwrap());
+        block.set_baud(Baud::try_from(115_200).unwrap());
         block.set_parity(Parity::Even);
-        block.set_data_bits(7).unwrap();
-        block.set_stop_bits(2).unwrap();
+        block.set_data_bits(DataBits::try_from(7).unwrap());
+        block.set_stop_bits(StopBits::Two);
         block.set_protocol(Protocol::None);
         block.set_packet_interval_ms(5);
         block.set_bus_idle_ms(30);
+        block.set_key_required(true);
         assert_eq!(
             changed_bytes(&bench, &block),
-            [0x10, 0x11, 0x25, 0x30, 0x31, 0x36, 0x3B, 0x3C, 0x72]
+            [0x10, 0x11, 0x25, 0x30, 0x31, 0x36, 0x3B, 0x3C, 0x6E, 0x72]
         );
         assert_eq!(block.local_port(), 4196);
-        assert_eq!(block.baud(), Some(115_200));
+        assert_eq!(block.baud().map(Baud::rate), Some(115_200));
         assert_eq!(block.parity(), Some(Parity::Even));
-        assert_eq!(block.data_bits(), Some(7));
-        assert_eq!(block.stop_bits(), 2);
+        assert_eq!(block.data_bits().map(DataBits::get), Some(7));
+        assert_eq!(block.stop_bits(), StopBits::Two);
         assert_eq!(block.protocol(), Some(Protocol::None));
-
-        assert!(block.set_name("").is_err());
-        assert!(block.set_name("ten chars!").is_err());
-        assert!(block.set_name("café").is_err());
-        assert!(block.set_local_port(0).is_err());
-        assert!(block.set_baud(9601).is_err());
-        assert!(block.set_data_bits(9).is_err());
-        assert!(block.set_stop_bits(0).is_err());
+        assert!(block.key_required());
     }
 
     #[test]
-    fn queued_modes_need_a_wait_and_a_bus_idle_time() {
+    fn settings_parse_only_values_the_gateway_can_store() {
+        assert_eq!("".parse::<Name>(), Err(InvalidName(String::new())));
+        assert!("ten chars!".parse::<Name>().is_err());
+        assert!("café".parse::<Name>().is_err());
+        assert_eq!(Baud::try_from(9601), Err(UnsupportedBaud(9601)));
+        assert_eq!(Baud::try_from(300).map(|baud| baud.0), Ok(14));
+        assert_eq!(DataBits::try_from(9), Err(InvalidDataBits(9)));
+        assert_eq!(StopBits::try_from(0), Err(InvalidStopBits(0)));
+        assert_eq!(MultiHostWait::try_from(31), Err(InvalidMultiHostWait(31)));
+        assert_eq!(
+            MultiHostWait::try_from(MAX_MULTI_HOST_WAIT_MS + 1),
+            Err(InvalidMultiHostWait(MAX_MULTI_HOST_WAIT_MS + 1))
+        );
+        assert_eq!(wait(262).ms(), 288);
+        assert_eq!(wait(MAX_MULTI_HOST_WAIT_MS).ms(), MAX_MULTI_HOST_WAIT_MS);
+    }
+
+    #[test]
+    fn queued_modes_need_a_wait() {
         let mut block = Block::bench();
-        assert!(block.set_multi_host_wait_ms(288).is_err());
-        assert!(block.set_mode(Mode::MultiHost, None).is_err());
-        assert!(block.set_mode(Mode::MultiHost, Some(31)).is_err());
-        assert!(block.set_mode(Mode::MultiHost, Some(8161)).is_err());
+        assert_eq!(
+            block.set_mode(Mode::MultiHost, None),
+            Err(ModeError::MissingWait(Mode::MultiHost))
+        );
+        assert_eq!(
+            block.set_mode(Mode::Simple, Some(wait(288))),
+            Err(ModeError::WaitInSimpleMode)
+        );
         assert_eq!(block, Block::bench());
 
-        block.set_mode(Mode::MultiHost, Some(262)).unwrap();
+        block.set_mode(Mode::MultiHost, Some(wait(262))).unwrap();
         assert_eq!(block.mode(), Mode::MultiHost);
-        assert_eq!(block.multi_host_wait_ms(), 288);
+        assert_eq!(block.multi_host_wait(), Some(wait(288)));
         assert_eq!(changed_bytes(&Block::bench(), &block), [0x37, 0x71]);
 
         block.set_mode(Mode::Storage, None).unwrap();
         assert_eq!(block.mode(), Mode::Storage);
-        assert_eq!(block.multi_host_wait_ms(), 288);
-        block
-            .set_multi_host_wait_ms(MAX_MULTI_HOST_WAIT_MS)
-            .unwrap();
-        assert_eq!(block.multi_host_wait_ms(), MAX_MULTI_HOST_WAIT_MS);
-        block.set_bus_idle_ms(0);
-        assert!(block.validate().is_err());
+        assert_eq!(block.multi_host_wait(), Some(wait(288)));
 
-        assert!(block.set_mode(Mode::Simple, Some(288)).is_err());
         block.set_mode(Mode::Simple, None).unwrap();
-        block.set_bus_idle_ms(20);
         assert_eq!(block, Block::bench());
-        assert!(block.validate().is_ok());
+    }
+
+    #[test]
+    fn reads_an_unknown_conflict_byte_as_storage() {
+        let mut block = Block::bench();
+        block
+            .set_mode(Mode::ClientAndSlave, Some(wait(288)))
+            .unwrap();
+        assert_eq!(block.mode(), Mode::ClientAndSlave);
+        block.0[CONFLICT_MODE] = 0;
+        assert_eq!(block.mode(), Mode::Storage);
+        block.0[CONFLICT_MODE] = 9;
+        assert_eq!(block.mode(), Mode::Storage);
+    }
+
+    #[test]
+    fn queued_modes_need_a_bus_idle_time() {
+        let mut block = Block::bench();
+        block.set_bus_idle_ms(0);
+        assert_eq!(block.validate(), Ok(()));
+        block.set_mode(Mode::Storage, Some(wait(288))).unwrap();
+        assert_eq!(block.validate(), Err(BusIdleRequired(Mode::Storage)));
+        block.set_bus_idle_ms(20);
+        assert_eq!(block.validate(), Ok(()));
     }
 
     #[test]
     fn names_and_device_ids_round_trip() {
         for mode in Mode::ALL {
             assert_eq!(mode.to_string().parse::<Mode>(), Ok(*mode));
+            assert_eq!(Mode::from_code(mode.code()), Some(*mode));
         }
-        assert!("Simple".parse::<Mode>().is_err());
+        assert_eq!(
+            "Simple".parse::<Mode>(),
+            Err(UnknownChoice {
+                given: "Simple".to_owned(),
+                expected: vec!["simple", "multi-host", "storage", "client-and-slave"],
+            })
+        );
         assert_eq!("modbus-tcp".parse(), Ok(Protocol::ModbusTcp));
 
         let id = Block::bench().device_id();
         assert_eq!(id.to_string().parse(), Ok(id));
         assert_eq!("2882c73423de".parse(), Ok(id));
         assert_eq!("28:82:C7:34:23:DE".parse(), Ok(id));
-        assert!("28-82-C7-34-23".parse::<DeviceId>().is_err());
-        assert!("28-82-C7-34-23-DG".parse::<DeviceId>().is_err());
-        assert!("+8-82-C7-34-23-DE".parse::<DeviceId>().is_err());
+        for bad in [
+            "28-82-C7-34-23",
+            "28-82-C7-34-23-DG",
+            "+8-82-C7-34-23-DE",
+            "2882c73423de0",
+        ] {
+            assert_eq!(
+                bad.parse::<DeviceId>(),
+                Err(InvalidDeviceId(bad.to_owned()))
+            );
+        }
     }
 }

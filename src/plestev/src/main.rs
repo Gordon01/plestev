@@ -10,12 +10,12 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use plestev::{
     bench,
-    config::{GatewayConfig, ServiceConfig},
+    config::ServiceConfig,
     controller::{
         OutletController, OutletReading, OutletState, SupplyReading, ValveDemand,
         validate_fault_store,
     },
-    gateway,
+    gateway::{self, GatewayConfig, Timing},
     modbus::ModbusAdapter,
     mqtt::{MqttBridge, MqttCommand, publish_availability_error},
 };
@@ -76,8 +76,12 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
     let state_path = state_directory.join("faults.json");
     let mut persisted_faults = load_faults(&state_path)?;
 
-    if let Some(gateway) = &config.gateway {
-        set_up_gateway(gateway).await;
+    if let Some(gateway) = config.gateway.clone() {
+        tokio::spawn(async move {
+            if let Err(error) = set_up_gateway(&gateway).await {
+                error!(host = %gateway.host, "could not set up the serial gateway: {error:#}");
+            }
+        });
     }
 
     let simulator = Simulator::start(PlantOptions {
@@ -483,22 +487,32 @@ async fn orderly_shutdown(
     Ok(())
 }
 
-/// The control loop does not use the gateway yet, so a gateway that cannot be set up is
-/// reported and the service carries on, instead of restarting into another write.
-async fn set_up_gateway(config: &GatewayConfig) {
-    match gateway::apply_config(config).await {
-        Ok(report) if report.written => info!(
-            changes = %report
-                .changes
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", "),
-            "applied serial gateway settings"
-        ),
-        Ok(_) => info!(host = %config.host, "serial gateway settings already applied"),
-        Err(error) => error!(host = %config.host, "could not set up the serial gateway: {error:#}"),
+/// Runs in the background, because the control loop does not use the gateway yet. A gateway
+/// that cannot be set up is reported and the service carries on, instead of restarting into
+/// another write.
+async fn set_up_gateway(config: &GatewayConfig) -> Result<()> {
+    let address = gateway::resolve(&config.host).await?;
+    let plan = gateway::plan(
+        address,
+        config.device_id,
+        &config.settings,
+        Timing::default(),
+    )
+    .await?;
+    if plan.is_noop() {
+        info!(%address, "serial gateway settings already applied");
+        return Ok(());
     }
+    let changes = plan
+        .changes()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    info!(%address, %changes, "writing serial gateway settings");
+    gateway::commit(&plan, Timing::default()).await?;
+    info!(%address, "serial gateway restarted with the new settings");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -530,7 +544,11 @@ mod tests {
         };
         assert!(set(&["--mode", "multi-host", "--multi-host-wait-ms", "288"]).is_ok());
         assert!(set(&["--device-id", "28-82-C7-34-23-DE", "--parity", "even"]).is_ok());
+        assert!(set(&["--multi-host-wait-ms", "512"]).is_ok());
         assert!(set(&["--mode", "queued"]).is_err());
         assert!(set(&["--device-id", "28-82"]).is_err());
+        assert!(set(&["--baud", "9601"]).is_err());
+        assert!(set(&["--multi-host-wait-ms", "9000"]).is_err());
+        assert!(set(&["--modbus-port", "0"]).is_err());
     }
 }

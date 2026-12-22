@@ -72,12 +72,20 @@ Measured with the A20-485 (unit 71) and K24 (unit 51) on one RS-485 bus:
   reads of more than 25 registers. After a series of those, the gateway
   stopped answering everything for minutes, until it was rebooted.
 
+After the storage-mode settings were reportedly disabled, the lockout still
+reproduced: in 10 rounds of alternating valve and meter reads one second
+apart, the valve answered all 10 times and the meter none. The meter answered
+by itself in 83 ms, but timed out for 3 s when read immediately after a valve
+request, even after waiting 6 s for the previous request to expire. This
+confirms the configuration change has not resolved the observed behaviour;
+the active gateway settings are not independently verified.
+
 Plestev reads valves and flowmeters alternately, which storage mode cannot
 serve. To switch it to non-storage mode, open Vircom's "More Advanced
 Settings", clear "Enable RS485 Multi-Host" and "Enable RS485 bus conflict
-detection", then apply "Modify Settings" (manual section 7.3). This has not yet
-been tested on the bench; the bench gateway's web page on port 80 refused
-connections. Until then:
+detection", then apply "Modify Settings" (manual section 7.3). The bench
+gateway's web page on port 80 refused connections, and the reported change
+did not resolve the lockout. Until a retest confirms alternating reads work:
 
 - query one unit at a time;
 - wait at least 6 s before switching units;

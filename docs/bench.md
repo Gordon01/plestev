@@ -55,7 +55,7 @@ These are **not** estimates of real flow.
 
 ### Before a live run
 
-Only the read-only baseline and simulated sweeps have been exercised. The
+No live run has completed yet. The
 [bench valve](a20/README.md#bench-behaviour) has no working communication-loss
 fallback. Stay at an independent upstream shutoff, with cold water routed to
 a safe visible drain. Verify the valve and meter are on the same branch,
@@ -63,13 +63,17 @@ that Modbus readings have tracked visible flow and returned to zero, and
 that no other client is driving the valve. Zero alone is not proof. Check
 both units with `probe` and `valve watch` first.
 
-On the bench pilot of 23 December 2026, the initial close reached 8 counts
-with zero flow. The first commanded 5 % opening was then read back as an
-unset target (`0x8000`), so the tool stopped and attempted a recovery close.
-Follow-up reads confirmed target 0, healthy feedback near zero and 0.00 L/min.
-No TOML was published. The valve's controller had restarted as the motor
-started, which it did at 3 of 7 starts on that supply, and `calibrate` now
-re-sends a lost target. See the [A20 bench record](a20/README.md#bench-behaviour).
+On 23 December 2026, three live runs stopped when the valve's controller
+restarted and lost its target. Each ended with the valve closed again and no
+flow, and none published a TOML. The pilot and the second run stopped at
+their first 5 % step. The third finished the opening half, 0 to 100 %, and
+stopped at its first closing step. `calibrate` now re-sends a lost target.
+Those runs also compared their flow limits with readings 60 times too low;
+see the [K24 notes](k24/README.md#registers-used-by-plestev). See the
+[A20 bench record](a20/README.md#bench-behaviour) for the restarts and the
+measured [flow](a20/README.md#flow). The bench branch passes about 12.5 L/min
+fully open, so a full sweep there needs a `--max-flow-lpm` above that, such
+as 15.
 
 Unlike other bench commands, calibration ignores `PLESTEV_ENDPOINT`. A live
 run requires `--live` to confirm these conditions, an explicit `--endpoint`,

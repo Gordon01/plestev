@@ -46,7 +46,7 @@ flowed.
 
 At low flow the instantaneous flow lags. Over 10 s after the valve closed in
 from 16 % to 14 %, it fell from 1.80 to 1.36 L/min while the measured value
-rose at 1.04 L/min; at 12 % it fell from 1.13 to 0.55 L/min against
+rose at 1.02 L/min; at 12 % it fell from 1.13 to 0.55 L/min against
 0.24 L/min. Below about 2 L/min, time the measured value instead. It advances
 in steps of about 3.1 mL.
 

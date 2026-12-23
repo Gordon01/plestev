@@ -21,18 +21,19 @@ matters and what it is waiting for.
 ## Bench and calibration
 
 3. **Wet calibration.** The [bench command](bench.md#valve-calibration)
-   produces a CSV trace and directional TOML curves in simulation. The
-   [read-only baseline](a20/README.md#bench-behaviour) showed zero flow
-   but feedback outside the closed tolerance. An authorized close-only move
-   subsequently reached near zero. The first 5 % opening write in the
-   supervised pilot read back as an unset target: the valve's controller
-   restarts at some motor starts, and `valve move` and `calibrate` now
-   re-send a lost target. That path has run only in simulation. **Waiting:**
-   the operator's next session, on the new 24 V supply. Then check whether
-   the restarts persist, meter response, loaded travel against
-   [dry travel](a20/README.md#travel), and whether a short close at +16 to
-   +24 counts still seals. A larger sweep and service loading of calibration
-   data remain separate work.
+   produces a CSV trace and directional TOML curves in simulation. On the
+   bench, three live runs [stopped](bench.md#before-a-live-run) when the
+   valve's controller restarted and lost its target, and they compared their
+   flow limits with readings 60 times too low. Scripted moves measured the
+   [flow curve](a20/README.md#flow) instead: the closed valve seals, since
+   flow stops at about 11 %. `valve move` and `calibrate` now re-send a lost
+   target a bounded number of times. That path has run only in simulation,
+   although scripted re-sends recovered every restart on the bench. A read
+   the valve leaves unanswered as it restarts still stops a run, which then
+   closes the valve. **Waiting:** a full `calibrate --live --max-flow-lpm 15`
+   run with the operator present, which also gives loaded travel to compare
+   with [dry travel](a20/README.md#travel). A larger sweep and service
+   loading of calibration data remain separate work.
 4. **Hardware-in-the-loop tests.** Run the bench tests against real devices
    when `PLESTEV_HIL_ENDPOINT`, `PLESTEV_HIL_VALVE` and
    `PLESTEV_HIL_FLOWMETER` are set, and skip them otherwise: decode a probe,

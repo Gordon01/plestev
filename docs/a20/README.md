@@ -111,6 +111,40 @@ and `valve watch`. Timestamps are reply arrivals, which lag the valve by about
   no overshoot. A reversal mid-stroke keeps going the old way during the
   pause, overrunning by a few hundred counts, then turns and speeds up again.
 
+### Flow
+
+Measured on 23 December 2026 on the bench branch, with cold mains running
+through the valve and the K24 meter to an open drain. Closing in 2 % steps
+from 30 %, with each step held for 10 s, gave these flows, timed from the
+meter's [measured value](../k24/README.md#bench-behaviour):
+
+| Requested | Feedback | L/min |
+| --- | --- | --- |
+| 28 % | 27.76 % | 8.81 |
+| 26 % | 26.17 % | 8.23 |
+| 24 % | 24.08 % | 7.24 |
+| 22 % | 22.35 % | 5.95 |
+| 20 % | 20.18 % | 4.89 |
+| 18 % | 18.06 % | 3.30 |
+| 16 % | 16.02 % | 1.96 |
+| 14 % | 14.21 % | 1.02 |
+| 12 % | 12.12 % | 0.24 |
+| 11.5 % | 11.51 % | 0.03 |
+| 11 % | 10.92 % | 0 |
+| 10 % | 10.20 % | 0 |
+| 8 % | 8.04 % | 0 |
+
+The 11.5 % and 11 % rows are 20 s holds, each approached from 13.85 %.
+Closing, the flow stops between 10.9 % and 11.5 %. Opening in `calibrate`'s
+5 % steps, with about 3 s of settled readings each, the flow was 0 at 10 %,
+0.7–0.9 L/min at 15 %, 4 at 20 %, 7 at 25 %, 9.5 at 30 %, 11–11.5 at 40 % and
+about 12.5 from 60 % to 100 %, where the rest of the branch limits it. A
+single move from 9.84 % to 13.85 % also started the flow, so opening, it
+starts between 10 % and 14 %. Between 15 % and 25 %, closing gives the same
+flow at about 1 % less opening. Nine tenths of the maximum comes by about
+40–45 %, which leaves roughly 11–45 % for control; 25 % already passes more
+than half.
+
 ## Simulation
 
 The simulator copies the measured travel. A target in the drive's last

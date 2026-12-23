@@ -39,7 +39,7 @@ flowmeter.
   a read-only check on 23 December 2026 found an unset target, normal status
   and feedback alternating between 459 and 467 counts (4.59–4.67 %). The
   operator saw no flow. All 20 paired samples displayed 0.00 L/min, a raw
-  flow read was zero, and the total stayed at 1.250 L while the meter clock
+  flow read was zero, and the total stayed at 12.50 L while the meter clock
   advanced 17 s between probes. No target was written. This does not establish
   the closed position, the flow onset or a leak-tight seal.
 - Later that day, a close-only write to 0 succeeded: feedback reached 8

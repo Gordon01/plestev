@@ -1,8 +1,18 @@
 //! K24 micro gear flowmeter (Modbus RTU registers, see `docs/k24/K24 Modbus Protocol.pdf`).
 //!
 //! Only the read side of the map is modelled: the simulated meter rejects writes, while real
-//! meters accept them on the R/W registers. Like the meter on the bench, it reports flow per
-//! hour and does not answer reads of more than [`MAX_READ`] registers.
+//! meters accept them on the R/W registers. Where the bench meter disagrees with the protocol
+//! document, the code follows the meter (see `docs/k24/README.md`):
+//! - Its time-unit register reads 1, which the document calls hours, yet its display shows
+//!   L/min and the flow registers count 0.01 L/min. Flow read under any other code is rejected
+//!   until that code has been checked on a meter.
+//! - The total counts 0.01 L, not 0.001 L. The measured value counts 0.001 L, as documented,
+//!   and matches the display.
+//! - The shift total stayed 0 while 73 L flowed, and the average flow has only been read at
+//!   rest, so both are kept raw.
+//!
+//! Like the bench meter, the simulated one does not answer reads of more than [`MAX_READ`]
+//! registers.
 
 use thiserror::Error;
 
@@ -29,49 +39,25 @@ pub mod reg {
     pub const CORRECTION_PULSE: usize = 0x14;
     pub const TIMESTAMP: usize = 0x15;
     pub const INSTANTANEOUS_FLOW: usize = 0x17;
-    /// A [`super::TimeUnit`] code for both flow rates.
+    /// The time unit of the flow rates; see [`super::TIME_UNIT_MINUTE`].
     pub const TIME_UNIT: usize = 0x19;
     pub const COUNT: usize = 0x1a;
 }
 
-/// What both flow rates are per.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TimeUnit {
-    Minute,
-    Hour,
-}
-
-impl TimeUnit {
-    pub fn code(self) -> u16 {
-        match self {
-            Self::Minute => 0,
-            Self::Hour => 1,
-        }
-    }
-
-    pub fn from_code(code: u16) -> Result<Self, DecodeError> {
-        match code {
-            0 => Ok(Self::Minute),
-            1 => Ok(Self::Hour),
-            _ => Err(DecodeError::UndocumentedTimeUnit(code)),
-        }
-    }
-
-    fn minutes(self) -> f64 {
-        match self {
-            Self::Minute => 1.0,
-            Self::Hour => 60.0,
-        }
-    }
-}
+/// The time-unit code under which the bench meter's display shows L/min and its flow registers
+/// count 0.01 L/min. The protocol document assigns this code to hours.
+pub const TIME_UNIT_MINUTE: u16 = 1;
 
 /// Why registers read from a meter do not decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum DecodeError {
     #[error("expected {expected} registers, got {got}")]
     WrongLength { expected: usize, got: usize },
-    #[error("undocumented time unit {0}")]
-    UndocumentedTimeUnit(u16),
+    #[error(
+        "flow in time unit {0} has not been checked on a meter; only {minute} has",
+        minute = TIME_UNIT_MINUTE
+    )]
+    UnverifiedTimeUnit(u16),
 }
 
 fn expect_len<const N: usize>(registers: &[u16]) -> Result<[u16; N], DecodeError> {
@@ -96,7 +82,7 @@ pub const INFO_RANGE: RegisterRange = RegisterRange {
     count: reg::INSTANTANEOUS_FLOW as u16,
 };
 
-/// Every modelled register of one meter, decoded. Totals assume the litre unit (code 3).
+/// Every modelled register of one meter, decoded. Volumes assume the litre unit (code 3).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Snapshot {
     pub address: u16,
@@ -104,51 +90,51 @@ pub struct Snapshot {
     pub product_info: u32,
     pub hardware_info: u32,
     pub software_info: u32,
+    /// The resettable volume the meter's display calls the single count.
     pub measured_liters: f64,
-    pub shift_total_liters: f64,
+    /// Raw: its scale is unknown, as the bench meter has only ever read 0.
+    pub shift_total: u32,
     pub total_liters: f64,
-    pub average_flow_lpm: f64,
+    /// Raw: its scale is unknown, as the bench meter has only been read at rest.
+    pub average_flow: u32,
     pub unit: u16,
     pub coefficient: u16,
     pub correction_pulse: u16,
     pub timestamp: u32,
     pub flow_lpm: f64,
-    pub time_unit: TimeUnit,
 }
 
 impl Snapshot {
     /// Decodes an [`INFO_RANGE`] read and an [`INSTANTANEOUS_FLOW_RANGE`] read.
     pub fn decode(info: &[u16], flow: &[u16]) -> Result<Self, DecodeError> {
         let info: [u16; reg::INSTANTANEOUS_FLOW] = expect_len(info)?;
-        let flow: [u16; reg::COUNT - reg::INSTANTANEOUS_FLOW] = expect_len(flow)?;
-        let registers = [&info[..], &flow[..]].concat();
-        let time_unit = TimeUnit::from_code(registers[reg::TIME_UNIT])?;
-        let minutes_per_unit = time_unit.minutes();
-        let u32_at = |address: usize| read_u32([registers[address], registers[address + 1]]);
-        let liters = |address| f64::from(u32_at(address)) / TOTAL_SCALE;
-        let lpm = |address| f64::from(u32_at(address)) / FLOW_SCALE / minutes_per_unit;
+        let flow_lpm = decode_flow_lpm(flow)?;
+        let u32_at = |address: usize| read_u32([info[address], info[address + 1]]);
         Ok(Self {
-            address: registers[reg::ADDRESS],
+            address: info[reg::ADDRESS],
             baud_rate: u32_at(reg::BAUD_RATE),
             product_info: u32_at(reg::PRODUCT_INFO),
             hardware_info: u32_at(reg::HARDWARE_INFO),
             software_info: u32_at(reg::SOFTWARE_INFO),
-            measured_liters: liters(reg::MEASURED_VALUE),
-            shift_total_liters: liters(reg::SHIFT_TOTAL),
-            total_liters: liters(reg::TOTAL),
-            average_flow_lpm: lpm(reg::AVERAGE_FLOW),
-            unit: registers[reg::UNIT],
-            coefficient: registers[reg::COEFFICIENT],
-            correction_pulse: registers[reg::CORRECTION_PULSE],
+            measured_liters: f64::from(u32_at(reg::MEASURED_VALUE)) / MEASURED_SCALE,
+            shift_total: u32_at(reg::SHIFT_TOTAL),
+            total_liters: f64::from(u32_at(reg::TOTAL)) / TOTAL_SCALE,
+            average_flow: u32_at(reg::AVERAGE_FLOW),
+            unit: info[reg::UNIT],
+            coefficient: info[reg::COEFFICIENT],
+            correction_pulse: info[reg::CORRECTION_PULSE],
             timestamp: u32_at(reg::TIMESTAMP),
-            flow_lpm: lpm(reg::INSTANTANEOUS_FLOW),
-            time_unit,
+            flow_lpm,
         })
     }
 }
 
+/// Counts per L/min under [`TIME_UNIT_MINUTE`].
 const FLOW_SCALE: f64 = 100.0;
-const TOTAL_SCALE: f64 = 1000.0;
+/// Counts per litre of the measured value.
+const MEASURED_SCALE: f64 = 1000.0;
+/// Counts per litre of the total.
+const TOTAL_SCALE: f64 = 100.0;
 const MAX_FLOW_VALUE: u32 = 999_999_999;
 const MAX_TOTAL_VALUE: u32 = 999_999_999;
 const AVERAGE_WINDOW_S: f64 = 60.0;
@@ -160,18 +146,21 @@ const SOFTWARE_INFO: u32 = 0x1c01_1500;
 /// Unit code required to interpret the volume registers as litres.
 pub const UNIT_LITERS: u16 = 3;
 const COEFFICIENT: u16 = 1000;
-const CORRECTION_PULSE: u16 = 5000;
-const TIME_UNIT: TimeUnit = TimeUnit::Hour;
+const CORRECTION_PULSE: u16 = 10000;
 
 /// Decodes an [`INSTANTANEOUS_FLOW_RANGE`] read into litres per minute.
 pub fn decode_flow_lpm(registers: &[u16]) -> Result<f64, DecodeError> {
     let [high, low, time_unit] = expect_len(registers)?;
-    let minutes = TimeUnit::from_code(time_unit)?.minutes();
-    Ok(f64::from(read_u32([high, low])) / FLOW_SCALE / minutes)
+    match time_unit {
+        TIME_UNIT_MINUTE => Ok(f64::from(read_u32([high, low])) / FLOW_SCALE),
+        code => Err(DecodeError::UnverifiedTimeUnit(code)),
+    }
 }
 
-/// An ideal K24: no sensor error, and no shift reset, so shift accumulation and the measured
-/// value equal the total.
+/// A K24 with no sensor error, set up and encoding like the bench meter. Its measured value is
+/// never reset, so it equals the total, and its shift total stays 0. The average flow follows
+/// the datasheet's one-minute window, encoded like the instantaneous flow; the bench meter has
+/// not confirmed either.
 #[derive(Clone, Copy, Debug)]
 pub struct K24Meter {
     unit_id: u8,
@@ -211,11 +200,10 @@ impl K24Meter {
         write_u32(&mut registers, reg::PRODUCT_INFO, PRODUCT_INFO);
         write_u32(&mut registers, reg::HARDWARE_INFO, HARDWARE_INFO);
         write_u32(&mut registers, reg::SOFTWARE_INFO, SOFTWARE_INFO);
-        let total = scaled_u32(self.total_liters, TOTAL_SCALE, MAX_TOTAL_VALUE);
-        for address in [reg::MEASURED_VALUE, reg::SHIFT_TOTAL, reg::TOTAL] {
-            write_u32(&mut registers, address, total);
-        }
-        let flow = |lpm: f64| scaled_u32(lpm * TIME_UNIT.minutes(), FLOW_SCALE, MAX_FLOW_VALUE);
+        let volume = |scale| scaled_u32(self.total_liters, scale, MAX_TOTAL_VALUE);
+        write_u32(&mut registers, reg::MEASURED_VALUE, volume(MEASURED_SCALE));
+        write_u32(&mut registers, reg::TOTAL, volume(TOTAL_SCALE));
+        let flow = |lpm| scaled_u32(lpm, FLOW_SCALE, MAX_FLOW_VALUE);
         write_u32(
             &mut registers,
             reg::AVERAGE_FLOW,
@@ -226,7 +214,7 @@ impl K24Meter {
         registers[reg::CORRECTION_PULSE] = CORRECTION_PULSE;
         write_u32(&mut registers, reg::TIMESTAMP, self.unix_time);
         write_u32(&mut registers, reg::INSTANTANEOUS_FLOW, flow(self.flow_lpm));
-        registers[reg::TIME_UNIT] = TIME_UNIT.code();
+        registers[reg::TIME_UNIT] = TIME_UNIT_MINUTE;
         registers
     }
 }
@@ -263,20 +251,20 @@ mod tests {
     }
 
     #[test]
-    fn registers_use_the_datasheet_encodings() {
+    fn registers_use_the_bench_encodings() {
         let mut meter = meter();
-        meter.step(2.27, 30.0, 1_700_000_000);
+        meter.step(2.27, 60.0, 1_700_000_000);
         assert_eq!(read(&meter, reg::ADDRESS, 1), [5]);
         assert_eq!(read(&meter, reg::BAUD_RATE, 2), [0, 9600]);
         assert_eq!(read(&meter, reg::UNIT, 1), [3]);
-        // 2.27 L/min for 30 s is 1.135 L, three decimals.
-        for address in [reg::MEASURED_VALUE, reg::SHIFT_TOTAL, reg::TOTAL] {
-            assert_eq!(read(&meter, address, 2), [0, 1135]);
-        }
-        // 2.27 L/min is 136.2 L/h, two decimals.
+        // 2.27 L/min for a minute is 2.27 L: three decimals in the measured value, two in the
+        // total, and nothing in the shift total.
+        assert_eq!(read(&meter, reg::MEASURED_VALUE, 2), [0, 2270]);
+        assert_eq!(read(&meter, reg::SHIFT_TOTAL, 2), [0, 0]);
+        assert_eq!(read(&meter, reg::TOTAL, 2), [0, 227]);
         assert_eq!(
             read(&meter, reg::INSTANTANEOUS_FLOW, 3),
-            [0, 13620, TimeUnit::Hour.code()]
+            [0, 227, TIME_UNIT_MINUTE]
         );
         assert_eq!(
             read(&meter, reg::TIMESTAMP, 2),
@@ -285,13 +273,12 @@ mod tests {
     }
 
     #[test]
-    fn flow_reads_decode_to_litres_per_minute_in_either_time_unit() {
-        // The datasheet example, 0x000000E3, is 2.27 per time unit.
-        assert_eq!(decode_flow_lpm(&[0, 227, 0]), Ok(2.27));
-        assert_close(decode_flow_lpm(&[0, 13620, 1]).unwrap(), 2.27);
+    fn flow_reads_decode_to_litres_per_minute_only_in_the_checked_time_unit() {
+        // The bench meter with the valve fully open.
+        assert_eq!(decode_flow_lpm(&[0, 1250, TIME_UNIT_MINUTE]), Ok(12.5));
         assert_eq!(
-            decode_flow_lpm(&[0, 227, 2]),
-            Err(DecodeError::UndocumentedTimeUnit(2))
+            decode_flow_lpm(&[0, 1250, 0]),
+            Err(DecodeError::UnverifiedTimeUnit(0))
         );
         assert_eq!(
             decode_flow_lpm(&[0, 227]),
@@ -310,17 +297,20 @@ mod tests {
     #[test]
     fn snapshot_decodes_both_reads() {
         let mut meter = meter();
-        meter.step(2.27, 30.0, 1_700_000_000);
+        meter.step(2.27, 60.0, 1_700_000_000);
         let snapshot = snapshot(&meter);
         assert_eq!(
             (snapshot.address, snapshot.baud_rate, snapshot.unit),
             (5, 9600, 3)
         );
         assert_eq!(snapshot.product_info, PRODUCT_INFO);
-        assert_eq!(snapshot.total_liters, 1.135);
+        assert_eq!(
+            (snapshot.measured_liters, snapshot.total_liters),
+            (2.27, 2.27)
+        );
+        assert_eq!(snapshot.shift_total, 0);
         assert_close(snapshot.flow_lpm, 2.27);
         assert_eq!(snapshot.timestamp, 1_700_000_000);
-        assert_eq!(snapshot.time_unit, TimeUnit::Hour);
         assert_eq!(
             Snapshot::decode(&[0; 22], &[0, 0, 1]),
             Err(DecodeError::WrongLength {
@@ -329,16 +319,18 @@ mod tests {
             })
         );
         assert_eq!(
-            Snapshot::decode(&[0; 23], &[0, 0, 2]),
-            Err(DecodeError::UndocumentedTimeUnit(2))
+            Snapshot::decode(&[0; 23], &[0, 0, 0]),
+            Err(DecodeError::UnverifiedTimeUnit(0))
         );
     }
 
     #[test]
     fn snapshot_decodes_the_bench_meter() {
+        // Between an earlier read, with a measured value of 18 and a total of 1250, and this
+        // one, the measured value and the total both rose by 21.11 L.
         let info = [
-            51, 0, 9600, 276, 11265, 276, 772, 7169, 5376, 0, 0, 0, 0, 0, 1248, 0, 0, 0, 3, 1000,
-            10000, 27170, 20693,
+            51, 0, 9600, 276, 11265, 276, 772, 7169, 5376, 0, 21127, 0, 0, 0, 3361, 0, 0, 0, 3,
+            1000, 10000, 27171, 6663,
         ];
         let snapshot = Snapshot::decode(&info, &[0, 0, 1]).unwrap();
         assert_eq!((snapshot.address, snapshot.baud_rate), (51, 9600));
@@ -350,8 +342,12 @@ mod tests {
             ],
             [PRODUCT_INFO, HARDWARE_INFO, SOFTWARE_INFO]
         );
-        assert_eq!(snapshot.total_liters, 1.248);
+        assert_eq!(
+            (snapshot.measured_liters, snapshot.total_liters),
+            (21.127, 33.61)
+        );
         assert_eq!(snapshot.correction_pulse, 10000);
+        assert_eq!(snapshot.timestamp, 1_780_685_319);
         assert_eq!(snapshot.flow_lpm, 0.0);
     }
 
@@ -361,12 +357,12 @@ mod tests {
         for _ in 0..60 {
             meter.step(10.0, 1.0, 0);
         }
-        let average = snapshot(&meter).average_flow_lpm;
-        assert!((6.0..6.5).contains(&average), "average was {average}");
+        let average = snapshot(&meter).average_flow;
+        assert!((600..650).contains(&average), "average was {average}");
         for _ in 0..600 {
             meter.step(10.0, 1.0, 0);
         }
-        assert_close(snapshot(&meter).average_flow_lpm, 10.0);
+        assert_eq!(snapshot(&meter).average_flow, 1000);
     }
 
     #[test]

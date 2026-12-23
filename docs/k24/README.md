@@ -11,10 +11,23 @@ and one on its cold branch.
 
 ## Registers used by Plestev
 
-Instantaneous flow is read with function 03 from registers `0x0017-0x0018` as
-an unsigned big-endian 32-bit value in 0.01 L per time unit. Register `0x0019`
-selects the unit: 0 means per minute and 1 means per hour. The client converts
-to L/min.
+Plestev reads with function 03. Two-register values are unsigned big-endian
+32-bit numbers. Where the bench meter disagrees with the protocol document,
+Plestev follows the meter:
+
+| Registers | Value | Bench meter | Protocol document |
+| --- | --- | --- | --- |
+| `0x0009-0x000a` | Measured value, the display's resettable single count | 0.001 L | 0.001 L |
+| `0x000b-0x000c` | Shift total | Stays 0 | 0.001 L |
+| `0x000d-0x000e` | Total | 0.01 L | 0.001 L |
+| `0x000f-0x0010` | Average flow over one minute | Unknown, read only at rest | 0.01 per time unit |
+| `0x0015-0x0016` | Clock | Seconds since 1970 | Seconds since 1970 |
+| `0x0017-0x0018` | Instantaneous flow | 0.01 L/min | 0.01 per time unit |
+| `0x0019` | Time unit | 1, with the display in L/min | 0 = minute, 1 = hour |
+
+Plestev decodes flow only under time-unit code 1, as L/min. It rejects any
+other code until that code has been checked on a meter, and it reports the
+shift total and the average flow raw.
 
 The meters are read-only to Plestev. `plestev-devices` models the read side of
 the map, and the simulated meter rejects writes with Illegal Function. Real
@@ -22,8 +35,20 @@ meters accept writes on the R/W registers.
 
 ## Bench behaviour
 
-The bench meter is unit 51 at 9600 baud and reports flow per hour (`0x0019` =
-1).
+The bench meter is unit 51 at 9600 baud, set to litres (unit code 3),
+coefficient 1000 and correction pulse 10000.
+
+Three registers and a bucket agree on the scales above. During a 172 s hold at
+30 % valve opening, the instantaneous flow read 9.45–9.57 L/min, the measured
+value rose at 9.51 L/min and the total at 9.51 L/min. A bucket filled for 60 s
+at that opening held about 10 L. The shift total stayed 0 while about 73 L
+flowed.
+
+At low flow the instantaneous flow lags. Over 10 s after the valve closed in
+from 16 % to 14 %, it fell from 1.80 to 1.36 L/min while the measured value
+rose at 1.04 L/min; at 12 % it fell from 1.13 to 0.55 L/min against
+0.24 L/min. Below about 2 L/min, time the measured value instead. It advances
+in steps of about 3.1 mL.
 
 The meter does not answer reads of more than 25 registers, so the client reads
 `0x0000-0x0016` and `0x0017-0x0019` separately. An unanswered request can stall
@@ -36,14 +61,16 @@ it shows whether a gateway served a fresh or a cached reading.
 
 ## Simulation
 
-The simulator follows the holding-register map and encodings over Modbus TCP;
-it does not emulate serial wiring or RTU CRC framing. Like the bench meter, it
-reports flow per hour and stays silent on reads of more than 25 registers. It
-provides:
+The simulator follows the holding-register map over Modbus TCP, with the bench
+meter's encodings and configuration; it does not emulate serial wiring or RTU
+CRC framing. Like the bench meter, it reads time unit 1, keeps the shift total
+at 0 and stays silent on reads of more than 25 registers. It provides:
 
-- instantaneous and one-minute average flow;
-- cumulative volume (shift accumulation and the measured value equal the total,
-  because no shift reset is simulated);
+- instantaneous flow;
+- a one-minute average flow, encoded like the instantaneous flow, as the
+  protocol document suggests; the bench meter has not confirmed it;
+- the measured value and the total, which stay equal because no reset is
+  simulated;
 - the timestamp, unit and identification registers.
 
-It models ideal readings and does not inject sensor error.
+It models ideal readings and does not inject sensor error or the low-flow lag.

@@ -16,7 +16,7 @@ use clap::{Args, Subcommand};
 use plestev_devices::{
     a20,
     bus::{Branch, FlowmeterId, default_valve_unit},
-    k24::{self, TimeUnit, reg},
+    k24::{self, reg},
 };
 use plestev_sim::{PlantOptions, Simulator};
 use tokio::time::{self, Instant, Interval, MissedTickBehavior};
@@ -527,13 +527,13 @@ pub fn describe_flowmeter(unit: u8, meter: &k24::Snapshot) -> String {
     line(
         reg::SHIFT_TOTAL,
         "shift total",
-        format!("{:.3} L", meter.shift_total_liters),
+        format!("{} (raw, scale unknown)", meter.shift_total),
     );
-    line(reg::TOTAL, "total", format!("{:.3} L", meter.total_liters));
+    line(reg::TOTAL, "total", format!("{:.2} L", meter.total_liters));
     line(
         reg::AVERAGE_FLOW,
         "average flow",
-        format!("{:.2} L/min", meter.average_flow_lpm),
+        format!("{} (raw, scale unknown)", meter.average_flow),
     );
     let unit_code = match meter.unit {
         k24::UNIT_LITERS => "3 (litres)".to_owned(),
@@ -556,14 +556,10 @@ pub fn describe_flowmeter(unit: u8, meter: &k24::Snapshot) -> String {
         "flow",
         format!("{:.2} L/min", meter.flow_lpm),
     );
-    let time_unit = match meter.time_unit {
-        TimeUnit::Minute => "per minute",
-        TimeUnit::Hour => "per hour",
-    };
     line(
         reg::TIME_UNIT,
         "time unit",
-        format!("{} ({time_unit})", meter.time_unit.code()),
+        format!("{} (per minute)", k24::TIME_UNIT_MINUTE),
     );
     out
 }

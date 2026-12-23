@@ -193,7 +193,7 @@ enum Stop {
     NotClosed,
     #[error("K24 clock is stale or reversed")]
     Stale,
-    #[error("K24 total or flow units changed inconsistently")]
+    #[error("K24 total decreased, or rose before the valve was opened")]
     Meter,
     #[error("flow limit reached at {0} L/min")]
     FlowLimit(f64),
@@ -409,8 +409,7 @@ impl Sweep<'_> {
         );
         if let Some(previous) = self.previous {
             ensure!(
-                meter.time_unit == previous.time_unit
-                    && meter.total_liters >= previous.total_liters
+                meter.total_liters >= previous.total_liters
                     && (self.armed || meter.total_liters == previous.total_liters),
                 Stop::Meter
             );

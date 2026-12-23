@@ -67,7 +67,7 @@ Follow [Rust error handling](https://mmapped.blog/posts/12-rust-error-handling).
   are infallible. Checks that depend on device state happen against a fresh read, never against
   a fixture.
 - **Errors describe the problem, not the implementation.** Do not leak a dependency's error type
-  through a library API; embed the cases that matter (`UndocumentedTimeUnit(7)`, not "decode
+  through a library API; embed the cases that matter (`UnverifiedTimeUnit(0)`, not "decode
   failed").
 - **Prefer `Result` over `Option` when absence has more than one cause**, so callers can report
   why. `Option` is fine when there is exactly one obvious reason.

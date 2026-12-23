@@ -142,7 +142,7 @@ struct LinearFlow {
     target_counts_by_percent: Vec<u16>,
 }
 
-pub(super) fn plateau_start(mut points: impl DoubleEndedIterator<Item = Point>) -> Option<Point> {
+fn plateau_start(mut points: impl DoubleEndedIterator<Item = Point>) -> Option<Point> {
     let last = points.next_back()?;
     let (earliest, count) = points
         .rev()

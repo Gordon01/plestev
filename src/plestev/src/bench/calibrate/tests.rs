@@ -422,6 +422,53 @@ fn spends_more_measurements_on_the_onset_than_the_plateau() {
     assert!(onset_window > dry_window && onset_window > flat_window);
 }
 
+#[test]
+fn closing_steps_do_not_skip_a_change_on_the_opening_curve() {
+    // The opening pass of bench run 6 on valve 71's cold branch.
+    let opening = [
+        (0, 0.0),
+        (5, 0.0),
+        (10, 0.0),
+        (15, 0.69),
+        (18, 2.23),
+        (20, 3.36),
+        (23, 5.22),
+        (26, 7.17),
+        (29, 8.57),
+        (32, 9.64),
+        (35, 11.02),
+        (38, 10.97),
+        (43, 11.06),
+        (51, 11.25),
+        (56, 11.57),
+        (61, 11.86),
+        (66, 12.08),
+        (71, 12.18),
+        (76, 12.21),
+        (84, 12.23),
+        (92, 12.26),
+        (100, 12.3),
+    ]
+    .map(|(target_percent, mean_lpm)| Point {
+        target_percent,
+        mean_lpm,
+        feedback_percent: f64::from(target_percent),
+    });
+    // Run 6 closed 55, 47, 39, 31 % across the shoulder, and 13 % is the onset.
+    for (percent, increment) in [(55, COARSE), (39, COARSE), (13, STEP)] {
+        assert!(
+            skips_opening_change(&opening, percent, increment),
+            "{percent}%"
+        );
+    }
+    for (percent, increment) in [(100, COARSE), (84, COARSE), (7, STEP)] {
+        assert!(
+            !skips_opening_change(&opening, percent, increment),
+            "{percent}%"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_stalled_valve_reports_unverified_closure_after_attempting_zero() {
     let (_simulator, mut bus, settings) = bench().await;

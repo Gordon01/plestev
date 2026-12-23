@@ -33,6 +33,9 @@ const POSITION_READS: usize = 3;
 const REPLY_JITTER_S: f64 = 0.05;
 const FINE: u8 = 3;
 const COARSE: u8 = 8;
+/// The bench valve reached the same flow about 1 % lower in feedback while closing than while
+/// opening, so the closing pass compares its steps with the opening flow this far beyond them.
+const DIRECTION_SHIFT: u8 = 2;
 const STEEP_LPM_PER_PERCENT: f64 = 0.15;
 const FEEDBACK_SPREAD: u16 = 40;
 const CSV_HEADER: &str = "simulated,valve,flowmeter,valve_s,flow_s,direction,phase,target_percent,target,feedback,error,flow_lpm,total_liters,measured_liters,meter_timestamp,event,detail";
@@ -431,19 +434,11 @@ impl Sweep<'_> {
             }
         }
         let turn = points.len() - 1;
-        let onset = points[..=turn]
-            .iter()
-            .find(|p| p.mean_lpm >= MIN_FLOW_LPM)
-            .map(|p| p.target_percent);
-        let knee = curve::plateau_start(points[..=turn].iter().copied()).map(|p| p.target_percent);
         recent = &points[turn..];
         while percent > 0 {
             let (mut increment, mut window, mut reason) = sampling(recent);
-            if [onset, knee].into_iter().flatten().any(|position| {
-                position.abs_diff(percent) <= COARSE
-                    || (percent > position && percent - position <= increment + COARSE)
-            }) {
-                (increment, window, reason) = (FINE, WINDOW, "near opening transition");
+            if increment > FINE && skips_opening_change(&points[..=turn], percent, increment) {
+                (increment, window, reason) = (FINE, WINDOW, "opening flow changes here");
             }
             percent -= advance(percent, increment);
             if let Some(point) = self
@@ -848,6 +843,25 @@ fn advance(remaining: u8, increment: u8) -> u8 {
     } else {
         increment
     }
+}
+
+/// Whether a closing step from `percent` down by `increment` would pass over a change in the
+/// flow the opening pass measured there, looking [`DIRECTION_SHIFT`] past each end.
+fn skips_opening_change(opening: &[Point], percent: u8, increment: u8) -> bool {
+    let low = percent.saturating_sub(increment + DIRECTION_SHIFT);
+    let high = percent + DIRECTION_SHIFT;
+    let below = opening
+        .iter()
+        .rposition(|p| p.target_percent <= low)
+        .unwrap_or(0);
+    let above = opening
+        .iter()
+        .position(|p| p.target_percent >= high)
+        .unwrap_or(opening.len() - 1);
+    let flows = opening[below..=above].iter().map(|p| p.mean_lpm);
+    let least = flows.clone().fold(f64::INFINITY, f64::min);
+    let most = flows.fold(0.0, f64::max);
+    !similar_flow(least, most)
 }
 
 fn sampling(recent: &[Point]) -> (u8, Duration, &'static str) {

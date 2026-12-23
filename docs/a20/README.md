@@ -30,7 +30,8 @@ flowmeter.
   even for a single register. An unanswered request can stall the bench gateway
   (see [gateway behaviour](../gateway/README.md#observed-behaviour)).
 - The target reads `0x8000` until it is first written. This was seen at first
-  contact and again after a gateway reboot.
+  contact and again after gateway restarts, which likely power-cycled the
+  valve too. A written target survives at least five minutes of bus silence.
 - Feedback is signed and moves in steps of about 8 counts (0.08 %). At rest it
   flickers by one step.
 - It acknowledges writes to `0x0010` and `0x0011`, alone or together, but both

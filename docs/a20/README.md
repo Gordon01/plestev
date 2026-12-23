@@ -31,12 +31,14 @@ flowmeter.
   (see [gateway behaviour](../gateway/README.md#observed-behaviour)).
 - The target reads `0x8000` until it is first written. This was seen at first
   contact and again after gateway restarts, which likely power-cycled the
-  valve too. A written target survives at least five minutes of bus silence.
+  valve too. A written target survived 4 min 42 s of bus silence without a
+  gateway restart.
 - Feedback is signed and moves in steps of about 8 counts (0.08 %). At rest it
   flickers by one step.
 - It acknowledges writes to `0x0010` and `0x0011`, alone or together, but both
-  keep reading 0, and a valve left silent for 12 s held its position. There is
-  no communication-loss fallback to rely on.
+  keep reading 0, even after writing 1,500 to `0x0011`. With a 5 s delay and a
+  closing action written, a valve left silent for 12 s, and again for 15 s,
+  held 30 %. There is no communication-loss fallback to rely on.
 
 ### Travel
 
@@ -44,40 +46,54 @@ Measured dry (no water, so no flow load) in December 2026 with `valve move`
 and `valve watch`. Timestamps are reply arrivals, which lag the valve by about
 0.1–0.2 s.
 
-- **Response delay.** The feedback starts to move about 0.5 s after the
-  target is written.
+- **Direction.** A move in the same direction as the last one starts almost
+  at once, even after a 15 s rest. In one run, the first reply (0.26–0.28 s
+  after the write was sent) already showed 30–60 counts of motion. In
+  another, motion showed by the second reply (0.49–0.50 s). A move that
+  reverses the last one pauses first. In most reversals the feedback was
+  still unchanged 0.4–0.8 s after the write and first moved at 0.64–0.99 s;
+  in two, it had moved by 0.54 s. For 20 % steps, reversals took
+  2.75–2.81 s to come within 1 %, and moves in the same direction
+  2.29–2.59 s.
 - **Speed.** The drive speeds up over about a second, then runs at about
-  1,300 counts per second (13 % per second) and stops at the target without
-  slowing down. Average speed therefore depends on the step: about 800 counts
-  per second for a 10 % step, 1,000 for 25 %, 1,200 for 50 %.
+  1,275–1,300 counts per second (13 % per second) and stops at the target
+  without slowing down. Average speed therefore depends on the step: about
+  800 counts per second for a 10 % step, 1,000 for 25 %, 1,200 for 50 %.
 - **Full stroke.** 0 to 100 % and back takes 9.06–9.21 s to come within 1 %,
   in both directions, against the datasheet's seven seconds per 90°. Typical
-  step times are 1.6 s for 10 %, 3.0 s for 25 %, and 5 s for 50 %.
-- **Dead band.** At rest, the valve ignores a target within 1 % (100 counts)
-  of its feedback, however long it waits. Near 105 counts it sometimes starts
-  after 1–4 s, once feedback noise pushes the error past the threshold. From
-  110 counts it always moves.
-- **Landing.** A move stops within about ±40 counts (0.4 %) of the target,
-  once 60. Approaching from above lands about 25 counts lower than approaching
-  from below, which is within the landing spread.
+  step times are 1.6 s for 10 %, 2.3–3.0 s for 20–25 %, and 5 s for 50 %.
+- **Dead band.** At rest, the valve never moved for a target within 100
+  counts (1 %) of its feedback, in 10 s of waiting, and did not start at once
+  at 110. Between 105 and 114 counts it sometimes started 1–5 s later,
+  probably when feedback flicker pushed the error past its threshold, and
+  sometimes not at all. From 120 counts it always started at once.
+- **Landing.** Long moves stop within about −50 to +35 counts of the target.
+  Short moves of 1–2 % usually stop short, by up to 60 counts (0.6 %).
+  Approaching from above lands about 25 counts lower than approaching from
+  below, which is within the landing spread.
 - **Ends.** 0 and 10,000 get no special treatment. A full close settles at 0
   to −24 counts and a full open at +20 to +28, but a short move to either end
   stops short of it: 2 % → 0 ended at +16 to +24, and 98 % → 100 % at
   9,987–9,995. Re-sending the same target does nothing, because of the dead band.
 - **Retargeting.** A new target in the same direction takes over without a
-  pause. A reversal keeps going the old way for about 0.4 s, covering 300–400
-  counts, then turns and speeds up again.
+  pause: heading for 8,000, a write of 4,000 stopped it at 4,009–4,018 with
+  no overshoot. A reversal mid-stroke keeps going the old way during the
+  pause, overrunning by a few hundred counts, then turns and speeds up again.
 
 ## Simulation
 
-The simulator copies the measured travel: a 0.5 s response delay, then speed
-rising toward 1,300 counts per second with a 0.65 s time constant, stopping
-exactly at the target. A full stroke takes about 8.8 s. A write during the
-delay replaces the pending target without restarting the delay. At rest, it
-ignores targets within 100 counts. It acknowledges communication-loss writes
-and reads them back as 0. It does not model feedback noise, landing error or
-the offsets at the ends. Like the bench valve, it stays silent on function 06
-and holds its position until a target is first written.
+The simulator copies the measured travel. A target in the drive's last
+direction of travel takes effect at once. A reversal, and the first move
+after start-up, waits 0.3 s while the drive keeps moving the old way. Speed
+then rises toward 1,275 counts per second with a 0.85 s time constant and
+stops exactly at the target. A full stroke takes about 9.0 s. Fitted to the
+bench traces, this predicts the time to come within 1 % with an RMS error of
+0.1 s. A write during the pause is acted on when the pause ends. At rest, the
+simulator ignores targets within 110 counts. It acknowledges
+communication-loss writes and reads them back as 0. It does not model
+feedback noise, landing error or the offsets at the ends. Like the bench
+valve, it stays silent on function 06 and holds its position until a target
+is first written.
 
 Address writes take effect after the reply. The controller client keeps using
 the default addresses, so readdressing is intended for direct simulator

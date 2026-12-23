@@ -27,9 +27,10 @@ matters and what it is waiting for.
    in a TOML file the service can load. It must close the valve when it
    finishes, on any error and on Ctrl+C. A configurable valve travel time in
    the simulator keeps its tests fast. Dry travel is measured (see
-   [A20 travel](a20/README.md#travel)): steps must exceed the valve's 1 %
-   dead band, and the curve should use the feedback, which lands up to about
-   0.4 % from the target. With water, check that travel times still hold under
+   [A20 travel](a20/README.md#travel)): steps must exceed the valve's dead
+   band of about 1.1 %, a sweep that turns back pays a reversal pause, and
+   the curve should use the feedback, which lands up to about 0.6 % from the
+   target. With water, check that travel times still hold under
    flow, and whether a close that stops at +16 to +24 counts still seals.
 4. **Hardware-in-the-loop tests.** Run the bench tests against real devices
    when `PLESTEV_HIL_ENDPOINT`, `PLESTEV_HIL_VALVE` and
@@ -58,6 +59,8 @@ matters and what it is waiting for.
    through the bench gateway a request can take 450 ms, or about 700 ms with
    another client polling. The controller's cold-flow proof (2 s) and stop
    (10 s) timeouts were raised to fit the measured valve travel, so the
-   review must check them against real flow. The valve has no working
+   review must check them against real flow. A valve at rest ignores
+   corrections of about 1.1 % or less, so the control loop must tolerate that
+   dead band. The valve has no working
    communication-loss fallback, so a lost service leaves valves where they
    are.

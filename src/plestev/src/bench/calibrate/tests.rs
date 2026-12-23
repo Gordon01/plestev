@@ -2,6 +2,10 @@ use std::{fs, future::pending, io, num::NonZeroU8};
 
 use clap::Parser;
 use plestev_sim::{PlantOptions, Simulator};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
 
 use super::*;
 
@@ -148,17 +152,16 @@ async fn capped_sweep_returns_to_zero_and_keeps_the_turn_only_once() {
         .unwrap();
     assert_eq!(
         points.iter().map(|p| p.target_percent).collect::<Vec<_>>(),
-        [0, 5, 10, 5, 0]
+        [0, 5, 8, 10, 7, 4, 0]
     );
-    assert_eq!(
-        points.iter().map(|p| p.mean_lpm).collect::<Vec<_>>(),
-        [0.0, 0.5, 1.0, 0.5, 0.0]
-    );
+    for point in &points {
+        assert!((point.mean_lpm - f64::from(point.target_percent) / 10.0).abs() < 1e-9);
+    }
     let trace = String::from_utf8(csv).unwrap();
     for label in [
         ",opening,settled,5,",
         ",turn,settled,10,",
-        ",closing,settled,5,",
+        ",closing,settled,7,",
     ] {
         assert!(trace.matches(label).count() >= SAMPLES);
     }
@@ -191,13 +194,13 @@ async fn restarts_and_an_unanswered_read_do_not_stop_the_sweep() {
     .unwrap();
     assert_eq!(
         points.iter().map(|p| p.target_percent).collect::<Vec<_>>(),
-        [0, 5, 0]
+        [0, 5, 2, 0]
     );
     let trace = String::from_utf8(csv).unwrap();
     for (row, count) in [
         (",turn,restart,5,32768,", 6),
         (",turn,unanswered,5,,,,", 1),
-        (",closing,restart,0,32768,", 1),
+        (",closing,restart,2,32768,", 1),
     ] {
         assert_eq!(trace.matches(row).count(), count, "{row} in {trace}");
     }
@@ -277,6 +280,128 @@ async fn interrupt_while_open_closes_even_with_a_partial_trace() {
 }
 
 #[tokio::test]
+async fn mismatched_close_reply_reconnects_and_verifies_stopped() {
+    let (simulator, mut observer, settings) = bench().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut bus = Bus::new(listener.local_addr().unwrap(), IO_TIMEOUT);
+    let endpoint = simulator.address();
+    let relay = async move {
+        let mut inject = true;
+        loop {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut device = TcpStream::connect(endpoint).await.unwrap();
+            while let Some(request) = read_frame(&mut client).await {
+                device.write_all(&request).await.unwrap();
+                let mut reply = read_frame(&mut device).await.unwrap();
+                let zero_write =
+                    request[7] == 16 && request[8..10] == [0, 1] && request[13..] == [0, 0];
+                if zero_write && inject {
+                    reply[0] ^= 1;
+                    inject = false;
+                }
+                if client.write_all(&reply).await.is_err() {
+                    break;
+                }
+            }
+        }
+    };
+    let mut trace = Vec::new();
+    let calibration = acquire(&mut bus, settings, &mut trace, async {
+        wait_for_flow(&mut observer).await;
+        Ok(())
+    });
+    let error = tokio::select! {
+        () = relay => unreachable!(),
+        result = calibration => result.unwrap_err(),
+    };
+    assert!(matches!(
+        error.downcast_ref::<Stop>(),
+        Some(Stop::Interrupted)
+    ));
+    let trace = String::from_utf8(trace).unwrap();
+    assert!(trace.contains(",close_retry,\"write registers"));
+    assert!(trace.contains(",recovery,,0,,,,,,,accepted,"));
+    assert_stopped(&mut observer).await;
+}
+
+async fn read_frame(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut frame = vec![0; 6];
+    if let Err(error) = stream.read_exact(&mut frame).await {
+        assert!(matches!(
+            error.kind(),
+            io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+        ));
+        return None;
+    }
+    let payload = u16::from_be_bytes([frame[4], frame[5]]);
+    frame.resize(6 + usize::from(payload), 0);
+    stream.read_exact(&mut frame[6..]).await.unwrap();
+    Some(frame)
+}
+
+#[test]
+fn closing_feedback_jitter_does_not_hide_stable_flow() {
+    let mut window = [
+        (2009, 4.08, 128.00, 451),
+        (1992, 4.08, 128.05, 452),
+        (1992, 4.10, 128.10, 453),
+        (2009, 4.05, 128.21, 454),
+        (2017, 4.06, 128.65, 461),
+    ]
+    .map(|(feedback, flow_lpm, total_liters, timestamp)| {
+        (
+            feedback,
+            k24::Snapshot {
+                address: 51,
+                baud_rate: 9600,
+                product_info: 0,
+                hardware_info: 0,
+                software_info: 0,
+                measured_liters: 0.0,
+                shift_total: 0,
+                total_liters,
+                average_flow: 0,
+                unit: k24::UNIT_LITERS,
+                coefficient: 0,
+                correction_pulse: 0,
+                timestamp,
+                flow_lpm,
+            },
+        )
+    });
+    assert!(stable(&window));
+    window[4].0 = 2050;
+    assert!(!stable(&window));
+    window[4].0 = 2017;
+    window[4].1.flow_lpm = 4.40;
+    assert!(!stable(&window));
+}
+
+#[test]
+fn spends_more_measurements_on_the_onset_than_the_plateau() {
+    let points = [
+        (0, 0.0),
+        (5, 0.0),
+        (10, 0.0),
+        (15, 0.7),
+        (18, 2.4),
+        (55, 11.9),
+        (60, 12.0),
+        (65, 12.1),
+    ]
+    .map(|(target_percent, mean_lpm)| Point {
+        target_percent,
+        mean_lpm,
+        feedback_percent: f64::from(target_percent),
+    });
+    let (dry_step, dry_samples, _) = sampling(&points[..3]);
+    let (onset_step, onset_samples, _) = sampling(&points[2..5]);
+    let (flat_step, flat_samples, _) = sampling(&points[5..]);
+    assert!(onset_step < dry_step && dry_step < flat_step);
+    assert!(onset_samples > dry_samples && onset_samples > flat_samples);
+}
+
+#[tokio::test]
 async fn a_stalled_valve_reports_unverified_closure_after_attempting_zero() {
     let (_simulator, mut bus, settings) = bench().await;
     let mut observer = Bus::new(bus.endpoint(), IO_TIMEOUT);
@@ -305,7 +430,7 @@ async fn recording_failure_cannot_prevent_closing() {
     struct Broken(Vec<u8>);
     impl Write for Broken {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.write(buf)
+            Write::write(&mut self.0, buf)
         }
         fn flush(&mut self) -> io::Result<()> {
             if self.0.windows(6).any(|w| w == b",turn,") {

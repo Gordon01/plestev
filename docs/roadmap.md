@@ -21,7 +21,8 @@ matters and what it is waiting for.
 ## Bench and calibration
 
 3. **Wet calibration.** The [bench command](bench.md#valve-calibration)
-   produces a CSV trace and directional TOML curves in simulation. On the
+   produces a CSV trace, directional fits and a compromise inverse lookup
+   in simulation. On the
    bench, three live runs [stopped](bench.md#before-a-live-run) when the
    valve's controller restarted and lost its target, and they compared their
    flow limits with readings 60 times too low. Scripted moves measured the
@@ -32,10 +33,11 @@ matters and what it is waiting for.
    three lost targets, two of them in its emergency close, and verified the
    close. The [fourth wet run](bench.md#before-a-live-run) then timed out
    on feedback jitter at 20 % closing, and a mismatched Modbus reply
-   prevented verification of the emergency close. **Waiting:** replay
-   the settling failure and test bounded emergency-close recovery before
-   retrying the wet run. A larger sweep and service loading of calibration
-   data remain separate work.
+   prevented verification of the emergency close. Calibration now varies
+   measurement density, skips unsupported samples when it is safe, and
+   verifies closure after retrying an ambiguous zero acknowledgement.
+   **Waiting:** an attended wet run of the adaptive procedure. Service
+   loading of calibration data remains separate work.
 4. **Valve restarts.** The bench valve's controller
    [restarts](a20/README.md#restarts) at more than half of its reversals, but
    never did in dry tests before water was connected. Its own 24 V supply, a

@@ -50,8 +50,8 @@ plestev calibrate --simulate --valve 129 --flowmeter 3 \
   --csv cold.csv --output cold.toml
 ```
 
-The simulator sweeps from 0 to 100 % and back in 5 percentage point steps.
-It visits the turn once and measures zero separately at each end. The
+The simulator sweeps from 0 to 100 % and back, visiting the turn once and
+measuring zero separately at each end. The
 simulator's ideal branch gives 5 L/min at 50 % and 10 L/min at 100 %.
 These are **not** estimates of real flow.
 
@@ -93,9 +93,8 @@ read reply from meter 51 (transaction 1107, values `[0, 410, 1]`) instead.
 Neither the origin of the mismatched reply nor delivery of the close
 command was verified. The last CSV row still showed 4.10 L/min before the
 close attempt. Keep the upstream supply isolated until closure is
-confirmed. Before another wet run, replay the trace to check the settling
-criteria and reproduce the mismatched-reply case in simulation to verify
-bounded recovery and close read-back.
+confirmed. The settling and mismatched-reply cases have offline regression
+tests; the adaptive procedure still needs an attended wet run.
 
 Unlike other bench commands, calibration ignores `PLESTEV_ENDPOINT`. A live
 run requires `--live` to confirm these conditions, an explicit `--endpoint`,
@@ -127,29 +126,54 @@ kill or power loss can prevent any close attempt. Check the drain yourself.
 
 ### Measurements and files
 
+The sweep uses fewer stops and shorter dwells in the no-flow and sustained
+plateau regions. It measures more densely where flow is changing and uses
+the opening observations to spend more time around transitions on the way
+back. This changes targets and dwells, not the valve's drive speed.
+
 Each step has a 20 s deadline, counted from the last time its target was
-sent. Feedback must stay within 1 percentage point of target for 0.5 s. The last five consecutive settled readings must span
-a meter clock tick, at most 16 feedback counts and a flow spread of at most
-5 % of the lowest reading or 0.02 L/min, whichever is larger. The total must
-increase for positive flow. These are sampling criteria, not safety limits.
+sent. Feedback must stay within 1 percentage point of target for 0.5 s.
+Usable windows take readings at distinct K24 clock ticks: normally three
+for flat or stopped flow, five in changing regions, and up to seven when a
+short window encounters new or changing flow. The feedback spread may not
+exceed 40 raw counts, and the flow spread may not exceed 5 % of the lowest
+reading or 0.02 L/min, whichever is larger. The total must increase for
+positive flow. An unstable sample window can be skipped if the valve
+position and meter are trustworthy, but not at preflight, the opening proof
+point, the turn or closure. A lost meter, unconfirmed valve position,
+over-limit flow, Ctrl+C or run deadline still stops the sweep.
+
 A reading with the target unset means the controller restarted. Its CSV
 phase is `restart`, it never counts as settled, and the target is re-sent
 each time, the closing steps included. Once a target has been sent, a valve
 read that goes unanswered has phase `unanswered` and breaks the settled
 readings, and a third in a row stops the run. In preflight, one stops it.
+If a zero write acknowledgement is lost or mismatched, calibration
+retries on a fresh connection, then verifies against valve and meter
+readings. A write acknowledgement by itself does not verify closure.
 
 - `--csv` records each pair of readings, flushed per row, including transit
   readings and the normal close. It identifies the simulation flag, units,
   direction, phase, requested percent, raw valve target, signed feedback,
   status, L/min, total litres and meter timestamp. `valve_s` and `flow_s`
   are separate elapsed reply times. An unanswered valve read leaves
-  `valve_s`, `target`, `feedback` and `error` empty. On abort the partial
-  trace remains; emergency closure does not depend on recording.
-- `--output` receives version 1 TOML only after a complete, verified run.
-  It includes settings, maximum observed step mean and separate `opening`
-  and `closing` points ordered by feedback. Each has the requested percent,
-  mean feedback percent, mean L/min and nondecreasing fit (isotonic
-  regression). Maximum hysteresis is the largest gap between the linearly
-  interpolated fits over their shared range. Each direction brackets flow
-  onset at 0.1 L/min between adjacent measured positions. Do not extrapolate
-  beyond a capped sweep or interpret the bracket as an exact dead zone.
+  `valve_s`, `target`, `feedback` and `error` empty. If a meter read fails,
+  the valve reply can still be recorded. The `event` and `detail` fields
+  also record settings, planned windows, writes, retries, acceptance and
+  skips, abort and closure outcomes, and fit or publication errors. On abort
+  the trace remains; emergency closure does not depend on recording.
+- `--output` receives version 2 TOML only after verified closure and
+  sufficient measured coverage. It retains directional `opening` and
+  `closing` points, their requested targets, mean feedback, mean flow,
+  nondecreasing fits and 0.1 L/min onset brackets. Maximum hysteresis
+  compares the linearly interpolated fits over their shared measured range.
+  `linear_flow.target_counts_by_percent` holds 101 commands indexed by
+  whole-percent flow demand. The inverse uses the equal average of the two
+  fitted flows at each feedback position and converts the resulting
+  position to the nearest raw target count on the A20 scale. Index zero
+  commands closure; 100 uses the first sustained plateau supported in both
+  directions, or the configured cap if no plateau is established.
+  `linear_flow.full_scale_lpm` is the fitted flow at that endpoint. The table
+  is a static compromise, not a guarantee of linearity in either direction
+  or under changed supply conditions. The service and MQTT do not use it
+  yet. If coverage is inadequate, retain the CSV but do not publish TOML.

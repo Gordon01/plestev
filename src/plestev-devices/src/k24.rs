@@ -157,7 +157,8 @@ const BAUD_RATE: u32 = 9600;
 const PRODUCT_INFO: u32 = 0x0114_2c01;
 const HARDWARE_INFO: u32 = 0x0114_0304;
 const SOFTWARE_INFO: u32 = 0x1c01_1500;
-const UNIT_LITERS: u16 = 3;
+/// Unit code required to interpret the volume registers as litres.
+pub const UNIT_LITERS: u16 = 3;
 const COEFFICIENT: u16 = 1000;
 const CORRECTION_PULSE: u16 = 5000;
 const TIME_UNIT: TimeUnit = TimeUnit::Hour;

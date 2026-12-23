@@ -35,6 +35,13 @@ flowmeter.
   gateway restart.
 - Feedback is signed and moves in steps of about 8 counts (0.08 %). At rest it
   flickers by one step.
+- With cold water connected through the valve and K24 to a visible drain,
+  a read-only check on 23 December 2026 found an unset target, normal status
+  and feedback alternating between 459 and 467 counts (4.59–4.67 %). The
+  operator saw no flow. All 20 paired samples displayed 0.00 L/min, a raw
+  flow read was zero, and the total stayed at 1.250 L while the meter clock
+  advanced 17 s between probes. No target was written. This does not establish
+  the closed position, the flow onset or a leak-tight seal.
 - It acknowledges writes to `0x0010` and `0x0011`, alone or together, but both
   keep reading 0, even after writing 1,500 to `0x0011`. With a 5 s delay and a
   closing action written, a valve left silent for 12 s, and again for 15 s,

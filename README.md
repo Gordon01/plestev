@@ -27,7 +27,7 @@ and the unit-ID plan.
 - [Waveshare gateway](docs/gateway/README.md): configuration, settings and
   observed behaviour
 - [Hardware bench](docs/bench.md): subcommands for inspecting and moving real
-  devices
+  devices and [measuring valve flow curves](docs/bench.md#valve-calibration)
 - [Roadmap](docs/roadmap.md): open work
 
 ## Simulated bus

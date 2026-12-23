@@ -2,6 +2,7 @@ use std::{
     future::{Ready, ready},
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    num::NonZeroU8,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -60,6 +61,7 @@ impl PlantOptions {
 #[derive(Debug)]
 struct Plant {
     options: PlantOptions,
+    valve_speed: NonZeroU8,
     unix_time_s: f64,
     inlet_hot_c: f64,
     inlet_cold_c: f64,
@@ -109,6 +111,7 @@ impl Plant {
         Ok(Self {
             channels,
             options,
+            valve_speed: NonZeroU8::MIN,
             unix_time_s,
             inlet_hot_c: DEFAULT_HOT_C,
             inlet_cold_c: DEFAULT_COLD_C,
@@ -166,8 +169,9 @@ impl Plant {
     fn step(&mut self, elapsed_seconds: f64) {
         self.unix_time_s += elapsed_seconds;
         let unix_time = self.unix_time_s as u32;
+        let travel = elapsed_seconds * f64::from(self.valve_speed.get());
         for valve in self.valves_mut() {
-            valve.step(elapsed_seconds);
+            valve.step(travel);
         }
 
         let pressure_scale = (self.hot_pressure_kpa.min(self.cold_pressure_kpa)
@@ -301,11 +305,17 @@ pub struct Simulator {
 
 impl Simulator {
     pub async fn start(options: PlantOptions) -> Result<Self> {
+        Self::start_with_valve_speed(options, NonZeroU8::MIN).await
+    }
+
+    /// Speed up valve travel for bench tests without accelerating the meter clock or volume.
+    pub async fn start_with_valve_speed(options: PlantOptions, speed: NonZeroU8) -> Result<Self> {
         let unix_time_s = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs_f64();
-        let plant = Plant::new(options, unix_time_s)?;
+        let mut plant = Plant::new(options, unix_time_s)?;
+        plant.valve_speed = speed;
         let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
             .await
             .context("bind loopback Modbus simulator")?;

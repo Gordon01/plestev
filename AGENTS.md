@@ -11,7 +11,7 @@ when a rule here changes. Open work, and what each item is waiting for, is in
 - `src/plestev-sim`: loopback Modbus TCP and gateway management simulators built on those
   models.
 - `src/plestev`: the service, plus the bench subcommands (`probe`, `read`, `write`, `valve`,
-  `gateway`) for real devices.
+  `calibrate`, `gateway`) for real devices.
 - `docs/`: one directory per device (`docs/<device>/README.md` next to its datasheets), plus
   `hardware.md`, `bench.md` and `roadmap.md`. Every document lives under `docs/`.
 

@@ -33,3 +33,78 @@ Each request then takes 150–450 ms, so keep the default 1 s `--io-timeout-ms`.
 If replies stop, the gateway's byte counters in `plestev gateway show` tell a
 silent device from a lost request. See the
 [rules for bench use](gateway/README.md#rules-for-bench-use).
+
+## Valve calibration
+
+`calibrate` measures indicated flow versus **actual feedback** on one branch.
+It does not check the meter's absolute accuracy or configure the service.
+Try the simulated cold branch first, using new file names for each run:
+
+```sh
+plestev calibrate --simulate --valve 129 --flowmeter 3 \
+  --csv cold.csv --output cold.toml
+```
+
+The simulator sweeps from 0 to 100 % and back in 5 percentage point steps.
+It visits the turn once and measures zero separately at each end. The
+simulator's ideal branch gives 5 L/min at 50 % and 10 L/min at 100 %.
+These are **not** estimates of real flow.
+
+### Before a live run
+
+Only the read-only baseline and simulated sweeps have been exercised. The
+[bench valve](a20/README.md#bench-behaviour) has no working communication-loss
+fallback. Stay at an independent upstream shutoff, with cold water routed to
+a safe visible drain. Verify the valve and meter are on the same branch,
+that Modbus readings have tracked visible flow and returned to zero, and
+that no other client is driving the valve. Zero alone is not proof. Check
+both units with `probe` and `valve watch` first.
+
+Unlike other bench commands, calibration ignores `PLESTEV_ENDPOINT`. A live
+run requires `--live` to confirm these conditions, an explicit `--endpoint`,
+both unit IDs, both output paths and all four limits. No live limits are
+chosen by the tool:
+
+- `--max-percent` caps the requested position. `--prove-by-percent` must
+  be at or below this cap. Both are positive multiples of 5 up to 100.
+  From the proof point up, every opening step must show at least 0.1 L/min.
+- `--max-flow-lpm` (above 0.1, at most 50) trips on reaching the indicated
+  flow. `--max-seconds` bounds the entire run, including preflight but not
+  emergency closure. These are abort conditions, not physical limits. Water
+  can continue flowing while a reading is in transit or the valve closes.
+
+The command starts without writing. It checks addresses, valve status,
+zero or unset target, feedback within 1 % of closed, zero indicated flow,
+litre units, a ticking K24 clock and an unchanged total. For example, the
+bench's observed 4.59–4.67 % feedback fails this check even at zero flow.
+Failed preflight sends **no** target, not even zero.
+
+Once a target write is attempted, an error or Ctrl+C triggers a separate
+bounded close attempt even if the write was not acknowledged. Both normal
+and emergency closure require healthy near-zero feedback, sustained zero
+flow and a stationary total. **If closure is unverified, communication
+fails or water continues to run, isolate the supply manually.** A process
+kill or power loss can prevent any close attempt. Check the drain yourself.
+
+### Measurements and files
+
+Each step has a 20 s deadline. Feedback must stay within 1 percentage point
+of target for 0.5 s. The last five consecutive settled readings must span
+a meter clock tick, at most 16 feedback counts and a flow spread of at most
+5 % of the lowest reading or 0.02 L/min, whichever is larger. The total must
+increase for positive flow. These are sampling criteria, not safety limits.
+
+- `--csv` records each complete pair, flushed per row, including transit
+  readings and the normal close. It identifies the simulation flag, units,
+  direction, phase, requested percent, raw valve target, signed feedback,
+  status, L/min, total litres and meter timestamp. `valve_s` and `flow_s`
+  are separate elapsed reply times. On abort the partial trace remains;
+  emergency closure does not depend on recording.
+- `--output` receives version 1 TOML only after a complete, verified run.
+  It includes settings, maximum observed step mean and separate `opening`
+  and `closing` points ordered by feedback. Each has the requested percent,
+  mean feedback percent, mean L/min and nondecreasing fit (isotonic
+  regression). Maximum hysteresis is the largest gap between the linearly
+  interpolated fits over their shared range. Each direction brackets flow
+  onset at 0.1 L/min between adjacent measured positions. Do not extrapolate
+  beyond a capped sweep or interpret the bracket as an exact dead zone.

@@ -20,18 +20,15 @@ matters and what it is waiting for.
 
 ## Bench and calibration
 
-3. **Calibration.** Add a `calibrate` command that steps a valve through its
-   range and records flow from its branch meter, producing a position-to-flow
-   curve. Sweep up and down to measure hysteresis, average the readings at
-   each step, fit a monotone curve, and record the dead zone and maximum flow
-   in a TOML file the service can load. It must close the valve when it
-   finishes, on any error and on Ctrl+C. A configurable valve travel time in
-   the simulator keeps its tests fast. Dry travel is measured (see
-   [A20 travel](a20/README.md#travel)): steps must exceed the valve's dead
-   band of about 1.1 %, a sweep that turns back pays a reversal pause, and
-   the curve should use the feedback, which lands up to about 0.6 % from the
-   target. With water, check that travel times still hold under
-   flow, and whether a close that stops at +16 to +24 counts still seals.
+3. **Wet calibration.** The [bench command](bench.md#valve-calibration)
+   produces a CSV trace and directional TOML curves in simulation. The
+   [read-only baseline](a20/README.md#bench-behaviour) showed zero flow
+   but feedback outside the closed tolerance. Establish a verified closed
+   starting position and agree on limits with the operator before a separate
+   supervised, capped pilot. Check meter response, loaded travel against
+   [dry travel](a20/README.md#travel), and whether a short close at +16 to
+   +24 counts still seals. A larger sweep and service loading of calibration
+   data remain separate work.
 4. **Hardware-in-the-loop tests.** Run the bench tests against real devices
    when `PLESTEV_HIL_ENDPOINT`, `PLESTEV_HIL_VALVE` and
    `PLESTEV_HIL_FLOWMETER` are set, and skip them otherwise: decode a probe,

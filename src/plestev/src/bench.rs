@@ -23,6 +23,8 @@ use tokio::time::{self, Instant, Interval, MissedTickBehavior};
 
 use crate::{gateway, modbus::Bus, net};
 
+mod calibrate;
+
 const DEFAULT_PORT: u16 = 502;
 
 #[derive(Debug, Subcommand)]
@@ -72,6 +74,8 @@ pub enum Command {
     /// Move or watch an A20-485 valve.
     #[command(subcommand)]
     Valve(ValveCommand),
+    /// Measure opening and closing curves for one valve and its branch meter.
+    Calibrate(calibrate::Args),
     /// Find, show and set up serial gateways over their management port.
     #[command(subcommand)]
     Gateway(gateway::Command),
@@ -319,6 +323,28 @@ pub struct MoveOptions {
     pub stable_for: Duration,
 }
 
+#[derive(Default)]
+struct Settlement {
+    since: Option<f64>,
+}
+
+impl Settlement {
+    fn observe(
+        &mut self,
+        target: u16,
+        feedback: i16,
+        elapsed_s: f64,
+        options: MoveOptions,
+    ) -> Option<f64> {
+        if (i32::from(feedback) - i32::from(target)).unsigned_abs() > options.tolerance.into() {
+            self.since = None;
+            return None;
+        }
+        let since = *self.since.get_or_insert(elapsed_s);
+        (elapsed_s - since >= options.stable_for.as_secs_f64()).then_some(since)
+    }
+}
+
 #[derive(Debug)]
 pub struct MoveReport {
     pub samples: Vec<Sample>,
@@ -339,7 +365,7 @@ pub async fn move_valve(
     bus.set_valve_target(units.unit, target).await?;
     let mut ticker = ticker(options.interval);
     let mut samples = Vec::new();
-    let mut reached_since = None;
+    let mut settlement = Settlement::default();
     loop {
         ticker.tick().await;
         let sample = read_sample(bus, units, started).await?;
@@ -354,17 +380,12 @@ pub async fn move_valve(
                 Feedback(feedback)
             );
         }
-        if (i32::from(feedback) - i32::from(target)).unsigned_abs() <= options.tolerance.into() {
-            let since = *reached_since.get_or_insert(sample.elapsed_s);
-            if sample.elapsed_s - since >= options.stable_for.as_secs_f64() {
-                return Ok(MoveReport {
-                    samples,
-                    reached_after_s: since,
-                    settled_after_s: sample.elapsed_s,
-                });
-            }
-        } else {
-            reached_since = None;
+        if let Some(since) = settlement.observe(target, feedback, sample.elapsed_s, options) {
+            return Ok(MoveReport {
+                samples,
+                reached_after_s: since,
+                settled_after_s: sample.elapsed_s,
+            });
         }
         if started.elapsed() >= options.timeout {
             bail!(
@@ -515,7 +536,7 @@ pub fn describe_flowmeter(unit: u8, meter: &k24::Snapshot) -> String {
         format!("{:.2} L/min", meter.average_flow_lpm),
     );
     let unit_code = match meter.unit {
-        3 => "3 (litres)".to_owned(),
+        k24::UNIT_LITERS => "3 (litres)".to_owned(),
         other => format!("{other} (totals above assume litres)"),
     };
     line(reg::UNIT, "unit", unit_code);
@@ -660,6 +681,7 @@ pub async fn run(command: Command) -> Result<()> {
             )
             .await
         }
+        Command::Calibrate(args) => calibrate::run(args).await,
         Command::Gateway(command) => gateway::run(command).await,
     }
 }

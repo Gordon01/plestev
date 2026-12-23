@@ -30,10 +30,12 @@ matters and what it is waiting for.
    target as often as the valve loses it, and read again after up to two
    unanswered valve reads in a row. A dry rehearsal on the bench re-sent
    three lost targets, two of them in its emergency close, and verified the
-   close. **Waiting:** a full `calibrate --live --max-flow-lpm 15`
-   run with the operator present, which also gives loaded travel to compare
-   with [dry travel](a20/README.md#travel). A larger sweep and service
-   loading of calibration data remain separate work.
+   close. The [fourth wet run](bench.md#before-a-live-run) then timed out
+   on feedback jitter at 20 % closing, and a mismatched Modbus reply
+   prevented verification of the emergency close. **Waiting:** replay
+   the settling failure and test bounded emergency-close recovery before
+   retrying the wet run. A larger sweep and service loading of calibration
+   data remain separate work.
 4. **Valve restarts.** The bench valve's controller
    [restarts](a20/README.md#restarts) at more than half of its reversals, but
    never did in dry tests before water was connected. Its own 24 V supply, a

@@ -81,6 +81,22 @@ measured [flow](a20/README.md#flow). The bench branch passes about 12.5 L/min
 fully open, so a full sweep there needs a `--max-flow-lpm` above that, such
 as 15.
 
+The fourth wet run (`wet-cold-4.csv`, kept locally) used the corrected
+meter scale and recovered one lost target at 5 % opening. It timed out
+at 20 % on the way down. Flow held at 4.05–4.10 L/min, but the 18
+five-reading windows marked `settled` had feedback spreads of 17–25
+counts, all above the 16-count limit. Here `settled` marks position
+tolerance, not a window that passed all sampling checks.
+
+The emergency zero write to valve 71 (transaction 0) got a holding-register
+read reply from meter 51 (transaction 1107, values `[0, 410, 1]`) instead.
+Neither the origin of the mismatched reply nor delivery of the close
+command was verified. The last CSV row still showed 4.10 L/min before the
+close attempt. Keep the upstream supply isolated until closure is
+confirmed. Before another wet run, replay the trace to check the settling
+criteria and reproduce the mismatched-reply case in simulation to verify
+bounded recovery and close read-back.
+
 Unlike other bench commands, calibration ignores `PLESTEV_ENDPOINT`. A live
 run requires `--live` to confirm these conditions, an explicit `--endpoint`,
 both unit IDs, both output paths and all four limits. No live limits are

@@ -5,10 +5,12 @@
 //! - The target reads [`UNSET_TARGET`] until it is first written (observed at first contact
 //!   and again after a gateway reboot).
 //! - Feedback is signed: a closed valve reads a few counts below zero.
-//! - The drive acts on a new target about half a second after the write, speeds up over about
-//!   a second, then runs at about 13 % per second and stops at the target: about nine seconds
-//!   for a full stroke.
-//! - From rest it ignores a target within 1 % of its position.
+//! - A target in the drive's last direction of travel takes effect at once, even after a long
+//!   rest and even mid-stroke. A reversal pauses first, and a moving drive keeps going the old
+//!   way during the pause.
+//! - The drive speeds up over about a second, then runs at about 13 % per second and stops at
+//!   the target: about nine seconds for a full stroke.
+//! - From rest it ignores a target within about 1.1 % of its position.
 //! - It acknowledges writes to the communication-loss registers but keeps them at 0 and never
 //!   acts on them.
 
@@ -37,14 +39,15 @@ pub const LOSS_RANGE: RegisterRange = RegisterRange {
 pub const FULL_SCALE: u16 = 10_000;
 /// What the target register holds before the first write.
 pub const UNSET_TARGET: u16 = 0x8000;
-/// Seconds from a target write until the drive acts on it.
-const RESPONSE_DELAY_SECONDS: f64 = 0.5;
+/// Seconds the drive waits before acting on a target against its last direction of travel.
+const REVERSAL_SECONDS: f64 = 0.3;
 /// Top speed in position units per second.
-const TOP_SPEED: f64 = 1300.0;
+const TOP_SPEED: f64 = 1275.0;
 /// Time constant of the drive's approach to top speed.
-const SPEED_UP_SECONDS: f64 = 0.65;
-/// A drive at rest does not start for a target this close to its position.
-const DEAD_BAND: f64 = 100.0;
+const SPEED_UP_SECONDS: f64 = 0.85;
+/// A drive at rest does not start for a target this close to its position. On the bench,
+/// 110 never started at once, 105-114 sometimes started seconds later, and 120 always did.
+const DEAD_BAND: f64 = 110.0;
 const STEP_SECONDS: f64 = 0.01;
 
 pub fn encode_per_mille(position: u16) -> Option<u16> {
@@ -92,13 +95,15 @@ impl Status {
 pub struct Valve {
     unit: u8,
     target: Option<u16>,
-    /// Seconds until the drive acts on `target`, while a write is pending.
-    pending_seconds: Option<f64>,
+    /// Seconds until the drive acts on the latest `target`, while it pauses to reverse.
+    reversing_seconds: Option<f64>,
     /// Where the drive is heading, while it moves.
     goal: Option<f64>,
     position: f64,
     /// Signed, in position units per second.
     velocity: f64,
+    /// Sign of the last motion; 0 before the first, so that the first move pauses too.
+    heading: f64,
     stalled: bool,
 }
 
@@ -107,10 +112,11 @@ impl Valve {
         (1..=254).contains(&unit).then_some(Self {
             unit,
             target: None,
-            pending_seconds: None,
+            reversing_seconds: None,
             goal: None,
             position: 0.0,
             velocity: 0.0,
+            heading: 0.0,
             stalled: false,
         })
     }
@@ -132,12 +138,28 @@ impl Valve {
         }
     }
 
+    fn command(&mut self, target: u16) {
+        if self.reversing_seconds.is_some() {
+            return;
+        }
+        let target = f64::from(target);
+        let error = target - self.position;
+        if self.goal.is_none() && error.abs() <= DEAD_BAND {
+            return;
+        }
+        if error.signum() == self.heading {
+            self.goal = Some(target);
+        } else {
+            self.reversing_seconds = Some(REVERSAL_SECONDS);
+        }
+    }
+
     fn advance(&mut self, seconds: f64) {
-        if let Some(pending) = self.pending_seconds.as_mut() {
-            *pending -= seconds;
-            if *pending <= 0.0 {
-                self.pending_seconds = None;
-                let target = f64::from(self.target.expect("a pending write sets the target"));
+        if let Some(left) = self.reversing_seconds.as_mut() {
+            *left -= seconds;
+            if *left <= 0.0 {
+                self.reversing_seconds = None;
+                let target = f64::from(self.target.expect("a target write starts a reversal"));
                 if self.goal.is_some() || (target - self.position).abs() > DEAD_BAND {
                     self.goal = Some(target);
                 }
@@ -162,6 +184,7 @@ impl Valve {
             self.velocity = speed * direction;
             self.position += self.velocity * seconds;
         }
+        self.heading = direction;
     }
 
     fn register(&self, address: u16) -> Result<u16, Exception> {
@@ -236,7 +259,7 @@ impl Device for Valve {
                 Write::Address(unit) => self.unit = unit,
                 Write::Target(target) => {
                     self.target = Some(target);
-                    self.pending_seconds.get_or_insert(RESPONSE_DELAY_SECONDS);
+                    self.command(target);
                 }
                 Write::Stalled(stalled) => self.stalled = stalled,
                 Write::Ignored => {}
@@ -262,11 +285,11 @@ mod tests {
     fn full_stroke_takes_about_nine_seconds_and_holds_during_stall() {
         let mut valve = Valve::new(254).unwrap();
         valve.write_registers(POSITION_SETTING, &[10_000]).unwrap();
-        valve.step(0.45);
+        valve.step(0.25);
         assert_eq!(feedback(&valve), 0);
         valve.step(4.0);
         let stalled_at = feedback(&valve);
-        assert!((4000..6000).contains(&stalled_at), "{stalled_at}");
+        assert!((3000..6000).contains(&stalled_at), "{stalled_at}");
         valve.write_registers(ERROR_STATUS, &[1]).unwrap();
         valve.step(7.0);
         assert_eq!(valve.read_holding(2, 2), Ok(vec![1, stalled_at]));
@@ -275,37 +298,63 @@ mod tests {
         assert_eq!(feedback(&valve), 10_000);
 
         valve.write_registers(POSITION_SETTING, &[0]).unwrap();
-        valve.step(8.5);
+        valve.step(8.8);
         assert!(feedback(&valve) > 0);
-        valve.step(0.5);
+        valve.step(0.3);
         assert_eq!(feedback(&valve), 0);
     }
 
     #[test]
-    fn valve_at_rest_ignores_targets_within_one_percent() {
+    fn valve_at_rest_ignores_targets_within_its_dead_band() {
         let mut valve = Valve::new(71).unwrap();
         valve.write_registers(POSITION_SETTING, &[5000]).unwrap();
         valve.step(10.0);
-        valve.write_registers(POSITION_SETTING, &[5100]).unwrap();
+        valve.write_registers(POSITION_SETTING, &[5110]).unwrap();
         valve.step(10.0);
-        assert_eq!(valve.read_holding(1, 3), Ok(vec![5100, 0, 5000]));
-        valve.write_registers(POSITION_SETTING, &[5101]).unwrap();
+        assert_eq!(valve.read_holding(1, 3), Ok(vec![5110, 0, 5000]));
+        valve.write_registers(POSITION_SETTING, &[5111]).unwrap();
         valve.step(10.0);
-        assert_eq!(feedback(&valve), 5101);
+        assert_eq!(feedback(&valve), 5111);
     }
 
     #[test]
-    fn retargeting_takes_effect_after_the_response_delay() {
+    fn same_direction_moves_start_at_once_and_reversals_pause() {
         let mut valve = Valve::new(71).unwrap();
+        valve.write_registers(POSITION_SETTING, &[2000]).unwrap();
+        valve.step(10.0);
+        valve.write_registers(POSITION_SETTING, &[4000]).unwrap();
+        valve.step(0.1);
+        assert!(feedback(&valve) > 2000);
+        valve.step(10.0);
+
+        valve.write_registers(POSITION_SETTING, &[2000]).unwrap();
+        valve.step(0.25);
+        assert_eq!(feedback(&valve), 4000);
+        valve.step(0.15);
+        assert!(feedback(&valve) < 4000);
+    }
+
+    #[test]
+    fn mid_stroke_retarget_takes_over_ahead_and_overruns_behind() {
+        let mut valve = Valve::new(71).unwrap();
+        valve.write_registers(POSITION_SETTING, &[8000]).unwrap();
+        valve.step(3.0);
+        assert!(feedback(&valve) < 3500);
+        valve.write_registers(POSITION_SETTING, &[4000]).unwrap();
+        for _ in 0..50 {
+            valve.step(0.1);
+            assert!(feedback(&valve) <= 4000);
+        }
+        assert_eq!(feedback(&valve), 4000);
+
         valve.write_registers(POSITION_SETTING, &[10_000]).unwrap();
-        valve.step(4.0);
+        valve.step(3.0);
         let reversed_at = feedback(&valve);
         valve.write_registers(POSITION_SETTING, &[0]).unwrap();
-        valve.step(0.4);
+        valve.step(0.3);
         assert!(feedback(&valve) > reversed_at + 300);
-        valve.write_registers(POSITION_SETTING, &[50]).unwrap();
         valve.step(10.0);
-        assert_eq!(feedback(&valve), 50);
+        assert_eq!(feedback(&valve), 0);
     }
 
     #[test]

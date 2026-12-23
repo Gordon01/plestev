@@ -738,7 +738,7 @@ mod tests {
         })
         .await
         .unwrap();
-        // 0.5 s response delay, then about 1.25 s to cover 9 % while speeding up.
+        // A 0.3 s pause before the first move, then about 1.4 s to cover 9 % while speeding up.
         assert!((1.5..2.5).contains(&report.reached_after_s), "{report:?}");
         assert_eq!(seen, report.samples.len());
         assert!(report.samples[0].valve.feedback < 900);

@@ -16,7 +16,7 @@ const SHORTFALL_THRESHOLD_LPM: f64 = 0.3;
 const SHORTFALL_DELAY: Duration = Duration::from_secs(1);
 /// An A20-485 full stroke takes about 9 s.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
-/// A20-485: about 0.5 s before the drive moves, then about 0.5 s more to open 2 %.
+/// A20-485: up to about 0.3 s before the drive reverses, then about 0.55 s to open 2 %.
 const COLD_PROOF_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

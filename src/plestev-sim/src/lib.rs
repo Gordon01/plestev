@@ -160,11 +160,7 @@ impl Plant {
         if address_in_use {
             return Err(ExceptionCode::IllegalDataValue);
         }
-        let response = dispatch(valve, request)?;
-        if response.is_some() {
-            valve.mark_contact();
-        }
-        Ok(response)
+        dispatch(valve, request)
     }
 
     fn step(&mut self, elapsed_seconds: f64) {
@@ -446,7 +442,7 @@ mod tests {
                 .write_registers(a20::POSITION_SETTING, &[5000])
                 .unwrap();
         }
-        plant.step(2.0);
+        plant.step(10.0);
         let total: f64 = (0..2)
             .flat_map(|channel| [(channel, Branch::Hot), (channel, Branch::Cold)])
             .map(|(channel, branch)| flow_lpm(&mut plant, channel, branch))
@@ -465,7 +461,7 @@ mod tests {
             .cold_valve
             .write_registers(a20::POSITION_SETTING, &[3000])
             .unwrap();
-        plant.step(3.5);
+        plant.step(10.0);
         assert_eq!(flow_lpm(&mut plant, 0, Branch::Hot), 0.0);
         assert_eq!(flow_lpm(&mut plant, 1, Branch::Hot), 5.0);
         assert_eq!(flow_lpm(&mut plant, 1, Branch::Cold), 3.0);
@@ -475,7 +471,7 @@ mod tests {
             .unwrap()
             .read_holding(reg::TIMESTAMP as u16, 2)
             .unwrap();
-        assert_eq!(timestamp, [0, 1003]);
+        assert_eq!(timestamp, [0, 1010]);
     }
 
     #[test]
@@ -491,29 +487,6 @@ mod tests {
         let plant = plant(1, 10.0);
         assert!(plant.read_input(4, 1).is_err());
         assert_eq!(plant.read_holding(100, 2), Err(Exception::IllegalFunction));
-    }
-
-    #[test]
-    fn communication_loss_is_per_valve_and_successful_reads_keep_it_alive() {
-        let mut plant = plant(1, 20.0);
-        for unit in [128, 129] {
-            plant
-                .serve(
-                    unit,
-                    Request::WriteMultipleRegisters(
-                        a20::COMMUNICATION_LOSS_DELAY,
-                        vec![2, 5000].into(),
-                    ),
-                )
-                .unwrap();
-        }
-        plant.step(1.5);
-        plant
-            .serve(128, Request::ReadHoldingRegisters(a20::POSITION_SETTING, 1))
-            .unwrap();
-        plant.step(1.2);
-        assert_eq!(flow_lpm(&mut plant, 0, Branch::Hot), 0.0);
-        assert_eq!(flow_lpm(&mut plant, 0, Branch::Cold), 1.0);
     }
 
     #[tokio::test]
@@ -563,7 +536,7 @@ mod tests {
 
         client.set_slave(Slave(hot_meter));
         let range = INSTANTANEOUS_FLOW_RANGE;
-        let deadline = time::Instant::now() + Duration::from_secs(5);
+        let deadline = time::Instant::now() + Duration::from_secs(10);
         loop {
             let registers = client
                 .read_holding_registers(range.address, range.count)

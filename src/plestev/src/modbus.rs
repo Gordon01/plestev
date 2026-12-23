@@ -299,7 +299,7 @@ mod tests {
             .await
             .unwrap();
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let readings = loop {
             let (_, readings) = adapter.read_all().await.unwrap();
             let settled = (readings[0].hot_flow_lpm - 5.0).abs() <= 0.01

@@ -14,8 +14,10 @@ const MIN_COMMAND_FOR_FLOW_CHECK: u16 = 150;
 const MAX_VALVE_STEP_PER_CYCLE: u16 = 100;
 const SHORTFALL_THRESHOLD_LPM: f64 = 0.3;
 const SHORTFALL_DELAY: Duration = Duration::from_secs(1);
-const STOP_TIMEOUT: Duration = Duration::from_secs(2);
-const COLD_PROOF_TIMEOUT: Duration = Duration::from_millis(750);
+/// An A20-485 full stroke takes about 9 s.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// A20-485: about 0.5 s before the drive moves, then about 0.5 s more to open 2 %.
+const COLD_PROOF_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SupplyReading {

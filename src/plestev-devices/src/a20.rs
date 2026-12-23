@@ -5,6 +5,12 @@
 //! - The target reads [`UNSET_TARGET`] until it is first written (observed at first contact
 //!   and again after a gateway reboot).
 //! - Feedback is signed: a closed valve reads a few counts below zero.
+//! - The drive acts on a new target about half a second after the write, speeds up over about
+//!   a second, then runs at about 13 % per second and stops at the target: about nine seconds
+//!   for a full stroke.
+//! - From rest it ignores a target within 1 % of its position.
+//! - It acknowledges writes to the communication-loss registers but keeps them at 0 and never
+//!   acts on them.
 
 use crate::{Device, Exception, RegisterRange};
 
@@ -31,7 +37,15 @@ pub const LOSS_RANGE: RegisterRange = RegisterRange {
 pub const FULL_SCALE: u16 = 10_000;
 /// What the target register holds before the first write.
 pub const UNSET_TARGET: u16 = 0x8000;
-const FULL_TRAVEL_SECONDS: f64 = 7.0;
+/// Seconds from a target write until the drive acts on it.
+const RESPONSE_DELAY_SECONDS: f64 = 0.5;
+/// Top speed in position units per second.
+const TOP_SPEED: f64 = 1300.0;
+/// Time constant of the drive's approach to top speed.
+const SPEED_UP_SECONDS: f64 = 0.65;
+/// A drive at rest does not start for a target this close to its position.
+const DEAD_BAND: f64 = 100.0;
+const STEP_SECONDS: f64 = 0.01;
 
 pub fn encode_per_mille(position: u16) -> Option<u16> {
     (position <= 1000).then(|| position * (FULL_SCALE / 1000))
@@ -78,11 +92,14 @@ impl Status {
 pub struct Valve {
     unit: u8,
     target: Option<u16>,
+    /// Seconds until the drive acts on `target`, while a write is pending.
+    pending_seconds: Option<f64>,
+    /// Where the drive is heading, while it moves.
+    goal: Option<f64>,
     position: f64,
+    /// Signed, in position units per second.
+    velocity: f64,
     stalled: bool,
-    loss_delay: u16,
-    loss_target: u16,
-    idle_seconds: f64,
 }
 
 impl Valve {
@@ -90,11 +107,11 @@ impl Valve {
         (1..=254).contains(&unit).then_some(Self {
             unit,
             target: None,
+            pending_seconds: None,
+            goal: None,
             position: 0.0,
+            velocity: 0.0,
             stalled: false,
-            loss_delay: 0,
-            loss_target: 0,
-            idle_seconds: 0.0,
         })
     }
 
@@ -106,29 +123,44 @@ impl Valve {
         self.position / f64::from(FULL_SCALE)
     }
 
-    pub fn mark_contact(&mut self) {
-        self.idle_seconds = 0.0;
-    }
-
     pub fn step(&mut self, elapsed_seconds: f64) {
-        if self.loss_delay != 0 {
-            let until_loss = (f64::from(self.loss_delay) - self.idle_seconds).max(0.0);
-            if elapsed_seconds >= until_loss {
-                self.move_for(until_loss);
-                self.target = Some(self.loss_target);
-                self.idle_seconds = f64::from(self.loss_delay);
-                self.move_for(elapsed_seconds - until_loss);
-                return;
-            }
-            self.idle_seconds += elapsed_seconds;
+        let mut left = elapsed_seconds;
+        while left > 0.0 {
+            let seconds = left.min(STEP_SECONDS);
+            self.advance(seconds);
+            left -= seconds;
         }
-        self.move_for(elapsed_seconds);
     }
 
-    fn move_for(&mut self, seconds: f64) {
-        if let Some(target) = self.target.filter(|_| !self.stalled) {
-            let limit = f64::from(FULL_SCALE) * (seconds / FULL_TRAVEL_SECONDS);
-            self.position += (f64::from(target) - self.position).clamp(-limit, limit);
+    fn advance(&mut self, seconds: f64) {
+        if let Some(pending) = self.pending_seconds.as_mut() {
+            *pending -= seconds;
+            if *pending <= 0.0 {
+                self.pending_seconds = None;
+                let target = f64::from(self.target.expect("a pending write sets the target"));
+                if self.goal.is_some() || (target - self.position).abs() > DEAD_BAND {
+                    self.goal = Some(target);
+                }
+            }
+        }
+        let Some(goal) = self.goal.filter(|_| !self.stalled) else {
+            self.velocity = 0.0;
+            return;
+        };
+        let direction = (goal - self.position).signum();
+        let speed = if self.velocity * direction > 0.0 {
+            self.velocity.abs()
+        } else {
+            0.0
+        };
+        let speed = speed + (TOP_SPEED - speed) * (seconds / SPEED_UP_SECONDS);
+        if (goal - self.position).abs() <= speed * seconds {
+            self.position = goal;
+            self.velocity = 0.0;
+            self.goal = None;
+        } else {
+            self.velocity = speed * direction;
+            self.position += self.velocity * seconds;
         }
     }
 
@@ -138,8 +170,7 @@ impl Valve {
             POSITION_SETTING => Ok(self.target.unwrap_or(UNSET_TARGET)),
             ERROR_STATUS => Ok(u16::from(self.stalled)),
             POSITION_FEEDBACK => Ok(self.position.round() as i16 as u16),
-            COMMUNICATION_LOSS_DELAY => Ok(self.loss_delay),
-            COMMUNICATION_LOSS_ACTION => Ok(self.loss_target),
+            COMMUNICATION_LOSS_DELAY | COMMUNICATION_LOSS_ACTION => Ok(0),
             _ => Err(Exception::IllegalDataAddress),
         }
     }
@@ -150,31 +181,27 @@ enum Write {
     Address(u8),
     Target(u16),
     Stalled(bool),
-    LossDelay(u16),
-    LossTarget(u16),
+    /// Acknowledged and dropped, like the communication-loss registers on hardware.
+    Ignored,
 }
 
 impl Write {
     fn parse(register: u16, value: u16) -> Result<Self, Exception> {
-        let position = |write: fn(u16) -> Self| {
-            (value <= FULL_SCALE)
-                .then(|| write(value))
-                .ok_or(Exception::IllegalDataValue)
-        };
         match register {
             ADDRESS => u8::try_from(value)
                 .ok()
                 .filter(|unit| (1..=254).contains(unit))
                 .map(Self::Address)
                 .ok_or(Exception::IllegalDataValue),
-            POSITION_SETTING => position(Self::Target),
+            POSITION_SETTING => (value <= FULL_SCALE)
+                .then_some(Self::Target(value))
+                .ok_or(Exception::IllegalDataValue),
             ERROR_STATUS => match value {
                 0 => Ok(Self::Stalled(false)),
                 1 => Ok(Self::Stalled(true)),
                 _ => Err(Exception::IllegalDataValue),
             },
-            COMMUNICATION_LOSS_DELAY => Ok(Self::LossDelay(value)),
-            COMMUNICATION_LOSS_ACTION => position(Self::LossTarget),
+            COMMUNICATION_LOSS_DELAY | COMMUNICATION_LOSS_ACTION => Ok(Self::Ignored),
             _ => Err(Exception::IllegalDataAddress),
         }
     }
@@ -207,13 +234,14 @@ impl Device for Valve {
         for write in writes {
             match write {
                 Write::Address(unit) => self.unit = unit,
-                Write::Target(target) => self.target = Some(target),
+                Write::Target(target) => {
+                    self.target = Some(target);
+                    self.pending_seconds.get_or_insert(RESPONSE_DELAY_SECONDS);
+                }
                 Write::Stalled(stalled) => self.stalled = stalled,
-                Write::LossDelay(seconds) => self.loss_delay = seconds,
-                Write::LossTarget(target) => self.loss_target = target,
+                Write::Ignored => {}
             }
         }
-        self.mark_contact();
         Ok(())
     }
 
@@ -226,35 +254,73 @@ impl Device for Valve {
 mod tests {
     use super::*;
 
-    #[test]
-    fn feedback_tracks_seven_second_travel_and_holds_during_stall() {
-        let mut valve = Valve::new(254).unwrap();
-        valve.write_registers(POSITION_SETTING, &[10_000]).unwrap();
-        valve.step(3.5);
-        assert_eq!(valve.read_holding(0, 4), Ok(vec![254, 10_000, 0, 5000]));
-        valve.write_registers(ERROR_STATUS, &[1]).unwrap();
-        valve.step(7.0);
-        assert_eq!(valve.read_holding(2, 2), Ok(vec![1, 5000]));
-        valve.write_registers(ERROR_STATUS, &[0]).unwrap();
-        valve.step(3.5);
-        assert_eq!(valve.read_holding(3, 1), Ok(vec![10_000]));
+    fn feedback(valve: &Valve) -> u16 {
+        valve.read_holding(POSITION_FEEDBACK, 1).unwrap()[0]
     }
 
     #[test]
-    fn loss_action_respects_contact_and_only_moves_after_deadline() {
-        let mut valve = Valve::new(128).unwrap();
-        valve.write_registers(0x0010, &[2, 5000]).unwrap();
-        assert_eq!(valve.read_holding(0x0010, 2), Ok(vec![2, 5000]));
-        valve.step(1.5);
-        valve.mark_contact();
-        valve.step(1.5);
-        assert_eq!(valve.read_holding(1, 1), Ok(vec![UNSET_TARGET]));
-        valve.step(1.2);
-        assert_eq!(valve.read_holding(1, 3), Ok(vec![5000, 0, 1000]));
-        valve.write_registers(0x0010, &[0]).unwrap();
-        valve.write_registers(1, &[2000]).unwrap();
+    fn full_stroke_takes_about_nine_seconds_and_holds_during_stall() {
+        let mut valve = Valve::new(254).unwrap();
+        valve.write_registers(POSITION_SETTING, &[10_000]).unwrap();
+        valve.step(0.45);
+        assert_eq!(feedback(&valve), 0);
+        valve.step(4.0);
+        let stalled_at = feedback(&valve);
+        assert!((4000..6000).contains(&stalled_at), "{stalled_at}");
+        valve.write_registers(ERROR_STATUS, &[1]).unwrap();
+        valve.step(7.0);
+        assert_eq!(valve.read_holding(2, 2), Ok(vec![1, stalled_at]));
+        valve.write_registers(ERROR_STATUS, &[0]).unwrap();
         valve.step(10.0);
-        assert_eq!(valve.read_holding(1, 3), Ok(vec![2000, 0, 2000]));
+        assert_eq!(feedback(&valve), 10_000);
+
+        valve.write_registers(POSITION_SETTING, &[0]).unwrap();
+        valve.step(8.5);
+        assert!(feedback(&valve) > 0);
+        valve.step(0.5);
+        assert_eq!(feedback(&valve), 0);
+    }
+
+    #[test]
+    fn valve_at_rest_ignores_targets_within_one_percent() {
+        let mut valve = Valve::new(71).unwrap();
+        valve.write_registers(POSITION_SETTING, &[5000]).unwrap();
+        valve.step(10.0);
+        valve.write_registers(POSITION_SETTING, &[5100]).unwrap();
+        valve.step(10.0);
+        assert_eq!(valve.read_holding(1, 3), Ok(vec![5100, 0, 5000]));
+        valve.write_registers(POSITION_SETTING, &[5101]).unwrap();
+        valve.step(10.0);
+        assert_eq!(feedback(&valve), 5101);
+    }
+
+    #[test]
+    fn retargeting_takes_effect_after_the_response_delay() {
+        let mut valve = Valve::new(71).unwrap();
+        valve.write_registers(POSITION_SETTING, &[10_000]).unwrap();
+        valve.step(4.0);
+        let reversed_at = feedback(&valve);
+        valve.write_registers(POSITION_SETTING, &[0]).unwrap();
+        valve.step(0.4);
+        assert!(feedback(&valve) > reversed_at + 300);
+        valve.write_registers(POSITION_SETTING, &[50]).unwrap();
+        valve.step(10.0);
+        assert_eq!(feedback(&valve), 50);
+    }
+
+    #[test]
+    fn communication_loss_writes_are_acknowledged_and_ignored() {
+        let mut valve = Valve::new(71).unwrap();
+        valve
+            .write_registers(COMMUNICATION_LOSS_DELAY, &[5, 0])
+            .unwrap();
+        valve.write_registers(POSITION_SETTING, &[3000]).unwrap();
+        valve.step(30.0);
+        assert_eq!(
+            valve.read_holding(COMMUNICATION_LOSS_DELAY, 2),
+            Ok(vec![0, 0])
+        );
+        assert_eq!(feedback(&valve), 3000);
     }
 
     #[test]

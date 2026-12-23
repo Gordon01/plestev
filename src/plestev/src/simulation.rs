@@ -8,6 +8,9 @@ use crate::{
 use plestev_sim::{PlantOptions, Simulator};
 use tokio::time;
 
+/// A simulated A20-485 needs about 5 s to reach half open.
+const SETTLE_TIME: Duration = Duration::from_secs(7);
+
 fn outlet(id: &str, target: f64, flow: f64) -> OutletConfig {
     OutletConfig {
         id: id.to_owned(),
@@ -41,7 +44,8 @@ async fn run_outlets(
     for (controller, reading) in controllers.iter_mut().zip(&initial_readings) {
         controller.start(now, true, supply, *reading).unwrap();
     }
-    for _ in 0..60 {
+    let settled = time::Instant::now() + SETTLE_TIME;
+    while time::Instant::now() < settled {
         time::sleep(Duration::from_millis(50)).await;
         let (supply, readings) = adapter.read_all().await.unwrap();
         let now = Instant::now();

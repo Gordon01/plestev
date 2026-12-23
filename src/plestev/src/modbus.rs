@@ -28,6 +28,15 @@ pub struct DeviceException {
     what: String,
 }
 
+/// A request that got no reply in time; the connection is dropped, so the next request
+/// reconnects.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("timed out: {what} on unit {unit}")]
+pub struct NoReply {
+    pub unit: u8,
+    what: String,
+}
+
 /// One Modbus TCP connection shared by every unit behind an endpoint. Requests run one at a
 /// time; transport failures drop the connection so the next request reconnects.
 pub struct Bus {
@@ -74,7 +83,11 @@ impl Bus {
             let context = self.context().await?;
             context.set_slave(Slave(unit));
             match timeout(io_timeout, request(context)).await {
-                Err(_) => bail!("timed out: {what} on unit {unit}"),
+                Err(_) => Err(NoReply {
+                    unit,
+                    what: what.to_owned(),
+                }
+                .into()),
                 Ok(Err(error)) => {
                     Err(anyhow::Error::new(error).context(format!("{what} on unit {unit}")))
                 }

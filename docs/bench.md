@@ -22,11 +22,13 @@ The `gateway` subcommands find, show and set up the serial gateway; see the
 `valve move` writes the target, then samples until the feedback settles. It
 leaves the valve at that target. If the valve's controller restarts and
 forgets the target (see the [A20 notes](a20/README.md#restarts)), it
-re-sends the target, up to five times per move, and starts settling again;
-its last line says how many re-sends it took. In its CSV, `elapsed_s` counts
-from sending the target to the valve reading; the flow is read straight after
-it. `write` uses function 06 for a single value unless `--multiple` is given,
-and the A20-485 needs `--multiple`.
+re-sends the target as often as the valve loses it and starts settling
+again; its last line says how many re-sends it took. `--timeout` counts from
+the last send. A valve read that goes unanswered is skipped, without a CSV
+row, and read again; a third in a row stops the move. In its CSV,
+`elapsed_s` counts from sending the target to the valve reading; the flow is
+read straight after it. `write` uses function 06 for a single value unless
+`--multiple` is given, and the A20-485 needs `--multiple`.
 
 The bench gateway serves alternating requests to the valve and the meter once
 it enforces a quiet time on the bus (multi-host mode, 200 ms bus idle time).
@@ -67,7 +69,8 @@ On 23 December 2026, three live runs stopped when the valve's controller
 restarted and lost its target. Each ended with the valve closed again and no
 flow, and none published a TOML. The pilot and the second run stopped at
 their first 5 % step. The third finished the opening half, 0 to 100 %, and
-stopped at its first closing step. `calibrate` now re-sends a lost target.
+stopped at its first closing step. `calibrate` now re-sends a lost target
+as often as the valve loses it and reads again after an unanswered read.
 Those runs also compared their flow limits with readings 60 times too low;
 see the [K24 notes](k24/README.md#registers-used-by-plestev). See the A20
 notes for the [restarts](a20/README.md#restarts) and the
@@ -85,8 +88,9 @@ chosen by the tool:
   From the proof point up, every opening step must show at least 0.1 L/min.
 - `--max-flow-lpm` (above 0.1, at most 50) trips on reaching the indicated
   flow. `--max-seconds` bounds the entire run, including preflight but not
-  emergency closure. These are abort conditions, not physical limits. Water
-  can continue flowing while a reading is in transit or the valve closes.
+  emergency closure, which has its own 60 s limit. These are abort
+  conditions, not physical limits. Water can continue flowing while a
+  reading is in transit or the valve closes.
 
 The command starts without writing. It checks addresses, valve status,
 zero or unset target, feedback within 1 % of closed, zero indicated flow,
@@ -95,7 +99,8 @@ bench's observed 4.59–4.67 % feedback fails this check even at zero flow.
 Failed preflight sends **no** target, not even zero.
 
 Once a target write is attempted, an error or Ctrl+C triggers a separate
-bounded close attempt even if the write was not acknowledged. Both normal
+close attempt even if the write was not acknowledged. It re-sends a lost
+target like any step, and gives up after 60 s. Both normal
 and emergency closure require healthy near-zero feedback, sustained zero
 flow and a stationary total. **If closure is unverified, communication
 fails or water continues to run, isolate the supply manually.** A process
@@ -103,21 +108,24 @@ kill or power loss can prevent any close attempt. Check the drain yourself.
 
 ### Measurements and files
 
-Each step has a 20 s deadline. Feedback must stay within 1 percentage point
-of target for 0.5 s. The last five consecutive settled readings must span
+Each step has a 20 s deadline, counted from the last time its target was
+sent. Feedback must stay within 1 percentage point of target for 0.5 s. The last five consecutive settled readings must span
 a meter clock tick, at most 16 feedback counts and a flow spread of at most
 5 % of the lowest reading or 0.02 L/min, whichever is larger. The total must
 increase for positive flow. These are sampling criteria, not safety limits.
 A reading with the target unset means the controller restarted. Its CSV
-phase is `restart`, it never counts as settled, and the target is re-sent,
-up to five times per step, the closing steps included.
+phase is `restart`, it never counts as settled, and the target is re-sent
+each time, the closing steps included. Once a target has been sent, a valve
+read that goes unanswered has phase `unanswered` and breaks the settled
+readings, and a third in a row stops the run. In preflight, one stops it.
 
-- `--csv` records each complete pair, flushed per row, including transit
+- `--csv` records each pair of readings, flushed per row, including transit
   readings and the normal close. It identifies the simulation flag, units,
   direction, phase, requested percent, raw valve target, signed feedback,
   status, L/min, total litres and meter timestamp. `valve_s` and `flow_s`
-  are separate elapsed reply times. On abort the partial trace remains;
-  emergency closure does not depend on recording.
+  are separate elapsed reply times. An unanswered valve read leaves
+  `valve_s`, `target`, `feedback` and `error` empty. On abort the partial
+  trace remains; emergency closure does not depend on recording.
 - `--output` receives version 1 TOML only after a complete, verified run.
   It includes settings, maximum observed step mean and separate `opening`
   and `closing` points ordered by feedback. Each has the requested percent,

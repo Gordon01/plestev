@@ -377,13 +377,22 @@ impl Simulator {
     /// Makes the valve's controller restart at each of its next `reversals` moves against both
     /// the drive's last motion and the controller's last move, as the bench valve's did.
     pub fn restart_valve_on_reversals(&self, unit: u8, reversals: u8) -> Result<()> {
-        self.state
-            .lock()
-            .expect("simulated plant mutex poisoned")
+        self.change_valve(unit, |valve| valve.restart_on_reversals(reversals))
+    }
+
+    /// Leaves the valve's next `reads` reads unanswered, as the bench valve left one at a few
+    /// of its restarts.
+    pub fn leave_valve_reads_unanswered(&self, unit: u8, reads: u8) -> Result<()> {
+        self.change_valve(unit, |valve| valve.leave_reads_unanswered(reads))
+    }
+
+    fn change_valve(&self, unit: u8, change: impl FnOnce(&mut Valve)) -> Result<()> {
+        let mut plant = self.state.lock().expect("simulated plant mutex poisoned");
+        let valve = plant
             .valves_mut()
             .find(|valve| valve.unit() == unit)
-            .with_context(|| format!("the simulator has no valve with unit ID {unit}"))?
-            .restart_on_reversals(reversals);
+            .with_context(|| format!("the simulator has no valve with unit ID {unit}"))?;
+        change(valve);
         Ok(())
     }
 

@@ -27,10 +27,10 @@ matters and what it is waiting for.
    flow limits with readings 60 times too low. Scripted moves measured the
    [flow curve](a20/README.md#flow) instead: the closed valve seals, since
    flow stops at about 11 %. `valve move` and `calibrate` now re-send a lost
-   target a bounded number of times. That path has run only in simulation,
-   although scripted re-sends recovered every restart on the bench. A read
-   the valve leaves unanswered as it restarts still stops a run, which then
-   closes the valve. **Waiting:** a full `calibrate --live --max-flow-lpm 15`
+   target as often as the valve loses it, and read again after up to two
+   unanswered valve reads in a row. That path has run only in simulation,
+   although scripted re-sends recovered every restart on the bench.
+   **Waiting:** a full `calibrate --live --max-flow-lpm 15`
    run with the operator present, which also gives loaded travel to compare
    with [dry travel](a20/README.md#travel). A larger sweep and service
    loading of calibration data remain separate work.

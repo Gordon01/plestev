@@ -12,25 +12,28 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use plestev_devices::{a20, k24};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::time::{self, Instant};
 
-use super::{Bus, Connection, MoveOptions, Resends, Settlement, ticker};
+use super::{Bus, Connection, MoveOptions, Resends, Settlement, Unanswered, ticker};
 use curve::{Calibration, Point};
 
 const STEP: u8 = 5;
 const SAMPLES: usize = 5;
 const MIN_FLOW_LPM: f64 = 0.1;
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
+/// `timeout` bounds each step from the last time its target was sent.
 const MOTION: MoveOptions = MoveOptions {
     interval: Duration::from_millis(250),
     timeout: Duration::from_secs(20),
     tolerance: 100,
     stable_for: Duration::from_millis(500),
 };
+/// Bounds the whole emergency close, which re-sends a lost target as often as a step does.
+const CLOSE_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, clap::Parser)]
 pub struct Args {
@@ -257,7 +260,10 @@ async fn acquire(
         // the original deadline or a functioning CSV writer to send the emergency close.
         *sweep.bus = Bus::new(sweep.bus.endpoint(), IO_TIMEOUT);
         sweep.previous = None;
-        if let Err(close) = sweep.step(0, Direction::Recovery).await {
+        let close = time::timeout(CLOSE_LIMIT, sweep.step(0, Direction::Recovery))
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("not verified within {CLOSE_LIMIT:?}")));
+        if let Err(close) = close {
             return result.context(Stop::Unverified(close));
         }
         return result.context("calibration aborted; verified stopped");
@@ -290,21 +296,11 @@ impl Sweep<'_> {
         Ok(points)
     }
 
+    /// Sends the target if armed, re-sending it whenever the valve loses it, and samples until
+    /// the readings settle. The deadline counts from the last time the target was sent.
     async fn step(&mut self, percent: u8, direction: Direction) -> Result<Point> {
-        let point = time::timeout(MOTION.timeout, self.measure(percent, direction))
-            .await
-            .map_err(|_| Stop::Unsettled(percent))??;
-        tracing::info!(
-            target_percent = percent,
-            feedback_percent = point.feedback_percent,
-            flow_lpm = point.mean_lpm,
-            "settled"
-        );
-        Ok(point)
-    }
-
-    async fn measure(&mut self, percent: u8, direction: Direction) -> Result<Point> {
         let target = u16::from(percent) * (a20::FULL_SCALE / 100);
+        let mut deadline = Instant::now() + MOTION.timeout;
         if self.armed {
             self.bus
                 .set_valve_target(self.settings.valve, target)
@@ -313,19 +309,31 @@ impl Sweep<'_> {
         let mut ticks = ticker(MOTION.interval);
         let mut settlement = Settlement::default();
         let mut resends = Resends::default();
+        let mut unanswered = Unanswered::default();
         let mut window = Vec::with_capacity(SAMPLES);
         loop {
             ticks.tick().await;
-            let valve = self.bus.read_valve(self.settings.valve).await?;
+            ensure!(Instant::now() < deadline, Stop::Unsettled(percent));
+            let read = self.bus.read_valve(self.settings.valve).await;
+            // Before arming nothing was sent, so a missing reply cannot be a restart.
+            let valve = if self.armed {
+                unanswered.tolerate(read)?
+            } else {
+                Some(read?)
+            };
             let valve_s = self.started.elapsed().as_secs_f64();
             let meter = self.bus.read_flowmeter(self.settings.flowmeter).await?;
             let flow_s = self.started.elapsed().as_secs_f64();
-            let restarted = self.armed && valve.target == a20::UNSET_TARGET;
+            let restarted = self.armed && valve.is_some_and(|v| v.target == a20::UNSET_TARGET);
             let settled = !restarted
-                && settlement
-                    .observe(target, valve.feedback, valve_s, MOTION)
-                    .is_some();
-            let phase = if !self.armed {
+                && valve.is_some_and(|v| {
+                    settlement
+                        .observe(target, v.feedback, valve_s, MOTION)
+                        .is_some()
+                });
+            let phase = if valve.is_none() {
+                "unanswered"
+            } else if !self.armed {
                 "preflight"
             } else if restarted {
                 "restart"
@@ -343,15 +351,19 @@ impl Sweep<'_> {
                 Direction::Recovery => None,
             };
             if let Some(label) = label {
+                let (valve_s, status) = match valve {
+                    Some(v) => (
+                        valve_s.to_string(),
+                        format!("{},{},{}", v.target, v.feedback, v.error),
+                    ),
+                    None => (String::new(), ",,".to_owned()),
+                };
                 writeln!(
                     self.csv,
-                    "{},{},{},{valve_s},{flow_s},{label},{phase},{percent},{},{},{},{},{},{}",
+                    "{},{},{},{valve_s},{flow_s},{label},{phase},{percent},{status},{},{},{}",
                     self.settings.simulated,
                     self.settings.valve,
                     self.settings.flowmeter,
-                    valve.target,
-                    valve.feedback,
-                    valve.error,
                     meter.flow_lpm,
                     meter.total_liters,
                     meter.timestamp
@@ -367,11 +379,16 @@ impl Sweep<'_> {
             }
             if restarted {
                 settlement = Settlement::default();
+                deadline = Instant::now() + MOTION.timeout;
                 resends
                     .resend(self.bus, self.settings.valve, target)
                     .await?;
             }
-            if !settled || (percent == 0 && meter.flow_lpm != 0.0) {
+            let Some(valve) = valve.filter(|_| settled) else {
+                window.clear();
+                continue;
+            };
+            if percent == 0 && meter.flow_lpm != 0.0 {
                 window.clear();
                 continue;
             }
@@ -381,37 +398,52 @@ impl Sweep<'_> {
             window.push((valve.feedback, meter));
             if window.len() == SAMPLES && stable(&window) {
                 let mean = |sum: f64| sum / SAMPLES as f64;
-                return Ok(Point {
+                let point = Point {
                     target_percent: percent,
                     feedback_percent: mean(
                         window.iter().map(|(v, _)| a20::feedback_percent(*v)).sum(),
                     ),
                     mean_lpm: mean(window.iter().map(|(_, m)| m.flow_lpm).sum()),
-                });
+                };
+                tracing::info!(
+                    target_percent = percent,
+                    feedback_percent = point.feedback_percent,
+                    flow_lpm = point.mean_lpm,
+                    "settled"
+                );
+                return Ok(point);
             }
         }
     }
 
-    fn check(&mut self, valve: a20::Status, meter: k24::Snapshot, target: u16) -> Result<()> {
+    /// Checks a pair of readings; `valve` is `None` when the valve left its read unanswered.
+    fn check(
+        &mut self,
+        valve: Option<a20::Status>,
+        meter: k24::Snapshot,
+        target: u16,
+    ) -> Result<()> {
         ensure!(
-            valve.address == u16::from(self.settings.valve)
+            valve.is_none_or(|v| v.address == u16::from(self.settings.valve))
                 && meter.address == u16::from(self.settings.flowmeter),
             "unit IDs do not match the requested pair"
         );
-        ensure!(valve.error == 0, Stop::Valve(valve.error));
-        if !self.armed {
-            ensure!(
-                matches!(valve.target, 0 | a20::UNSET_TARGET)
-                    && valve.feedback.unsigned_abs() <= MOTION.tolerance
-                    && meter.flow_lpm == 0.0,
-                Stop::NotClosed
-            );
-        } else {
-            ensure!(
-                valve.target == target || valve.target == a20::UNSET_TARGET,
-                "valve target changed unexpectedly to {}",
-                valve.target
-            );
+        if let Some(valve) = valve {
+            ensure!(valve.error == 0, Stop::Valve(valve.error));
+            if !self.armed {
+                ensure!(
+                    matches!(valve.target, 0 | a20::UNSET_TARGET)
+                        && valve.feedback.unsigned_abs() <= MOTION.tolerance
+                        && meter.flow_lpm == 0.0,
+                    Stop::NotClosed
+                );
+            } else {
+                ensure!(
+                    valve.target == target || valve.target == a20::UNSET_TARGET,
+                    "valve target changed unexpectedly to {}",
+                    valve.target
+                );
+            }
         }
         ensure!(
             meter.unit == k24::UNIT_LITERS,

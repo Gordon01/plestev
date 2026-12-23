@@ -40,9 +40,10 @@ Commit as you go, in logical chunks, and do not push; the owner pushes.
   registers.
 - An A20-485 controller can restart and forget its target, which then reads `0x8000`. The bench
   valve's did at more than half of the moves that reversed both its drive and its controller,
-  and almost never otherwise, and a read at that moment can go unanswered. Re-send the target a
-  bounded number of times, never count a read with an unset target as settled, and avoid
-  needless reversals. See `docs/a20/README.md`.
+  and almost never otherwise, and a read at that moment can go unanswered. Re-send the target as
+  often as the valve loses it, read again after an unanswered read but stop after a few in a
+  row, never count a read with an unset target as settled, and avoid needless reversals. See
+  `docs/a20/README.md`.
 - The bench gateway runs in multi-host mode (wait 512 ms, bus idle 200 ms). Bench devices ignore
   a request that arrives within about 150 ms of another unit's reply, so keep client timeouts at
   1 s or more. See `docs/gateway/README.md`.

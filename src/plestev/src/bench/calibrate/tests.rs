@@ -120,14 +120,14 @@ async fn preflight_rejects_stale_zero_and_unset_but_open_feedback() {
         previous: Some(meter),
         last_tick: Instant::now() - Duration::from_secs(4),
     };
-    let error = sweep.check(valve, meter, 0).unwrap_err();
+    let error = sweep.check(Some(valve), meter, 0).unwrap_err();
     assert!(matches!(error.downcast_ref::<Stop>(), Some(Stop::Stale)));
     let error = sweep
         .check(
-            a20::Status {
+            Some(a20::Status {
                 feedback: 467,
                 ..valve
-            },
+            }),
             meter,
             0,
         )
@@ -175,24 +175,49 @@ async fn capped_sweep_returns_to_zero_and_keeps_the_turn_only_once() {
 }
 
 #[tokio::test]
-async fn a_lost_target_is_re_sent_and_the_sweep_completes() {
+async fn restarts_and_an_unanswered_read_do_not_stop_the_sweep() {
     let (simulator, mut bus, settings) = bench().await;
-    simulator.restart_valve_on_reversals(129, 1).unwrap();
+    // More restarts in a row at the first opening than the bench valve ever showed.
+    simulator.restart_valve_on_reversals(129, 6).unwrap();
+    let mut observer = Bus::new(bus.endpoint(), IO_TIMEOUT);
     let mut csv = Vec::new();
-    let points = acquire(&mut bus, settings, &mut csv, pending())
-        .await
-        .unwrap();
+    let points = acquire(&mut bus, settings, &mut csv, async {
+        wait_for_flow(&mut observer).await;
+        simulator.restart_valve_on_reversals(129, 1).unwrap();
+        simulator.leave_valve_reads_unanswered(129, 1).unwrap();
+        pending().await
+    })
+    .await
+    .unwrap();
     assert_eq!(
         points.iter().map(|p| p.target_percent).collect::<Vec<_>>(),
         [0, 5, 0]
     );
     let trace = String::from_utf8(csv).unwrap();
-    assert_eq!(
-        trace.matches(",turn,restart,5,32768,").count(),
-        1,
-        "{trace}"
-    );
+    for (row, count) in [
+        (",turn,restart,5,32768,", 6),
+        (",turn,unanswered,5,,,,", 1),
+        (",closing,restart,0,32768,", 1),
+    ] {
+        assert_eq!(trace.matches(row).count(), count, "{row} in {trace}");
+    }
     assert_stopped(&mut bus).await;
+}
+
+#[tokio::test]
+async fn an_unanswered_read_before_arming_stops_without_a_write() {
+    let (simulator, mut bus, settings) = bench().await;
+    simulator.leave_valve_reads_unanswered(129, 1).unwrap();
+    let error = acquire(&mut bus, settings, &mut Vec::new(), pending())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error
+            .downcast_ref::<crate::modbus::NoReply>()
+            .map(|missing| missing.unit),
+        Some(129)
+    );
+    assert_eq!(bus.read_valve(129).await.unwrap().target, a20::UNSET_TARGET);
 }
 
 #[tokio::test]

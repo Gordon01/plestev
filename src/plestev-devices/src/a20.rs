@@ -18,6 +18,9 @@
 //!   target then read [`UNSET_TARGET`], the drive stopped, and the feedback could read 0 for a
 //!   moment. The restarted controller acted as if it had last closed, but the drive kept its
 //!   last direction: the reversal pause follows the drive. Re-sending the target moved it on.
+//!   At a few restarts, one read went unanswered.
+
+use std::cell::Cell;
 
 use crate::{Device, Exception, RegisterRange};
 
@@ -120,6 +123,9 @@ pub struct Valve {
     failing_reversals: u8,
     /// Seconds left of the controller's start-up, while the feedback reads 0.
     booting_seconds: Option<f64>,
+    /// Reads still to come that get no reply. Reading changes nothing else, so it counts them
+    /// down through a `Cell`.
+    unanswered_reads: Cell<u8>,
 }
 
 impl Valve {
@@ -136,6 +142,7 @@ impl Valve {
             stalled: false,
             failing_reversals: 0,
             booting_seconds: None,
+            unanswered_reads: Cell::new(0),
         })
     }
 
@@ -147,6 +154,12 @@ impl Valve {
     /// last motion and the controller's last move, as the bench valve did at more than half.
     pub fn restart_on_reversals(&mut self, reversals: u8) {
         self.failing_reversals = reversals;
+    }
+
+    /// Leaves the next `reads` reads unanswered, as the bench valve left one at a few of its
+    /// restarts.
+    pub fn leave_reads_unanswered(&mut self, reads: u8) {
+        self.unanswered_reads.set(reads);
     }
 
     pub fn opening(&self) -> f64 {
@@ -275,6 +288,10 @@ impl Write {
 
 impl Device for Valve {
     fn read_holding(&self, address: u16, quantity: u16) -> Result<Vec<u16>, Exception> {
+        if let Some(left) = self.unanswered_reads.get().checked_sub(1) {
+            self.unanswered_reads.set(left);
+            return Err(Exception::NoReply);
+        }
         let end = address
             .checked_add(quantity)
             .ok_or(Exception::IllegalDataAddress)?;

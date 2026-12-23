@@ -132,8 +132,10 @@ mid-stroke reversal and stopped within about 66 counts.
 
 At 4 of the 55 restarts, a read sent 0.22–0.73 s after the write went
 unanswered for 1.5 s. The next read was answered and the gateway did not
-stall, but `Bus::transact` does not retry, so such a read stops `valve move`
-or a `calibrate` run, which then closes the valve. Away from the closed end,
+stall. `valve move` and `calibrate` therefore read again after an unanswered
+valve read, but stop at the third in a row, since a run of unanswered
+requests can stall the gateway. They re-send a lost target as often as the
+valve loses it. Away from the closed end,
 18 of 50 restarts showed one read of feedback 0, never two in a row; the next
 read, 0.06–0.33 s later, showed the real position. Reads came about 0.23 s
 apart, which suggests the zero lasts about 0.1 s.
@@ -220,8 +222,9 @@ any motion: the drive stops, the target reads `0x8000`, and the feedback
 reads 0 for 0.1 s. The restarted controller, like one just started, acts as
 if it last closed, while the drive keeps its direction. A re-sent opening can
 therefore restart it again, and a re-sent close cannot, but still pauses.
-Restarts after motion has started, the drive running on and unanswered reads
-are not modelled.
+Restarts after motion has started and the drive running on are not modelled.
+`Simulator::leave_valve_reads_unanswered` leaves a valve's next reads
+unanswered, independently of restarts.
 
 Address writes take effect after the reply. The controller client keeps using
 the default addresses, so readdressing is intended for direct simulator

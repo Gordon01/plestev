@@ -57,8 +57,7 @@ These are **not** estimates of real flow.
 
 ### Before a live run
 
-No live run has completed yet. The
-[bench valve](a20/README.md#bench-behaviour) has no working communication-loss
+The [bench valve](a20/README.md#bench-behaviour) has no working communication-loss
 fallback. Stay at an independent upstream shutoff, with cold water routed to
 a safe visible drain. Verify the valve and meter are on the same branch,
 that Modbus readings have tracked visible flow and returned to zero, and
@@ -94,7 +93,26 @@ Neither the origin of the mismatched reply nor delivery of the close
 command was verified. The last CSV row still showed 4.10 L/min before the
 close attempt. Keep the upstream supply isolated until closure is
 confirmed. The settling and mismatched-reply cases have offline regression
-tests; the adaptive procedure still needs an attended wet run.
+tests.
+
+The fifth wet run stopped at its 20 % proof point. Feedback held still and
+the meter's measured value rose a steady 0.27 L every 5 s, about 3.2 L/min,
+but the instantaneous flow, which the windows then averaged, crept from 2.17
+to 3.30 L/min over 19 s and never steadied before the step deadline (see the
+[K24 notes](k24/README.md#bench-behaviour)). The emergency close lost its
+target once and was verified after one re-send.
+
+The sixth wet run was the first to complete: 0 to 100 % and back in 332 s
+of its 900 s budget, with 43 L to the drain, 47 accepted points, no skipped
+step or unanswered read, and a verified close. The controller restarted at
+both double reversals, the first opening and the turn, and one re-send
+recovered each. Its windows still averaged the instantaneous flow, which
+read low while the flow rose and high while it fell, and was 0.43 L behind
+the measured value by the turn. With the closing pass's 8 % steps across the
+shoulder, that put `max_hysteresis_lpm` at 0.98 L/min, at 43 %. Calibration
+now times the measured value and refines the closing pass wherever the
+opening flow changed, so the run's TOML was not kept. The branch it measured
+is in the [A20 notes](a20/README.md#flow).
 
 Unlike other bench commands, calibration ignores `PLESTEV_ENDPOINT`. A live
 run requires `--live` to confirm these conditions, an explicit `--endpoint`,
@@ -104,8 +122,9 @@ chosen by the tool:
 - `--max-percent` caps the requested position. `--prove-by-percent` must
   be at or below this cap. Both are positive multiples of 5 up to 100.
   From the proof point up, every opening step must show at least 0.1 L/min.
-- `--max-flow-lpm` (above 0.1, at most 50) trips on reaching the indicated
-  flow. `--max-seconds` bounds the entire run, including preflight but not
+- `--max-flow-lpm` (above 0.1, at most 50) trips when either the
+  instantaneous flow or a window's measured flow reaches it.
+  `--max-seconds` bounds the entire run, including preflight but not
   emergency closure, which has its own 60 s limit. These are abort
   conditions, not physical limits. Water can continue flowing while a
   reading is in transit or the valve closes.
@@ -127,21 +146,28 @@ kill or power loss can prevent any close attempt. Check the drain yourself.
 ### Measurements and files
 
 The sweep uses fewer stops and shorter dwells in the no-flow and sustained
-plateau regions. It measures more densely where flow is changing and uses
-the opening observations to spend more time around transitions on the way
-back. This changes targets and dwells, not the valve's drive speed.
+plateau regions, and measures more densely where flow is changing. On the
+way back it takes 3 % steps wherever the opening pass saw the flow change
+across a step, looking 2 % beyond each end for the valve's direction shift.
+This changes targets and dwells, not the valve's drive speed.
 
 Each step has a 20 s deadline, counted from the last time its target was
 sent. Feedback must stay within 1 percentage point of target for 0.5 s.
-Usable windows take readings at distinct K24 clock ticks: normally three
-for flat or stopped flow, five in changing regions, and up to seven when a
-short window encounters new or changing flow. The feedback spread may not
-exceed 40 raw counts, and the flow spread may not exceed 5 % of the lowest
-reading or 0.02 L/min, whichever is larger. The total must increase for
-positive flow. An unstable sample window can be skipped if the valve
-position and meter are trustworthy, but not at preflight, the opening proof
-point, the turn or closure. A lost meter, unconfirmed valve position,
-over-limit flow, Ctrl+C or run deadline still stops the sweep.
+A point's flow is the rise of the meter's measured value across a window of
+settled readings, divided by the time between the meter's replies, because
+the instantaneous flow can lag by seconds (see the
+[K24 notes](k24/README.md#bench-behaviour)). Windows last 4 s for flat or
+stopped flow, 5 s in changing regions and 7 s on steep transitions, and a
+4 s window that finds a new flow grows to 7 s. A window counts when its
+feedback spread is at most 40 raw counts, the K24 clock ticked, and the
+flows over its two halves agree within 5 % of the lower or 0.02 L/min,
+whichever is larger, plus, for each half, one 3.1 mL pulse and 0.05 s of
+jitter at each of its two replies. At 0 % the measured value must not rise and the
+instantaneous flow must read 0. An unstable window can be skipped if the
+valve position and meter are trustworthy, but not at preflight, the
+opening proof point, the turn or closure. A lost meter, a falling total or
+measured value, unconfirmed valve position, over-limit flow, Ctrl+C or run
+deadline still stops the sweep.
 
 A reading with the target unset means the controller restarted. Its CSV
 phase is `restart`, it never counts as settled, and the target is re-sent
@@ -155,12 +181,15 @@ readings. A write acknowledgement by itself does not verify closure.
 - `--csv` records each pair of readings, flushed per row, including transit
   readings and the normal close. It identifies the simulation flag, units,
   direction, phase, requested percent, raw valve target, signed feedback,
-  status, L/min, total litres and meter timestamp. `valve_s` and `flow_s`
+  status, instantaneous L/min, total litres, measured litres
+  (`measured_liters`) and meter timestamp. `valve_s` and `flow_s`
   are separate elapsed reply times. An unanswered valve read leaves
   `valve_s`, `target`, `feedback` and `error` empty. If a meter read fails,
   the valve reply can still be recorded. The `event` and `detail` fields
-  also record settings, planned windows, writes, retries, acceptance and
-  skips, abort and closure outcomes, and fit or publication errors. On abort
+  also record settings, planned windows, writes, retries, skips, abort and
+  closure outcomes, and fit or publication errors. An accepted point
+  records its window length, sample count, feedback span, half flows and
+  mean flow. On abort
   the trace remains; emergency closure does not depend on recording.
 - `--output` receives version 2 TOML only after verified closure and
   sufficient measured coverage. It retains directional `opening` and
@@ -177,3 +206,19 @@ readings. A write acknowledgement by itself does not verify closure.
   is a static compromise, not a guarantee of linearity in either direction
   or under changed supply conditions. The service and MQTT do not use it
   yet. If coverage is inadequate, retain the CSV but do not publish TOML.
+
+Keep a bench valve's calibration in the repository as
+`docs/a20/calibrations/valve-<id>.toml`. CSV traces stay local; Git ignores
+`*.csv`. `calibrate` overwrites neither file, so remove a valve's old
+calibration before re-running it (Git keeps its history), and the directory
+must exist:
+
+```sh
+mkdir -p docs/a20/calibrations
+plestev calibrate --live --endpoint 192.168.1.200:502 --valve 71 --flowmeter 51 \
+  --max-percent 100 --prove-by-percent 20 --max-flow-lpm 15 --max-seconds 900 \
+  --csv wet-cold-7.csv --output docs/a20/calibrations/valve-71.toml
+```
+
+Expect it to take longer than the sixth run's 332 s: the volume windows and
+the finer closing pass lengthened the simulated sweep from 221 s to 365 s.

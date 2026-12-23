@@ -166,7 +166,7 @@ pub fn decode_flow_lpm(registers: &[u16]) -> Result<f64, DecodeError> {
 
 /// A K24 set up and encoding like the bench meter. Its volumes count whole
 /// [`PULSE_LITERS`] pulses, and its instantaneous flow lags the real flow, as the bench
-/// meter's did at its slowest, but reads 0 as soon as the flow stops. Its measured value is
+/// meter's did after an idle bench, but reads 0 as soon as the flow stops. Its measured value is
 /// never reset, so it equals the total, and its shift total stays 0. The average flow follows
 /// the datasheet's one-minute window, encoded like the instantaneous flow; the bench meter has
 /// not confirmed either.

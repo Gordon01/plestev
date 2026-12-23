@@ -161,6 +161,12 @@ once at its first opening and twice in its emergency close from 20 %, so a
 re-sent close restarted the controller again. Re-sending the target each
 time completed both moves, and the close was verified.
 
+In the fifth and sixth wet calibration runs, later that evening, the
+controller restarted at all 4 double reversals: both first openings, the
+sixth run's turn at 100 % and the fifth's emergency close. None of the
+other 48 moves or the 4 re-sends restarted it, and one re-send recovered
+each lost target.
+
 The cause is not known, but the supply is unlikely: the same cable ran
 cleanly before the valve met water, and neither the 24 V supply nor the
 capacitor helped. The restarts go on with the water shut and standing in the
@@ -204,6 +210,17 @@ starts between 10 % and 14 %. Between 15 % and 25 %, closing gives the same
 flow at about 1 % less opening. Nine tenths of the maximum comes by about
 40–45 %, which leaves roughly 11–45 % for control; 25 % already passes more
 than half.
+
+The sixth calibration run swept the same branch from 0 to 100 % and back.
+Opening, the flow was 0 at 9.9 % feedback and 0.69 L/min at 14.9 %; closing,
+0.35 L/min at 12.9 % and 0 at 10.3 %. From 15 % to 35 % it rose by 0.5–0.6
+L/min per 1 % of opening, to 11 L/min, then only slowly to 12.3 L/min, 98 %
+of which came by 66 % opening. In the steep range, closing reached each flow
+0.83–1.03 % lower in feedback than opening, and there the meter's
+instantaneous and measured-value flows agreed within 0.15 L/min, so the
+shift is the valve's own, probably slack in its gears. A run earlier that
+day agreed with it within 0.1 L/min at 15 %, 20 % and 90–100 %, and within
+0.35 L/min elsewhere.
 
 ## Simulation
 

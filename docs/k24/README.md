@@ -44,11 +44,25 @@ value rose at 9.51 L/min and the total at 9.51 L/min. A bucket filled for 60 s
 at that opening held about 10 L. The shift total stayed 0 while about 73 L
 flowed.
 
-At low flow the instantaneous flow lags. Over 10 s after the valve closed in
-from 16 % to 14 %, it fell from 1.80 to 1.36 L/min while the measured value
-rose at 1.02 L/min; at 12 % it fell from 1.13 to 0.55 L/min against
-0.24 L/min. Below about 2 L/min, time the measured value instead. It advances
-in steps of about 3.1 mL.
+The instantaneous flow lags the measured value, by an amount that varies
+from step to step. Over 10 s after the valve closed in from 16 % to 14 %, it
+fell from 1.80 to 1.36 L/min while the measured value rose at 1.02 L/min; at
+12 % it fell from 1.13 to 0.55 L/min against 0.24 L/min. In the fifth
+calibration run, just after the bench had stood idle, it crept up like a
+first-order lag with a time constant of about 6 s: at 20 % opening it rose
+from 2.17 to 3.30 L/min over 19 s, while the measured value rose at a steady
+3.2 L/min from the first reading. In the sixth run the same steps, from 15 %
+to 29 %, caught up within a poll, but above 43 % it fell behind again, as if
+with a 10 s time constant. By that run's turn the reading's integral was
+0.43 L behind the measured value, and it gave 0.31 L back while closing, so
+it reads low while flow rises and high while it falls. Over the whole run
+the two agreed to 0.3 %, 43.01 L against 43.13 L, so their scales match.
+When the flow stops the reading drops to 0 within a poll.
+
+Time the measured value instead, as `calibrate` does at every flow. It
+advances in steps of about 3.1 mL. Over the sixth run's 332 s, the meter's
+replies kept within 0.04 s of its own clock, so the host's reply times are
+good enough to time it.
 
 The meter does not answer reads of more than 25 registers, so the client reads
 `0x0000-0x0016` and `0x0017-0x0019` separately. An unanswered request can stall
@@ -73,6 +87,8 @@ at 0 and stays silent on reads of more than 25 registers. It provides:
   simulated and count whole 3.1 mL pulses;
 - the timestamp, unit and identification registers.
 
-Its instantaneous flow follows the real flow with a 6 s time constant, the
-slowest the bench meter showed, and reads 0 as soon as the flow stops. It
-injects no sensor error.
+Its instantaneous flow follows the real flow with a 6 s time constant, as the
+bench meter's did after the bench stood idle, and reads 0 as soon as the flow
+stops. It does not model the steps where the bench meter caught up within a
+poll, nor the slower lag it showed above 43 % opening. It injects no sensor
+error.

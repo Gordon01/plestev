@@ -44,6 +44,9 @@ Commit as you go, in logical chunks, and do not push; the owner pushes.
   often as the valve loses it, read again after an unanswered read but stop after a few in a
   row, never count a read with an unset target as settled, and avoid needless reversals. See
   `docs/a20/README.md`.
+- A K24's instantaneous flow lags the real flow by seconds, unpredictably, though it reads 0 as
+  soon as the flow stops. To measure a flow, time the rise of the measured value (0.001 L, in
+  pulses of about 3.1 mL). See `docs/k24/README.md`.
 - The bench gateway runs in multi-host mode (wait 512 ms, bus idle 200 ms). Bench devices ignore
   a request that arrives within about 150 ms of another unit's reply, so keep client timeouts at
   1 s or more. See `docs/gateway/README.md`.

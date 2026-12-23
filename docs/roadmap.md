@@ -35,9 +35,15 @@ matters and what it is waiting for.
    on feedback jitter at 20 % closing, and a mismatched Modbus reply
    prevented verification of the emergency close. Calibration now varies
    measurement density, skips unsupported samples when it is safe, and
-   verifies closure after retrying an ambiguous zero acknowledgement.
-   **Waiting:** an attended wet run of the adaptive procedure. Service
-   loading of calibration data remains separate work.
+   verifies closure after retrying an ambiguous zero acknowledgement. The
+   fifth run stopped because the meter's instantaneous flow lagged, and the
+   sixth completed the first full sweep, but its lagging means and coarse
+   closing steps overstated the hysteresis. Calibration now times the
+   meter's measured value and refines the closing pass wherever the opening
+   flow changed. **Waiting:** an attended wet re-run on valve 71 that writes
+   `docs/a20/calibrations/valve-71.toml`, to compare its hysteresis and
+   onset with the sixth run's. Service loading of calibration data remains
+   separate work.
 4. **Valve restarts.** The bench valve's controller
    [restarts](a20/README.md#restarts) at more than half of its reversals, but
    never did in dry tests before water was connected. Its own 24 V supply, a
@@ -83,8 +89,11 @@ matters and what it is waiting for.
    assumes. The proof should wait for the measured value to rise, or for as
    long as the calibrated onset and the meter's lag need; the tests then
    need about 30 s to settle. A valve at rest ignores
-   corrections of about 1.1 % or less, so the control loop must tolerate that
-   dead band. The valve has no working
+   corrections of about 1.1 % or less, which is 0.55–0.65 L/min in the cold
+   branch's steep range, 15–35 % opening, so the control loop must tolerate
+   that dead band. There, closing also reaches each flow about 0.85 % lower
+   in opening, so the same target passes about 0.5 L/min more when
+   approached from above. The valve has no working
    communication-loss fallback, so a lost service leaves valves where they
    are. Its controller also restarts and forgets its target at more than half
    of the valve's reversals, so the control loop should avoid needless

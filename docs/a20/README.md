@@ -139,25 +139,35 @@ read, 0.06–0.33 s later, showed the real position. Reads came about 0.23 s
 apart, which suggests the zero lasts about 0.1 s.
 
 Dry travel tests on the night of 22 to 23 December 2026, before water was
-connected and on a supply not recorded, saw no restart in 33 reversals.
-Earlier on 23 December, wet, the valve, the meter and the gateway shared one
-12 V USB-C to DC-jack cable: 3 of 7 motor starts restarted the controller
+connected, saw no restart in 33 reversals. They used the same 12 V 1 A USB-C
+to DC-jack cable that fed the valve, the meter and the gateway in the first
+wet runs on 23 December. There, 3 of 7 motor starts restarted the controller
 behind a 100 W charger, and 8 of 55 behind a 45 W one, about half of the
-reversals among them. The 24 V supply did not lower the rate. A full stroke
-took 9.12 s on it, as on 12 V, so either the drive regulates its speed or the
-valve was not on the new supply.
+reversals among them. The valve and meter's own 24 V 2 A supply did not lower
+the rate. A full stroke took 9.12 s on it, as on 12 V, so the drive regulates
+its speed.
 
-The cause is not known. A supply dip, the first guess, is less likely after
-the 24 V result. Other candidates are a transient as the motor driver
-reverses, the shock as the drive takes up its slack, a firmware fault on the
-reversal path, and moisture from the cold water. The datasheet asks for
-12–24 V DC, gives a 500 mA locked-rotor current and forbids hot-plugging, so
-change supplies with the power off.
+Later still, the operator fitted a 440 µF 50 V capacitor across the valve's
+supply and moved the meter ahead of the valve. In 16 moves after that, 7 of 9
+double reversals still restarted the controller, and so did 1 of 7 other
+moves, a re-sent close after a restart while closing. One read went
+unanswered again. No condensation showed on the valve, and to the ear a
+restart sounds like a normal start that gives up after a moment.
+
+The cause is not known, but the supply is unlikely: the same cable ran
+cleanly before the valve met water, and neither the 24 V supply nor the
+capacitor helped. The restarts go on with the water shut and standing in the
+valve, which points to a fault this valve took from the water, perhaps
+moisture inside the sealed actuator. Other candidates are a transient as the
+motor driver reverses, the shock as the drive takes up its slack, and a
+firmware fault on the reversal path. The datasheet asks for 12–24 V DC, gives
+a 500 mA locked-rotor current and forbids hot-plugging, so change supplies
+with the power off.
 
 ### Flow
 
 Measured on 23 December 2026 on the bench branch, with cold mains running
-through the valve and the K24 meter to an open drain. Closing in 2 % steps
+through the valve, then the K24 meter, to an open drain. Closing in 2 % steps
 from 30 %, with each step held for 10 s, gave these flows, timed from the
 meter's [measured value](../k24/README.md#bench-behaviour):
 

@@ -36,11 +36,13 @@ matters and what it is waiting for.
    loading of calibration data remain separate work.
 4. **Valve restarts.** The bench valve's controller
    [restarts](a20/README.md#restarts) at more than half of its reversals, but
-   never did in dry tests before water was connected, and its own 24 V supply
-   did not help. **Waiting:** operator checks to tell the causes apart: listen
-   for a relay click at a restart, look for condensation on the valve, fit a
-   470–1000 µF capacitor rated 35 V or more across the valve's supply at the
-   valve, with the power off, and try a spare A20 if there is one.
+   never did in dry tests before water was connected. Its own 24 V supply, a
+   440 µF capacitor and moving the meter ahead of it did not help, no
+   condensation showed, and a restart sounds like a normal start that gives
+   up. **Waiting:** a spare A20 on the same wiring and supply, which the
+   operator can fit later: if it does not restart, this valve is faulty.
+   Draining the bench valve and letting it dry out before testing it again
+   would show whether moisture causes the restarts.
 5. **Hardware-in-the-loop tests.** Run the bench tests against real devices
    when `PLESTEV_HIL_ENDPOINT`, `PLESTEV_HIL_VALVE` and
    `PLESTEV_HIL_FLOWMETER` are set, and skip them otherwise: decode a probe,

@@ -123,6 +123,7 @@ async fn preflight_rejects_stale_zero_and_unset_but_open_feedback() {
         armed: false,
         previous: Some(meter),
         last_tick: Instant::now() - Duration::from_secs(4),
+        last_lpm: None,
     };
     let error = sweep.check(Some(valve), meter, 0).unwrap_err();
     assert!(matches!(error.downcast_ref::<Stop>(), Some(Stop::Stale)));
@@ -155,16 +156,17 @@ async fn capped_sweep_returns_to_zero_and_keeps_the_turn_only_once() {
         [0, 5, 8, 10, 7, 4, 0]
     );
     for point in &points {
-        assert!((point.mean_lpm - f64::from(point.target_percent) / 10.0).abs() < 1e-9);
+        let flow = f64::from(point.target_percent) / 10.0;
+        let resolution = resolution_lpm(flow, SHORT_WINDOW.as_secs_f64());
+        assert!((point.mean_lpm - flow).abs() <= resolution, "{point:?}");
     }
     let trace = String::from_utf8(csv).unwrap();
-    for label in [
-        ",opening,settled,5,",
-        ",turn,settled,10,",
-        ",closing,settled,7,",
-    ] {
-        assert!(trace.matches(label).count() >= SAMPLES);
-    }
+    let windows = trace
+        .split("window_s=")
+        .skip(1)
+        .map(|rest| rest.split(';').next().unwrap().parse::<f64>().unwrap());
+    assert_eq!(windows.clone().count(), points.len());
+    assert!(windows.into_iter().all(|s| s >= SHORT_WINDOW.as_secs_f64()));
     assert_stopped(&mut bus).await;
 
     let fit = Calibration::fit(settings, &points).unwrap();
@@ -241,7 +243,8 @@ async fn a_flow_limit_during_motion_forces_a_verified_close() {
 async fn expired_run_deadline_does_not_cancel_closure() {
     let (_simulator, mut bus, mut settings) = bench().await;
     settings.max_percent = 10;
-    settings.max_seconds = 4;
+    // Past the closed baseline, which takes a short window.
+    settings.max_seconds = 8;
     let error = acquire(&mut bus, settings, &mut Vec::new(), pending())
         .await
         .unwrap_err();
@@ -251,7 +254,7 @@ async fn expired_run_deadline_does_not_cancel_closure() {
 }
 
 async fn wait_for_flow(observer: &mut Bus) {
-    time::timeout(Duration::from_secs(6), async {
+    time::timeout(Duration::from_secs(10), async {
         while observer.read_flow_lpm(3).await.unwrap() == 0.0 {
             time::sleep(Duration::from_millis(20)).await;
         }
@@ -320,7 +323,7 @@ async fn mismatched_close_reply_reconnects_and_verifies_stopped() {
     ));
     let trace = String::from_utf8(trace).unwrap();
     assert!(trace.contains(",close_retry,\"write registers"));
-    assert!(trace.contains(",recovery,,0,,,,,,,accepted,"));
+    assert!(trace.contains(",recovery,,0,,,,,,,,accepted,"));
     assert_stopped(&mut observer).await;
 }
 
@@ -339,42 +342,60 @@ async fn read_frame(stream: &mut TcpStream) -> Option<Vec<u8>> {
     Some(frame)
 }
 
+/// A window polled like the bench, 0.8 s a pair, with the meter's instantaneous flow still
+/// creeping up towards the 4.08 L/min its measured value rises at.
+fn creeping_window() -> [Sample; 6] {
+    [2009, 1992, 1992, 2009, 2017, 2009]
+        .into_iter()
+        .zip(0..)
+        .map(|(feedback, index)| {
+            let at = 100.0 + 0.8 * f64::from(index);
+            Sample {
+                feedback,
+                meter: k24::Snapshot {
+                    address: 51,
+                    baud_rate: 9600,
+                    product_info: 0,
+                    hardware_info: 0,
+                    software_info: 0,
+                    measured_liters: 20.0 + 4.08 / 60.0 * (at - 100.0),
+                    shift_total: 0,
+                    total_liters: 0.0,
+                    average_flow: 0,
+                    unit: k24::UNIT_LITERS,
+                    coefficient: 0,
+                    correction_pulse: 0,
+                    timestamp: 1_000 + at as u32,
+                    flow_lpm: 3.3 + 0.1 * f64::from(index),
+                },
+                at,
+            }
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+}
+
 #[test]
-fn closing_feedback_jitter_does_not_hide_stable_flow() {
-    let mut window = [
-        (2009, 4.08, 128.00, 451),
-        (1992, 4.08, 128.05, 452),
-        (1992, 4.10, 128.10, 453),
-        (2009, 4.05, 128.21, 454),
-        (2017, 4.06, 128.65, 461),
-    ]
-    .map(|(feedback, flow_lpm, total_liters, timestamp)| {
-        (
-            feedback,
-            k24::Snapshot {
-                address: 51,
-                baud_rate: 9600,
-                product_info: 0,
-                hardware_info: 0,
-                software_info: 0,
-                measured_liters: 0.0,
-                shift_total: 0,
-                total_liters,
-                average_flow: 0,
-                unit: k24::UNIT_LITERS,
-                coefficient: 0,
-                correction_pulse: 0,
-                timestamp,
-                flow_lpm,
-            },
-        )
-    });
-    assert!(stable(&window));
-    window[4].0 = 2050;
-    assert!(!stable(&window));
-    window[4].0 = 2017;
-    window[4].1.flow_lpm = 4.40;
-    assert!(!stable(&window));
+fn feedback_jitter_and_a_lagging_flow_reading_do_not_hide_steady_volume_flow() {
+    let mut window = creeping_window();
+    let (early, late) = steady_halves(&window).unwrap();
+    assert!((early - 4.08).abs() < 1e-9 && (late - 4.08).abs() < 1e-9);
+    assert!((rate_lpm(window[0], window[5]) - 4.08).abs() < 1e-9);
+
+    window[5].feedback = 2050;
+    assert_eq!(steady_halves(&window), None);
+
+    let mut window = creeping_window();
+    window[5].meter.measured_liters += 0.04;
+    window[4].meter.measured_liters += 0.02;
+    assert_eq!(steady_halves(&window), None);
+
+    let mut window = creeping_window();
+    for sample in &mut window {
+        sample.meter.timestamp = 1_000;
+    }
+    assert_eq!(steady_halves(&window), None);
 }
 
 #[test]
@@ -394,11 +415,11 @@ fn spends_more_measurements_on_the_onset_than_the_plateau() {
         mean_lpm,
         feedback_percent: f64::from(target_percent),
     });
-    let (dry_step, dry_samples, _) = sampling(&points[..3]);
-    let (onset_step, onset_samples, _) = sampling(&points[2..5]);
-    let (flat_step, flat_samples, _) = sampling(&points[5..]);
+    let (dry_step, dry_window, _) = sampling(&points[..3]);
+    let (onset_step, onset_window, _) = sampling(&points[2..5]);
+    let (flat_step, flat_window, _) = sampling(&points[5..]);
     assert!(onset_step < dry_step && dry_step < flat_step);
-    assert!(onset_samples > dry_samples && onset_samples > flat_samples);
+    assert!(onset_window > dry_window && onset_window > flat_window);
 }
 
 #[tokio::test]

@@ -22,13 +22,20 @@ use super::{Bus, Connection, MoveOptions, Resends, Settlement, Unanswered, ticke
 use curve::{Calibration, Point};
 
 const STEP: u8 = 5;
-const SAMPLES: usize = 5;
-const SHORT_WINDOW: usize = 3;
+/// How long a window must last for plateaus and for no flow, where flow repeats.
+const SHORT_WINDOW: Duration = Duration::from_secs(4);
+const WINDOW: Duration = Duration::from_secs(5);
+const LONG_WINDOW: Duration = Duration::from_secs(7);
+/// Feedback reads that must agree before a step timeout counts as unsettled flow.
+const POSITION_READS: usize = 3;
+/// Bounds how far a reply time can be from the moment the meter read its registers. The bench
+/// meter's replies matched its own clock within 0.04 s; the simulator updates every 0.05 s.
+const REPLY_JITTER_S: f64 = 0.05;
 const FINE: u8 = 3;
 const COARSE: u8 = 8;
 const STEEP_LPM_PER_PERCENT: f64 = 0.15;
 const FEEDBACK_SPREAD: u16 = 40;
-const CSV_HEADER: &str = "simulated,valve,flowmeter,valve_s,flow_s,direction,phase,target_percent,target,feedback,error,flow_lpm,total_liters,meter_timestamp,event,detail";
+const CSV_HEADER: &str = "simulated,valve,flowmeter,valve_s,flow_s,direction,phase,target_percent,target,feedback,error,flow_lpm,total_liters,measured_liters,meter_timestamp,event,detail";
 const MIN_FLOW_LPM: f64 = 0.1;
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
 /// `timeout` bounds each step from the last time its target was sent.
@@ -115,7 +122,7 @@ impl Settings {
 impl Args {
     fn settings(&self) -> Result<Settings> {
         let (max_percent, prove_by_percent, max_flow_lpm, max_seconds) = if self.simulate {
-            (100, STEP, 50.0, 300)
+            (100, STEP, 50.0, 600)
         } else {
             ensure!(
                 self.live && self.endpoint.is_some(),
@@ -225,7 +232,7 @@ enum Stop {
     NotClosed,
     #[error("K24 clock is stale or reversed")]
     Stale,
-    #[error("K24 total decreased, or rose before the valve was opened")]
+    #[error("K24 total or measured value decreased, or rose before the valve was opened")]
     Meter,
     #[error("flow limit reached at {0} L/min")]
     FlowLimit(f64),
@@ -247,6 +254,8 @@ struct Sweep<'a> {
     armed: bool,
     previous: Option<k24::Snapshot>,
     last_tick: Instant,
+    /// The flow of the last accepted point.
+    last_lpm: Option<f64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -280,7 +289,7 @@ fn event(
         step.map_or(("", String::new()), |(d, p)| (d.label(), p.to_string()));
     writeln!(
         csv,
-        "{},{},{},,{},{},,{percent},,,,,,,{name},\"{}\"",
+        "{},{},{},,{},{},,{percent},,,,,,,,{name},\"{}\"",
         settings.simulated,
         settings.valve,
         settings.flowmeter,
@@ -318,6 +327,7 @@ async fn acquire(
         armed: false,
         previous: None,
         last_tick: Instant::now(),
+        last_lpm: None,
     };
     sweep.record_event(None, "settings", &format!("{settings:?}"))?;
     let result = tokio::select! {
@@ -392,7 +402,7 @@ impl Sweep<'_> {
         let mut percent = 0;
         let mut recent = &points[..];
         while percent < cap {
-            let (increment, samples, reason) = sampling(recent);
+            let (increment, window, reason) = sampling(recent);
             let boundary = if percent < proof { proof } else { cap };
             percent += advance(boundary - percent, increment);
             let direction = if percent == cap {
@@ -404,7 +414,7 @@ impl Sweep<'_> {
                 .measure(
                     percent,
                     direction,
-                    samples,
+                    window,
                     reason,
                     percent == proof || percent == cap,
                 )
@@ -428,16 +438,16 @@ impl Sweep<'_> {
         let knee = curve::plateau_start(points[..=turn].iter().copied()).map(|p| p.target_percent);
         recent = &points[turn..];
         while percent > 0 {
-            let (mut increment, mut samples, mut reason) = sampling(recent);
+            let (mut increment, mut window, mut reason) = sampling(recent);
             if [onset, knee].into_iter().flatten().any(|position| {
                 position.abs_diff(percent) <= COARSE
                     || (percent > position && percent - position <= increment + COARSE)
             }) {
-                (increment, samples, reason) = (FINE, SAMPLES, "near opening transition");
+                (increment, window, reason) = (FINE, WINDOW, "near opening transition");
             }
             percent -= advance(percent, increment);
             if let Some(point) = self
-                .measure(percent, Direction::Closing, samples, reason, percent == 0)
+                .measure(percent, Direction::Closing, window, reason, percent == 0)
                 .await?
             {
                 points.push(point);
@@ -453,7 +463,7 @@ impl Sweep<'_> {
         &mut self,
         percent: u8,
         direction: Direction,
-        samples: usize,
+        window: Duration,
         reason: &str,
         required: bool,
     ) -> Result<Option<Point>> {
@@ -461,9 +471,9 @@ impl Sweep<'_> {
         self.record_event(
             step,
             "sampling_plan",
-            &format!("{reason}; samples={samples}; required={required}"),
+            &format!("{reason}; window={window:?}; required={required}"),
         )?;
-        match self.step(percent, direction, samples).await {
+        match self.step(percent, direction, window).await {
             Ok(point) => Ok(Some(point)),
             Err(error)
                 if !required
@@ -511,15 +521,16 @@ impl Sweep<'_> {
     }
 
     /// Sends the target if armed, re-sending it whenever the valve loses it, and samples until
-    /// the readings settle. The deadline counts from the last time the target was sent.
+    /// the valve holds still and the flow is steady for `span`. The flow is the measured
+    /// value's rise over the meter's reply times, because the instantaneous flow can lag the
+    /// real flow for 20 s. The deadline counts from the last time the target was sent.
     async fn step(
         &mut self,
         percent: u8,
         direction: Direction,
-        mut samples: usize,
+        mut span: Duration,
     ) -> Result<Point> {
         let target = u16::from(percent) * (a20::FULL_SCALE / 100);
-        let previous_flow = self.previous.map(|meter| meter.flow_lpm);
         let mut deadline = Instant::now() + MOTION.timeout;
         if self.armed {
             self.send_target(percent, direction, target).await?;
@@ -528,13 +539,13 @@ impl Sweep<'_> {
         let mut settlement = Settlement::default();
         let mut resends = Resends::default();
         let mut unanswered = Unanswered::default();
-        let mut window = Vec::with_capacity(SAMPLES + 2);
-        let mut position = Vec::with_capacity(SHORT_WINDOW);
+        let mut window: Vec<Sample> = Vec::new();
+        let mut position = Vec::with_capacity(POSITION_READS);
         loop {
             ticks.tick().await;
             if Instant::now() >= deadline {
-                let error = if position.len() == SHORT_WINDOW
-                    && feedback_span(&position) <= FEEDBACK_SPREAD
+                let error = if position.len() == POSITION_READS
+                    && feedback_span(position.iter().copied()) <= FEEDBACK_SPREAD
                 {
                     Stop::Unsettled(percent)
                 } else {
@@ -596,12 +607,15 @@ impl Sweep<'_> {
                 let (flow_s, values, detail) = match &meter {
                     Ok(m) => (
                         flow_s.to_string(),
-                        format!("{},{},{}", m.flow_lpm, m.total_liters, m.timestamp),
+                        format!(
+                            "{},{},{},{}",
+                            m.flow_lpm, m.total_liters, m.measured_liters, m.timestamp
+                        ),
                         String::new(),
                     ),
                     Err(error) => (
                         String::new(),
-                        ",,".to_owned(),
+                        ",,,".to_owned(),
                         format!("{error:#}")
                             .replace('"', "\"\"")
                             .replace(['\r', '\n'], " "),
@@ -640,7 +654,7 @@ impl Sweep<'_> {
                 }
                 continue;
             };
-            if position.len() == SHORT_WINDOW {
+            if position.len() == POSITION_READS {
                 position.remove(0);
             }
             position.push(valve.feedback);
@@ -648,65 +662,69 @@ impl Sweep<'_> {
                 window.clear();
                 continue;
             }
-            if samples == SHORT_WINDOW
-                && percent != 0
-                && meter.flow_lpm >= MIN_FLOW_LPM
-                && (previous_flow.is_some_and(|previous| !similar_flow(previous, meter.flow_lpm))
-                    || window
-                        .first()
-                        .is_some_and(|&(_, m): &(i16, k24::Snapshot)| {
-                            !similar_flow(m.flow_lpm, meter.flow_lpm)
-                        }))
-            {
-                samples = SAMPLES + 2;
-                self.record_event(
-                    Some((direction, percent)),
-                    "extend_window",
-                    "new or changing flow",
-                )?;
-            }
-            if window
-                .last()
-                .is_some_and(|(_, m)| m.timestamp == meter.timestamp)
-            {
-                continue;
-            }
-            if window.len() == samples {
+            window.push(Sample {
+                feedback: valve.feedback,
+                meter,
+                at: flow_s,
+            });
+            let seconds = span.as_secs_f64();
+            while window.len() > 2 && window[window.len() - 1].at - window[1].at >= seconds {
                 window.remove(0);
             }
-            window.push((valve.feedback, meter));
-            if window.len() == samples
-                && stable(&window)
-                && feedback_span(&position) <= FEEDBACK_SPREAD
-            {
-                let mean = |sum: f64| sum / samples as f64;
-                let point = Point {
-                    target_percent: percent,
-                    feedback_percent: mean(
-                        window.iter().map(|(v, _)| a20::feedback_percent(*v)).sum(),
-                    ),
-                    mean_lpm: mean(window.iter().map(|(_, m)| m.flow_lpm).sum()),
-                };
-                tracing::info!(
-                    target_percent = percent,
-                    feedback_percent = point.feedback_percent,
-                    flow_lpm = point.mean_lpm,
-                    samples,
-                    "settled"
-                );
-                let (low, high, min, max) = spreads(&window);
-                self.record_event(
-                    Some((direction, percent)),
-                    "accepted",
-                    &format!(
-                        "samples={samples}; feedback_span={}; flow_span_lpm={}; mean_lpm={}",
-                        high.abs_diff(low),
-                        max - min,
-                        point.mean_lpm
-                    ),
-                )?;
-                return Ok(point);
+            let (first, last) = (window[0], window[window.len() - 1]);
+            if last.at - first.at < seconds {
+                continue;
             }
+            let mean_lpm = rate_lpm(first, last);
+            if direction != Direction::Recovery {
+                ensure!(
+                    mean_lpm < self.settings.max_flow_lpm,
+                    Stop::FlowLimit(mean_lpm)
+                );
+            }
+            if span == SHORT_WINDOW
+                && percent != 0
+                && mean_lpm >= MIN_FLOW_LPM
+                && self
+                    .last_lpm
+                    .is_some_and(|previous| !similar_flow(previous, mean_lpm))
+            {
+                span = LONG_WINDOW;
+                self.record_event(Some((direction, percent)), "extend_window", "new flow")?;
+                continue;
+            }
+            if percent == 0 && mean_lpm != 0.0 {
+                continue;
+            }
+            let Some((early, late)) = steady_halves(&window) else {
+                continue;
+            };
+            let feedback = window.iter().map(|s| a20::feedback_percent(s.feedback));
+            let point = Point {
+                target_percent: percent,
+                feedback_percent: feedback.sum::<f64>() / window.len() as f64,
+                mean_lpm,
+            };
+            self.last_lpm = Some(mean_lpm);
+            tracing::info!(
+                target_percent = percent,
+                feedback_percent = point.feedback_percent,
+                flow_lpm = point.mean_lpm,
+                window_s = last.at - first.at,
+                "settled"
+            );
+            self.record_event(
+                Some((direction, percent)),
+                "accepted",
+                &format!(
+                    "window_s={}; samples={}; feedback_span={}; halves_lpm={early}/{late}; mean_lpm={}",
+                    last.at - first.at,
+                    window.len(),
+                    feedback_span(window.iter().map(|s| s.feedback)),
+                    point.mean_lpm
+                ),
+            )?;
+            return Ok(point);
         }
     }
 
@@ -747,7 +765,10 @@ impl Sweep<'_> {
         if let Some(previous) = self.previous {
             ensure!(
                 meter.total_liters >= previous.total_liters
-                    && (self.armed || meter.total_liters == previous.total_liters),
+                    && meter.measured_liters >= previous.measured_liters
+                    && (self.armed
+                        || (meter.total_liters == previous.total_liters
+                            && meter.measured_liters == previous.measured_liters)),
                 Stop::Meter
             );
             ensure!(meter.timestamp >= previous.timestamp, Stop::Stale);
@@ -767,39 +788,50 @@ impl Sweep<'_> {
     }
 }
 
-fn spreads(window: &[(i16, k24::Snapshot)]) -> (i16, i16, f64, f64) {
-    let (feedback, meter) = window[0];
-    let (mut low, mut high) = (feedback, feedback);
-    let (mut min, mut max) = (meter.flow_lpm, meter.flow_lpm);
-    for (feedback, meter) in window {
-        low = low.min(*feedback);
-        high = high.max(*feedback);
-        min = min.min(meter.flow_lpm);
-        max = max.max(meter.flow_lpm);
-    }
-    (low, high, min, max)
+/// One poll of the pair, timed by the meter's reply.
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    feedback: i16,
+    meter: k24::Snapshot,
+    /// Seconds into the sweep.
+    at: f64,
 }
 
-fn stable(window: &[(i16, k24::Snapshot)]) -> bool {
-    let first = window[0].1;
-    let last = window[window.len() - 1].1;
-    let (low, high, min, max) = spreads(window);
-    last.timestamp > first.timestamp
-        && high.abs_diff(low) <= FEEDBACK_SPREAD
-        && max - min <= (min * 0.05).max(0.02)
-        && if max == 0.0 {
-            last.total_liters == first.total_liters
-        } else {
-            last.total_liters > first.total_liters
-        }
+/// The mean flow between two samples, from the measured value.
+fn rate_lpm(from: Sample, to: Sample) -> f64 {
+    (to.meter.measured_liters - from.meter.measured_liters) / (to.at - from.at) * 60.0
 }
 
-fn feedback_span(position: &[i16]) -> u16 {
-    position
+/// How far [`rate_lpm`] over `seconds` can be from the real mean flow: one meter pulse at each
+/// end, plus the volume that passes while two reply times disagree with the meter's readings.
+fn resolution_lpm(flow_lpm: f64, seconds: f64) -> f64 {
+    (k24::PULSE_LITERS * 60.0 + 2.0 * REPLY_JITTER_S * flow_lpm) / seconds
+}
+
+/// The flows over the window's two halves, if the valve held still, the meter kept counting
+/// and the halves agree within their resolution.
+fn steady_halves(window: &[Sample]) -> Option<(f64, f64)> {
+    let (first, last) = (window[0], window[window.len() - 1]);
+    let middle = (first.at + last.at) / 2.0;
+    let mid = *window[1..window.len() - 1]
         .iter()
+        .min_by(|a, b| (a.at - middle).abs().total_cmp(&(b.at - middle).abs()))?;
+    let (early, late) = (rate_lpm(first, mid), rate_lpm(mid, last));
+    let tolerance = (early.min(late) * 0.05).max(0.02)
+        + resolution_lpm(early, mid.at - first.at)
+        + resolution_lpm(late, last.at - mid.at);
+    (last.meter.timestamp > first.meter.timestamp
+        && feedback_span(window.iter().map(|s| s.feedback)) <= FEEDBACK_SPREAD
+        && (early - late).abs() <= tolerance)
+        .then_some((early, late))
+}
+
+fn feedback_span(feedback: impl Iterator<Item = i16> + Clone) -> u16 {
+    feedback
+        .clone()
         .min()
-        .zip(position.iter().max())
-        .map_or(0, |(low, high)| high.abs_diff(*low))
+        .zip(feedback.max())
+        .map_or(0, |(low, high)| high.abs_diff(low))
 }
 
 fn similar_flow(a: f64, b: f64) -> bool {
@@ -818,7 +850,7 @@ fn advance(remaining: u8, increment: u8) -> u8 {
     }
 }
 
-fn sampling(recent: &[Point]) -> (u8, usize, &'static str) {
+fn sampling(recent: &[Point]) -> (u8, Duration, &'static str) {
     if let [a, b, c] = recent
         && recent.iter().all(|p| p.mean_lpm >= MIN_FLOW_LPM)
         && similar_flow(a.mean_lpm, b.mean_lpm)
@@ -832,8 +864,8 @@ fn sampling(recent: &[Point]) -> (u8, usize, &'static str) {
             || (a.mean_lpm - b.mean_lpm).abs()
                 >= STEEP_LPM_PER_PERCENT * f64::from(a.target_percent.abs_diff(b.target_percent)))
     {
-        (FINE, SAMPLES + 2, "resolve steep transition")
+        (FINE, LONG_WINDOW, "resolve steep transition")
     } else {
-        (STEP, SAMPLES, "sample active range")
+        (STEP, WINDOW, "sample active range")
     }
 }

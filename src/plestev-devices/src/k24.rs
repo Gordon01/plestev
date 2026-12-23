@@ -129,6 +129,10 @@ impl Snapshot {
     }
 }
 
+/// The volume the bench meter's measured value advances by at a time, although it counts in
+/// 0.001 L.
+pub const PULSE_LITERS: f64 = 0.0031;
+
 /// Counts per L/min under [`TIME_UNIT_MINUTE`].
 const FLOW_SCALE: f64 = 100.0;
 /// Counts per litre of the measured value.

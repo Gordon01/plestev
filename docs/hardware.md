@@ -46,7 +46,8 @@ This is a logical topology, not a wiring or plumbing schematic. It does not
 specify the number of gateways or serial buses, which devices share a bus,
 device addresses, wiring or pinouts, power distribution, or the physical
 probe interfaces. Those details require confirmation. On the bench, one
-A20-485 valve and one K24 meter share a single RS-485 bus behind one gateway.
+A20-485 valve and one K24 meter share a single RS-485 bus behind one gateway,
+and a 24 V DC supply separate from the gateway's.
 
 ## Bench gateway behaviour
 

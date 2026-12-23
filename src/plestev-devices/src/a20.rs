@@ -13,6 +13,10 @@
 //! - From rest it ignores a target within about 1.1 % of its position.
 //! - It acknowledges writes to the communication-loss registers but keeps them at 0 and never
 //!   acts on them.
+//! - On a 12 V USB-C supply shared with the gateway, its controller sometimes restarted as the
+//!   motor started, most often near closed. The target then read [`UNSET_TARGET`], the drive
+//!   stopped where it got to, and the feedback could read 0 for a moment. Re-sending the target
+//!   moved it on.
 
 use crate::{Device, Exception, RegisterRange};
 
@@ -48,6 +52,13 @@ const SPEED_UP_SECONDS: f64 = 0.85;
 /// A drive at rest does not start for a target this close to its position. On the bench,
 /// 110 never started at once, 105-114 sometimes started seconds later, and 120 always did.
 const DEAD_BAND: f64 = 110.0;
+/// How long a motor start that restarts the controller runs first. Bench drives moved 0-140
+/// counts before stopping; this gives about 60.
+const RUN_BEFORE_RESTART_SECONDS: f64 = 0.3;
+/// How long the feedback reads 0 after a restart. The bench caught it twice, each time in the
+/// first read after the write; the one read that followed, 0.5 s later, showed the position.
+/// The length is a guess.
+const BOOT_SECONDS: f64 = 0.2;
 const STEP_SECONDS: f64 = 0.01;
 
 pub fn encode_per_mille(position: u16) -> Option<u16> {
@@ -105,6 +116,12 @@ pub struct Valve {
     /// Sign of the last motion; 0 before the first, so that the first move pauses too.
     heading: f64,
     stalled: bool,
+    /// Motor starts still to come that restart the controller.
+    failing_starts: u8,
+    /// Seconds until a failing start restarts the controller.
+    restart_seconds: Option<f64>,
+    /// Seconds left of the controller's start-up, while the feedback reads 0.
+    booting_seconds: Option<f64>,
 }
 
 impl Valve {
@@ -118,11 +135,20 @@ impl Valve {
             velocity: 0.0,
             heading: 0.0,
             stalled: false,
+            failing_starts: 0,
+            restart_seconds: None,
+            booting_seconds: None,
         })
     }
 
     pub fn unit(&self) -> u8 {
         self.unit
+    }
+
+    /// Restarts the controller at each of the next `starts` motor starts, as the bench valve
+    /// did on a shared USB-C supply.
+    pub fn restart_on_starts(&mut self, starts: u8) {
+        self.failing_starts = starts;
     }
 
     pub fn opening(&self) -> f64 {
@@ -155,6 +181,17 @@ impl Valve {
     }
 
     fn advance(&mut self, seconds: f64) {
+        self.booting_seconds = self
+            .booting_seconds
+            .map(|left| left - seconds)
+            .filter(|left| *left > 0.0);
+        if let Some(left) = self.restart_seconds.as_mut() {
+            *left -= seconds;
+            if *left <= 0.0 {
+                self.restart();
+                return;
+            }
+        }
         if let Some(left) = self.reversing_seconds.as_mut() {
             *left -= seconds;
             if *left <= 0.0 {
@@ -170,11 +207,12 @@ impl Valve {
             return;
         };
         let direction = (goal - self.position).signum();
-        let speed = if self.velocity * direction > 0.0 {
-            self.velocity.abs()
-        } else {
-            0.0
-        };
+        let starting = self.velocity * direction <= 0.0;
+        if starting && self.failing_starts > 0 {
+            self.failing_starts -= 1;
+            self.restart_seconds = Some(RUN_BEFORE_RESTART_SECONDS);
+        }
+        let speed = if starting { 0.0 } else { self.velocity.abs() };
         let speed = speed + (TOP_SPEED - speed) * (seconds / SPEED_UP_SECONDS);
         if (goal - self.position).abs() <= speed * seconds {
             self.position = goal;
@@ -187,11 +225,23 @@ impl Valve {
         self.heading = direction;
     }
 
+    /// The controller forgets the target and its last direction; the drive stops where it is.
+    fn restart(&mut self) {
+        self.target = None;
+        self.reversing_seconds = None;
+        self.goal = None;
+        self.velocity = 0.0;
+        self.heading = 0.0;
+        self.restart_seconds = None;
+        self.booting_seconds = Some(BOOT_SECONDS);
+    }
+
     fn register(&self, address: u16) -> Result<u16, Exception> {
         match address {
             ADDRESS => Ok(u16::from(self.unit)),
             POSITION_SETTING => Ok(self.target.unwrap_or(UNSET_TARGET)),
             ERROR_STATUS => Ok(u16::from(self.stalled)),
+            POSITION_FEEDBACK if self.booting_seconds.is_some() => Ok(0),
             POSITION_FEEDBACK => Ok(self.position.round() as i16 as u16),
             COMMUNICATION_LOSS_DELAY | COMMUNICATION_LOSS_ACTION => Ok(0),
             _ => Err(Exception::IllegalDataAddress),
@@ -355,6 +405,26 @@ mod tests {
         assert!(feedback(&valve) > reversed_at + 300);
         valve.step(10.0);
         assert_eq!(feedback(&valve), 0);
+    }
+
+    #[test]
+    fn a_restart_at_a_motor_start_forgets_the_target_and_stops_the_drive() {
+        let mut valve = Valve::new(71).unwrap();
+        valve.write_registers(POSITION_SETTING, &[2000]).unwrap();
+        valve.step(10.0);
+        valve.restart_on_starts(1);
+        valve.write_registers(POSITION_SETTING, &[5000]).unwrap();
+        valve.step(0.4);
+        assert_eq!(valve.read_holding(1, 3), Ok(vec![UNSET_TARGET, 0, 0]));
+        valve.step(10.0);
+        let stopped_at = feedback(&valve);
+        assert!((2040..2090).contains(&stopped_at), "{stopped_at}");
+
+        valve.write_registers(POSITION_SETTING, &[5000]).unwrap();
+        valve.step(0.25);
+        assert_eq!(feedback(&valve), stopped_at);
+        valve.step(10.0);
+        assert_eq!(valve.read_holding(1, 3), Ok(vec![5000, 0, 5000]));
     }
 
     #[test]

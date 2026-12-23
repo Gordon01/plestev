@@ -50,9 +50,22 @@ flowmeter.
   The command stopped and attempted a recovery write to 0. A follow-up probe
   read target 0, normal status, feedback 32 counts and 0.00 L/min; five more
   samples stayed at 0.00 L/min with feedback between 32 and 49 counts. No
-  calibration TOML was produced. This one failed first-step write does not
-  establish why the readback was unset. Do not retry the opening sweep until
-  this discrepancy is understood.
+  calibration TOML was produced. The unset target was a controller restart,
+  described next.
+- The controller sometimes restarts as the motor starts. The target then reads
+  `0x8000`, the error status stays 0, and the drive stops after 0–140 counts
+  and holds there. No read went unanswered. Twice, the first read after the
+  write showed feedback 0; the one read that followed, 0.5 s later, showed
+  the real position. Re-sending the target moves the valve on. On 23 December
+  2026 the valve, the meter and the gateway shared one 12 V USB-C to DC-jack
+  cable. With a 100 W charger behind it, 3 of 7 motor starts restarted the
+  controller; with a 45 W one, 8 of 55 did, 7 of them among the 20 starts
+  from 11.5 % or less. From about 11 %, three starts in a row restarted it
+  before the fourth moved. The likely cause is the supply dipping as the
+  motor starts; the datasheet asks for 12–24 V DC and gives a 500 mA
+  locked-rotor current. The valve and the meter now have their own 24 V
+  supply, not yet tried with water. The datasheet forbids hot-plugging, so
+  change supplies with the power off.
 - It acknowledges writes to `0x0010` and `0x0011`, alone or together, but both
   keep reading 0, even after writing 1,500 to `0x0011`. With a 5 s delay and a
   closing action written, a valve left silent for 12 s, and again for 15 s,
@@ -112,6 +125,12 @@ communication-loss writes and reads them back as 0. It does not model
 feedback noise, landing error or the offsets at the ends. Like the bench
 valve, it stays silent on function 06 and holds its position until a target
 is first written.
+
+`Simulator::restart_valve_on_starts` makes a valve's next motor starts
+restart its controller, as the bench valve's did on the USB-C supply. A start
+is the first move, a move from rest or the turn after a reversal pause.
+0.3 s into it, about 60 counts, the drive stops, the target reads `0x8000`
+and the feedback reads 0 for 0.2 s. The next move pauses as after start-up.
 
 Address writes take effect after the reply. The controller client keeps using
 the default addresses, so readdressing is intended for direct simulator

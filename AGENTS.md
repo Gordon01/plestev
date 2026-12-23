@@ -38,6 +38,10 @@ Commit as you go, in logical chunks, and do not push; the owner pushes.
   until it reboots. A20-485 valves answer function 16 only, so write them with
   `Bus::write_registers` even for one register. K24 meters do not answer reads of more than 25
   registers.
+- An A20-485 controller can restart as its motor starts and forget its target, which then reads
+  `0x8000`; the bench valve did on a shared 12 V USB-C supply. Re-send the target a bounded
+  number of times, and never count a read with an unset target as settled. See
+  `docs/a20/README.md`.
 - The bench gateway runs in multi-host mode (wait 512 ms, bus idle 200 ms). Bench devices ignore
   a request that arrives within about 150 ms of another unit's reply, so keep client timeouts at
   1 s or more. See `docs/gateway/README.md`.

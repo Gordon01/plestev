@@ -374,6 +374,19 @@ impl Simulator {
             .len()
     }
 
+    /// Makes each of the valve's next `starts` motor starts restart its controller, as the
+    /// bench valve did on a shared USB-C supply.
+    pub fn restart_valve_on_starts(&self, unit: u8, starts: u8) -> Result<()> {
+        self.state
+            .lock()
+            .expect("simulated plant mutex poisoned")
+            .valves_mut()
+            .find(|valve| valve.unit() == unit)
+            .with_context(|| format!("the simulator has no valve with unit ID {unit}"))?
+            .restart_on_starts(starts);
+        Ok(())
+    }
+
     #[cfg(test)]
     pub fn set_supply(&self, hot_c: f64, cold_c: f64, hot_kpa: f64, cold_kpa: f64) {
         let mut plant = self.state.lock().expect("simulated plant mutex poisoned");

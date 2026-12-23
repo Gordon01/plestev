@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::time::{self, Instant};
 
-use super::{Bus, Connection, MoveOptions, Settlement, ticker};
+use super::{Bus, Connection, MoveOptions, Resends, Settlement, ticker};
 use curve::{Calibration, Point};
 
 const STEP: u8 = 5;
@@ -312,6 +312,7 @@ impl Sweep<'_> {
         }
         let mut ticks = ticker(MOTION.interval);
         let mut settlement = Settlement::default();
+        let mut resends = Resends::default();
         let mut window = Vec::with_capacity(SAMPLES);
         loop {
             ticks.tick().await;
@@ -319,11 +320,15 @@ impl Sweep<'_> {
             let valve_s = self.started.elapsed().as_secs_f64();
             let meter = self.bus.read_flowmeter(self.settings.flowmeter).await?;
             let flow_s = self.started.elapsed().as_secs_f64();
-            let settled = settlement
-                .observe(target, valve.feedback, valve_s, MOTION)
-                .is_some();
+            let restarted = self.armed && valve.target == a20::UNSET_TARGET;
+            let settled = !restarted
+                && settlement
+                    .observe(target, valve.feedback, valve_s, MOTION)
+                    .is_some();
             let phase = if !self.armed {
                 "preflight"
+            } else if restarted {
+                "restart"
             } else if percent == 0 {
                 "closure"
             } else if settled {
@@ -359,6 +364,12 @@ impl Sweep<'_> {
                     meter.flow_lpm < self.settings.max_flow_lpm,
                     Stop::FlowLimit(meter.flow_lpm)
                 );
+            }
+            if restarted {
+                settlement = Settlement::default();
+                resends
+                    .resend(self.bus, self.settings.valve, target)
+                    .await?;
             }
             if !settled || (percent == 0 && meter.flow_lpm != 0.0) {
                 window.clear();
@@ -397,7 +408,7 @@ impl Sweep<'_> {
             );
         } else {
             ensure!(
-                valve.target == target,
+                valve.target == target || valve.target == a20::UNSET_TARGET,
                 "valve target changed unexpectedly to {}",
                 valve.target
             );

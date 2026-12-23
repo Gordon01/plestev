@@ -20,10 +20,13 @@ The `gateway` subcommands find, show and set up the serial gateway; see the
 [gateway notes](gateway/README.md#configuration).
 
 `valve move` writes the target, then samples until the feedback settles. It
-leaves the valve at that target. In its CSV, `elapsed_s` counts from sending
-the target to the valve reading; the flow is read straight after it. `write`
-uses function 06 for a single value unless `--multiple` is given, and the
-A20-485 needs `--multiple`.
+leaves the valve at that target. If the valve's controller restarts and
+forgets the target (see the [A20 notes](a20/README.md#bench-behaviour)), it
+re-sends the target, up to five times per move, and starts settling again;
+its last line says how many re-sends it took. In its CSV, `elapsed_s` counts
+from sending the target to the valve reading; the flow is read straight after
+it. `write` uses function 06 for a single value unless `--multiple` is given,
+and the A20-485 needs `--multiple`.
 
 The bench gateway serves alternating requests to the valve and the meter once
 it enforces a quiet time on the bus (multi-host mode, 200 ms bus idle time).
@@ -64,9 +67,9 @@ On the bench pilot of 23 December 2026, the initial close reached 8 counts
 with zero flow. The first commanded 5 % opening was then read back as an
 unset target (`0x8000`), so the tool stopped and attempted a recovery close.
 Follow-up reads confirmed target 0, healthy feedback near zero and 0.00 L/min.
-No TOML was published. The cause of the unexpected unset readback is unknown;
-do not retry valve-opening tests until investigated. See the [A20 bench
-record](a20/README.md#bench-behaviour).
+No TOML was published. The valve's controller had restarted as the motor
+started, which it did at 3 of 7 starts on that supply, and `calibrate` now
+re-sends a lost target. See the [A20 bench record](a20/README.md#bench-behaviour).
 
 Unlike other bench commands, calibration ignores `PLESTEV_ENDPOINT`. A live
 run requires `--live` to confirm these conditions, an explicit `--endpoint`,
@@ -101,6 +104,9 @@ of target for 0.5 s. The last five consecutive settled readings must span
 a meter clock tick, at most 16 feedback counts and a flow spread of at most
 5 % of the lowest reading or 0.02 L/min, whichever is larger. The total must
 increase for positive flow. These are sampling criteria, not safety limits.
+A reading with the target unset means the controller restarted. Its CSV
+phase is `restart`, it never counts as settled, and the target is re-sent,
+up to five times per step, the closing steps included.
 
 - `--csv` records each complete pair, flushed per row, including transit
   readings and the normal close. It identifies the simulation flag, units,

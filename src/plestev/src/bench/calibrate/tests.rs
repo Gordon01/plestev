@@ -175,6 +175,27 @@ async fn capped_sweep_returns_to_zero_and_keeps_the_turn_only_once() {
 }
 
 #[tokio::test]
+async fn a_lost_target_is_re_sent_and_the_sweep_completes() {
+    let (simulator, mut bus, settings) = bench().await;
+    simulator.restart_valve_on_starts(129, 1).unwrap();
+    let mut csv = Vec::new();
+    let points = acquire(&mut bus, settings, &mut csv, pending())
+        .await
+        .unwrap();
+    assert_eq!(
+        points.iter().map(|p| p.target_percent).collect::<Vec<_>>(),
+        [0, 5, 0]
+    );
+    let trace = String::from_utf8(csv).unwrap();
+    assert_eq!(
+        trace.matches(",turn,restart,5,32768,").count(),
+        1,
+        "{trace}"
+    );
+    assert_stopped(&mut bus).await;
+}
+
+#[tokio::test]
 async fn a_flow_limit_during_motion_forces_a_verified_close() {
     let (_simulator, mut bus, mut settings) = bench().await;
     settings.max_flow_lpm = 0.4;

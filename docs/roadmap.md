@@ -25,13 +25,14 @@ matters and what it is waiting for.
    [read-only baseline](a20/README.md#bench-behaviour) showed zero flow
    but feedback outside the closed tolerance. An authorized close-only move
    subsequently reached near zero. The first 5 % opening write in the
-   supervised pilot read back as an unset target, so the command aborted and
-   verified zero again. **Waiting:** understand this unexpected target
-   readback before any further opening. The cause is unknown. Once resolved,
-   agree on a new pilot with the operator; check meter response, loaded travel
-   against [dry travel](a20/README.md#travel), and whether a short close at
-   +16 to +24 counts still seals. A larger sweep and service loading of
-   calibration data remain separate work.
+   supervised pilot read back as an unset target: the valve's controller
+   restarts at some motor starts, and `valve move` and `calibrate` now
+   re-send a lost target. That path has run only in simulation. **Waiting:**
+   the operator's next session, on the new 24 V supply. Then check whether
+   the restarts persist, meter response, loaded travel against
+   [dry travel](a20/README.md#travel), and whether a short close at +16 to
+   +24 counts still seals. A larger sweep and service loading of calibration
+   data remain separate work.
 4. **Hardware-in-the-loop tests.** Run the bench tests against real devices
    when `PLESTEV_HIL_ENDPOINT`, `PLESTEV_HIL_VALVE` and
    `PLESTEV_HIL_FLOWMETER` are set, and skip them otherwise: decode a probe,
@@ -63,4 +64,7 @@ matters and what it is waiting for.
    corrections of about 1.1 % or less, so the control loop must tolerate that
    dead band. The valve has no working
    communication-loss fallback, so a lost service leaves valves where they
-   are.
+   are. Its controller can also restart at a motor start and forget its
+   target. The service rewrites every target each period, so a lost target
+   returns within a period, but it never reads targets back and does not
+   notice the restart.

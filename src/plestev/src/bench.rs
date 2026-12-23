@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
 use plestev_devices::{
     a20,
@@ -19,6 +19,7 @@ use plestev_devices::{
     k24::{self, reg},
 };
 use plestev_sim::{PlantOptions, Simulator};
+use thiserror::Error;
 use tokio::time::{self, Instant, Interval, MissedTickBehavior};
 
 use crate::{gateway, modbus::Bus, net};
@@ -26,6 +27,9 @@ use crate::{gateway, modbus::Bus, net};
 mod calibrate;
 
 const DEFAULT_PORT: u16 = 502;
+/// Re-sends of a lost target allowed per move. Near closed, the bench valve lost its target
+/// at three motor starts in a row.
+const MAX_RESENDS: u8 = 5;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -345,15 +349,50 @@ impl Settlement {
     }
 }
 
+/// The valve kept losing its target to controller restarts.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("valve {unit} lost its target {losses} times in one move; check its supply")]
+pub struct LostTarget {
+    pub unit: u8,
+    pub losses: u8,
+}
+
+/// Re-sends a target that the valve lost when its controller restarted (see `docs/a20/`).
+#[derive(Default)]
+struct Resends(u8);
+
+impl Resends {
+    async fn resend(&mut self, bus: &mut Bus, unit: u8, target: u16) -> Result<()> {
+        self.0 += 1;
+        ensure!(
+            self.0 <= MAX_RESENDS,
+            LostTarget {
+                unit,
+                losses: self.0
+            }
+        );
+        tracing::warn!(
+            unit,
+            target,
+            resends = self.0,
+            "valve lost its target; re-sending it"
+        );
+        bus.set_valve_target(unit, target).await
+    }
+}
+
 #[derive(Debug)]
 pub struct MoveReport {
     pub samples: Vec<Sample>,
     /// When the feedback entered the tolerance band for good.
     pub reached_after_s: f64,
     pub settled_after_s: f64,
+    /// Times the valve lost the target and it was re-sent.
+    pub resends: u8,
 }
 
 /// Writes `target`, then samples until the feedback stays within tolerance for `stable_for`.
+/// Re-sends the target if the valve loses it, which also restarts the settling time.
 pub async fn move_valve(
     bus: &mut Bus,
     units: ValveUnits,
@@ -366,6 +405,7 @@ pub async fn move_valve(
     let mut ticker = ticker(options.interval);
     let mut samples = Vec::new();
     let mut settlement = Settlement::default();
+    let mut resends = Resends::default();
     loop {
         ticker.tick().await;
         let sample = read_sample(bus, units, started).await?;
@@ -380,11 +420,16 @@ pub async fn move_valve(
                 Feedback(feedback)
             );
         }
-        if let Some(since) = settlement.observe(target, feedback, sample.elapsed_s, options) {
+        if sample.valve.target == a20::UNSET_TARGET {
+            settlement = Settlement::default();
+            resends.resend(bus, units.unit, target).await?;
+        } else if let Some(since) = settlement.observe(target, feedback, sample.elapsed_s, options)
+        {
             return Ok(MoveReport {
                 samples,
                 reached_after_s: since,
                 settled_after_s: sample.elapsed_s,
+                resends: resends.0,
             });
         }
         if started.elapsed() >= options.timeout {
@@ -652,12 +697,19 @@ pub async fn run(command: Command) -> Result<()> {
                 recorder.record(sample)
             })
             .await?;
-            println!(
+            print!(
                 "reached {} after {:.2} s, settled after {:.2} s",
                 Position(target),
                 report.reached_after_s,
                 report.settled_after_s
             );
+            if report.resends > 0 {
+                print!(
+                    "; re-sent the target {} time(s) after the valve lost it",
+                    report.resends
+                );
+            }
+            println!();
             Ok(())
         }
         Command::Valve(ValveCommand::Watch {
@@ -775,6 +827,53 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("error status 1"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn move_re_sends_a_lost_target_and_ignores_reads_during_the_restart() {
+        let (simulator, mut bus, units) = simulated().await;
+        move_valve(&mut bus, units, 1000, options(), |_| Ok(()))
+            .await
+            .unwrap();
+        simulator.restart_valve_on_starts(units.unit, 1).unwrap();
+        let report = move_valve(&mut bus, units, 0, options(), |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(report.resends, 1);
+        let lost = |sample: &&Sample| sample.valve.target == a20::UNSET_TARGET;
+        assert!(
+            report
+                .samples
+                .iter()
+                .filter(lost)
+                .any(|s| s.valve.feedback == 0)
+        );
+        // Two reversal pauses, 0.3 s of travel before the restart and 1.4 s after it.
+        assert!(report.reached_after_s > 2.0, "{report:?}");
+        let last = report.samples.last().unwrap();
+        assert_eq!((last.valve.target, last.valve.feedback), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn move_gives_up_on_a_valve_that_keeps_losing_its_target() {
+        let (simulator, mut bus, units) = simulated().await;
+        simulator
+            .restart_valve_on_starts(units.unit, MAX_RESENDS + 1)
+            .unwrap();
+        let options = MoveOptions {
+            timeout: Duration::from_secs(10),
+            ..options()
+        };
+        let error = move_valve(&mut bus, units, 1000, options, |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<LostTarget>(),
+            Some(&LostTarget {
+                unit: units.unit,
+                losses: MAX_RESENDS + 1
+            })
+        );
     }
 
     #[tokio::test]

@@ -60,6 +60,14 @@ that Modbus readings have tracked visible flow and returned to zero, and
 that no other client is driving the valve. Zero alone is not proof. Check
 both units with `probe` and `valve watch` first.
 
+On the bench pilot of 23 December 2026, the initial close reached 8 counts
+with zero flow. The first commanded 5 % opening was then read back as an
+unset target (`0x8000`), so the tool stopped and attempted a recovery close.
+Follow-up reads confirmed target 0, healthy feedback near zero and 0.00 L/min.
+No TOML was published. The cause of the unexpected unset readback is unknown;
+do not retry valve-opening tests until investigated. See the [A20 bench
+record](a20/README.md#bench-behaviour).
+
 Unlike other bench commands, calibration ignores `PLESTEV_ENDPOINT`. A live
 run requires `--live` to confirm these conditions, an explicit `--endpoint`,
 both unit IDs, both output paths and all four limits. No live limits are

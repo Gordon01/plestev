@@ -42,6 +42,17 @@ flowmeter.
   flow read was zero, and the total stayed at 1.250 L while the meter clock
   advanced 17 s between probes. No target was written. This does not establish
   the closed position, the flow onset or a leak-tight seal.
+- Later that day, a close-only write to 0 succeeded: feedback reached 8
+  counts and flow remained zero. A supervised calibration pilot was then
+  explicitly limited to 100 %, proof of at least 0.1 L/min by 25 %, a
+  40 L/min abort threshold and a 300 s deadline. Its first 5 % target write
+  was followed by a target-register read of `0x8000` (unset), rather than 500.
+  The command stopped and attempted a recovery write to 0. A follow-up probe
+  read target 0, normal status, feedback 32 counts and 0.00 L/min; five more
+  samples stayed at 0.00 L/min with feedback between 32 and 49 counts. No
+  calibration TOML was produced. This one failed first-step write does not
+  establish why the readback was unset. Do not retry the opening sweep until
+  this discrepancy is understood.
 - It acknowledges writes to `0x0010` and `0x0011`, alone or together, but both
   keep reading 0, even after writing 1,500 to `0x0011`. With a 5 s delay and a
   closing action written, a valve left silent for 12 s, and again for 15 s,

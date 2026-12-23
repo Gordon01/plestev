@@ -70,8 +70,11 @@ restarted and lost its target. Each ended with the valve closed again and no
 flow, and none published a TOML. The pilot and the second run stopped at
 their first 5 % step. The third finished the opening half, 0 to 100 %, and
 stopped at its first closing step. `calibrate` now re-sends a lost target
-as often as the valve loses it and reads again after an unanswered read.
-Those runs also compared their flow limits with readings 60 times too low;
+as often as the valve loses it and reads again after an unanswered read. A
+dry rehearsal with the water shut then re-sent three lost targets, two of
+them in its emergency close, stopped at the 20 % proof point for lack of
+flow and verified the close. The three live runs also compared their flow
+limits with readings 60 times too low;
 see the [K24 notes](k24/README.md#registers-used-by-plestev). See the A20
 notes for the [restarts](a20/README.md#restarts) and the
 measured [flow](a20/README.md#flow). The bench branch passes about 12.5 L/min

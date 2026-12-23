@@ -28,9 +28,9 @@ matters and what it is waiting for.
    [flow curve](a20/README.md#flow) instead: the closed valve seals, since
    flow stops at about 11 %. `valve move` and `calibrate` now re-send a lost
    target as often as the valve loses it, and read again after up to two
-   unanswered valve reads in a row. That path has run only in simulation,
-   although scripted re-sends recovered every restart on the bench.
-   **Waiting:** a full `calibrate --live --max-flow-lpm 15`
+   unanswered valve reads in a row. A dry rehearsal on the bench re-sent
+   three lost targets, two of them in its emergency close, and verified the
+   close. **Waiting:** a full `calibrate --live --max-flow-lpm 15`
    run with the operator present, which also gives loaded travel to compare
    with [dry travel](a20/README.md#travel). A larger sweep and service
    loading of calibration data remain separate work.

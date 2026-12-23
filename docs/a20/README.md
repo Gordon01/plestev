@@ -156,6 +156,11 @@ moves, a re-sent close after a restart while closing. One read went
 unanswered again. No condensation showed on the valve, and to the ear a
 restart sounds like a normal start that gives up after a moment.
 
+That evening, a dry `calibrate` rehearsal with the water shut lost its target
+once at its first opening and twice in its emergency close from 20 %, so a
+re-sent close restarted the controller again. Re-sending the target each
+time completed both moves, and the close was verified.
+
 The cause is not known, but the supply is unlikely: the same cable ran
 cleanly before the valve met water, and neither the 24 V supply nor the
 capacitor helped. The restarts go on with the water shut and standing in the

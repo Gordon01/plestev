@@ -74,7 +74,15 @@ matters and what it is waiting for.
    through the bench gateway a request can take 450 ms, or about 700 ms with
    another client polling. The controller's cold-flow proof (2 s) and stop
    (10 s) timeouts were raised to fit the measured valve travel, so the
-   review must check them against real flow. A valve at rest ignores
+   review must check them against real flow. The proof is already too short
+   for the simulated meter, whose reading creeps up to a new flow as the
+   bench meter's did after an idle bench (see [K24 notes](k24/README.md)):
+   it trips "cold flow was not established", so the three service
+   simulation tests are ignored. Bench run 6 also put the cold branch's
+   first flow between 10 and 15 % opening, well past the 2 % the proof
+   assumes. The proof should wait for the measured value to rise, or for as
+   long as the calibrated onset and the meter's lag need; the tests then
+   need about 30 s to settle. A valve at rest ignores
    corrections of about 1.1 % or less, so the control loop must tolerate that
    dead band. The valve has no working
    communication-loss fallback, so a lost service leaves valves where they

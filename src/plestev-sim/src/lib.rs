@@ -474,7 +474,8 @@ mod tests {
                 .write_registers(a20::POSITION_SETTING, &[5000])
                 .unwrap();
         }
-        plant.step(10.0);
+        // Long enough for the meters' readings to catch up.
+        plant.step(60.0);
         let total: f64 = (0..2)
             .flat_map(|channel| [(channel, Branch::Hot), (channel, Branch::Cold)])
             .map(|(channel, branch)| flow_lpm(&mut plant, channel, branch))
@@ -495,6 +496,10 @@ mod tests {
             .unwrap();
         plant.step(10.0);
         assert_eq!(flow_lpm(&mut plant, 0, Branch::Hot), 0.0);
+        // The readings are still creeping up to the real flow.
+        let hot = flow_lpm(&mut plant, 1, Branch::Hot);
+        assert!(hot > 3.0 && hot < 5.0, "{hot}");
+        plant.step(60.0);
         assert_eq!(flow_lpm(&mut plant, 1, Branch::Hot), 5.0);
         assert_eq!(flow_lpm(&mut plant, 1, Branch::Cold), 3.0);
         let id = DeviceId::Flowmeter(FlowmeterId::new(1, Branch::Cold).unwrap());
@@ -503,7 +508,7 @@ mod tests {
             .unwrap()
             .read_holding(reg::TIMESTAMP as u16, 2)
             .unwrap();
-        assert_eq!(timestamp, [0, 1010]);
+        assert_eq!(timestamp, [0, 1070]);
     }
 
     #[test]
@@ -575,10 +580,10 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            if decode_flow_lpm(&registers) == Ok(5.0) {
+            if decode_flow_lpm(&registers).is_ok_and(|flow| flow > 0.0) {
                 break;
             }
-            assert!(time::Instant::now() < deadline, "flow never settled");
+            assert!(time::Instant::now() < deadline, "flow never started");
             time::sleep(Duration::from_millis(20)).await;
         }
 

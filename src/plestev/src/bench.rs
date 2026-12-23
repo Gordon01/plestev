@@ -846,7 +846,11 @@ mod tests {
         assert!(report.samples[0].valve.feedback < 900);
         let last = report.samples.last().unwrap();
         assert_eq!((last.valve.target, last.valve.feedback), (1000, 1000));
-        assert!((last.flow_lpm.unwrap() - 1.0).abs() < 0.01, "{last:?}");
+        // The meter's reading is still creeping up to the 1 L/min the valve now passes.
+        assert!(
+            last.flow_lpm.is_some_and(|flow| flow > 0.0 && flow < 1.0),
+            "{last:?}"
+        );
     }
 
     #[tokio::test]

@@ -70,7 +70,9 @@ at 0 and stays silent on reads of more than 25 registers. It provides:
 - a one-minute average flow, encoded like the instantaneous flow, as the
   protocol document suggests; the bench meter has not confirmed it;
 - the measured value and the total, which stay equal because no reset is
-  simulated;
+  simulated and count whole 3.1 mL pulses;
 - the timestamp, unit and identification registers.
 
-It models ideal readings and does not inject sensor error or the low-flow lag.
+Its instantaneous flow follows the real flow with a 6 s time constant, the
+slowest the bench meter showed, and reads 0 as soon as the flow stops. It
+injects no sensor error.

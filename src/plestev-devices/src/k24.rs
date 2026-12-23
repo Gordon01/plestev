@@ -142,6 +142,9 @@ const TOTAL_SCALE: f64 = 100.0;
 const MAX_FLOW_VALUE: u32 = 999_999_999;
 const MAX_TOTAL_VALUE: u32 = 999_999_999;
 const AVERAGE_WINDOW_S: f64 = 60.0;
+/// The time constant the simulated instantaneous flow follows the real flow with. The bench
+/// meter sometimes caught up within a poll, but after an idle bench it crept up like this.
+const FLOW_LAG_S: f64 = 6.0;
 
 const BAUD_RATE: u32 = 9600;
 const PRODUCT_INFO: u32 = 0x0114_2c01;
@@ -161,7 +164,9 @@ pub fn decode_flow_lpm(registers: &[u16]) -> Result<f64, DecodeError> {
     }
 }
 
-/// A K24 with no sensor error, set up and encoding like the bench meter. Its measured value is
+/// A K24 set up and encoding like the bench meter. Its volumes count whole
+/// [`PULSE_LITERS`] pulses, and its instantaneous flow lags the real flow, as the bench
+/// meter's did at its slowest, but reads 0 as soon as the flow stops. Its measured value is
 /// never reset, so it equals the total, and its shift total stays 0. The average flow follows
 /// the datasheet's one-minute window, encoded like the instantaneous flow; the bench meter has
 /// not confirmed either.
@@ -170,7 +175,8 @@ pub struct K24Meter {
     unit_id: u8,
     flow_lpm: f64,
     average_flow_lpm: f64,
-    total_liters: f64,
+    /// The real volume, of which the registers show whole pulses.
+    volume_liters: f64,
     unix_time: u32,
 }
 
@@ -180,21 +186,21 @@ impl K24Meter {
             unit_id: id.unit_id(),
             flow_lpm: 0.0,
             average_flow_lpm: 0.0,
-            total_liters: 0.0,
+            volume_liters: 0.0,
             unix_time: 0,
         }
     }
 
     pub fn step(&mut self, flow_lpm: f64, elapsed_seconds: f64, unix_time: u32) {
-        self.flow_lpm = flow_lpm;
-        self.total_liters += flow_lpm * elapsed_seconds / 60.0;
-        let blend = 1.0 - (-elapsed_seconds / AVERAGE_WINDOW_S).exp();
-        self.average_flow_lpm += (flow_lpm - self.average_flow_lpm) * blend;
+        let blend = |window: f64| 1.0 - (-elapsed_seconds / window).exp();
+        if flow_lpm == 0.0 {
+            self.flow_lpm = 0.0;
+        } else {
+            self.flow_lpm += (flow_lpm - self.flow_lpm) * blend(FLOW_LAG_S);
+        }
+        self.volume_liters += flow_lpm * elapsed_seconds / 60.0;
+        self.average_flow_lpm += (flow_lpm - self.average_flow_lpm) * blend(AVERAGE_WINDOW_S);
         self.unix_time = unix_time;
-    }
-
-    pub fn flow_lpm(&self) -> f64 {
-        self.flow_lpm
     }
 
     fn registers(&self) -> [u16; reg::COUNT] {
@@ -204,7 +210,8 @@ impl K24Meter {
         write_u32(&mut registers, reg::PRODUCT_INFO, PRODUCT_INFO);
         write_u32(&mut registers, reg::HARDWARE_INFO, HARDWARE_INFO);
         write_u32(&mut registers, reg::SOFTWARE_INFO, SOFTWARE_INFO);
-        let volume = |scale| scaled_u32(self.total_liters, scale, MAX_TOTAL_VALUE);
+        let counted = (self.volume_liters / PULSE_LITERS).floor() * PULSE_LITERS;
+        let volume = |scale| scaled_u32(counted, scale, MAX_TOTAL_VALUE);
         write_u32(&mut registers, reg::MEASURED_VALUE, volume(MEASURED_SCALE));
         write_u32(&mut registers, reg::TOTAL, volume(TOTAL_SCALE));
         let flow = |lpm| scaled_u32(lpm, FLOW_SCALE, MAX_FLOW_VALUE);
@@ -261,9 +268,9 @@ mod tests {
         assert_eq!(read(&meter, reg::ADDRESS, 1), [5]);
         assert_eq!(read(&meter, reg::BAUD_RATE, 2), [0, 9600]);
         assert_eq!(read(&meter, reg::UNIT, 1), [3]);
-        // 2.27 L/min for a minute is 2.27 L: three decimals in the measured value, two in the
-        // total, and nothing in the shift total.
-        assert_eq!(read(&meter, reg::MEASURED_VALUE, 2), [0, 2270]);
+        // 2.27 L/min for a minute is 2.27 L, or 732 whole pulses: 2.269 L in the measured
+        // value's three decimals, 2.27 L in the total's two, and nothing in the shift total.
+        assert_eq!(read(&meter, reg::MEASURED_VALUE, 2), [0, 2269]);
         assert_eq!(read(&meter, reg::SHIFT_TOTAL, 2), [0, 0]);
         assert_eq!(read(&meter, reg::TOTAL, 2), [0, 227]);
         assert_eq!(
@@ -292,7 +299,7 @@ mod tests {
             })
         );
         let mut meter = meter();
-        meter.step(12.34, 1.0, 0);
+        meter.step(12.34, 60.0, 0);
         let range = INSTANTANEOUS_FLOW_RANGE;
         let registers = meter.read_holding(range.address, range.count).unwrap();
         assert_close(decode_flow_lpm(&registers).unwrap(), 12.34);
@@ -310,7 +317,7 @@ mod tests {
         assert_eq!(snapshot.product_info, PRODUCT_INFO);
         assert_eq!(
             (snapshot.measured_liters, snapshot.total_liters),
-            (2.27, 2.27)
+            (2.269, 2.27)
         );
         assert_eq!(snapshot.shift_total, 0);
         assert_close(snapshot.flow_lpm, 2.27);
@@ -353,6 +360,29 @@ mod tests {
         assert_eq!(snapshot.correction_pulse, 10000);
         assert_eq!(snapshot.timestamp, 1_780_685_319);
         assert_eq!(snapshot.flow_lpm, 0.0);
+    }
+
+    #[test]
+    fn flow_lags_the_counted_volume_until_the_flow_stops() {
+        let mut trickle = meter();
+        // 0.06 L/min fills a pulse in 3.1 s.
+        trickle.step(0.06, 3.0, 0);
+        assert_eq!(snapshot(&trickle).measured_liters, 0.0);
+        trickle.step(0.06, 1.0, 0);
+        assert_eq!(snapshot(&trickle).measured_liters, 0.003);
+
+        let mut meter = meter();
+        meter.step(6.0, FLOW_LAG_S, 0);
+        let opened = snapshot(&meter);
+        // 0.6 L has passed, 193 whole pulses, while the reading has crept to 63 % of 6 L/min.
+        assert_eq!(opened.measured_liters, 0.598);
+        assert_eq!(opened.flow_lpm, 3.79);
+        meter.step(6.0, 10.0 * FLOW_LAG_S, 0);
+        assert_eq!(snapshot(&meter).flow_lpm, 6.0);
+        meter.step(3.0, FLOW_LAG_S, 0);
+        assert_eq!(snapshot(&meter).flow_lpm, 4.1);
+        meter.step(0.0, 0.05, 0);
+        assert_eq!(snapshot(&meter).flow_lpm, 0.0);
     }
 
     #[test]

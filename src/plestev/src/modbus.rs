@@ -312,7 +312,8 @@ mod tests {
             .await
             .unwrap();
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        // The simulated meters' readings creep up to the real flow over about 40 s.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         let readings = loop {
             let (_, readings) = adapter.read_all().await.unwrap();
             let settled = (readings[0].hot_flow_lpm - 5.0).abs() <= 0.01

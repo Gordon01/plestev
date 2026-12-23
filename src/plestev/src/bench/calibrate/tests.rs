@@ -177,7 +177,7 @@ async fn capped_sweep_returns_to_zero_and_keeps_the_turn_only_once() {
 #[tokio::test]
 async fn a_lost_target_is_re_sent_and_the_sweep_completes() {
     let (simulator, mut bus, settings) = bench().await;
-    simulator.restart_valve_on_starts(129, 1).unwrap();
+    simulator.restart_valve_on_reversals(129, 1).unwrap();
     let mut csv = Vec::new();
     let points = acquire(&mut bus, settings, &mut csv, pending())
         .await

@@ -13,10 +13,11 @@
 //! - From rest it ignores a target within about 1.1 % of its position.
 //! - It acknowledges writes to the communication-loss registers but keeps them at 0 and never
 //!   acts on them.
-//! - On a 12 V USB-C supply shared with the gateway, its controller sometimes restarted as the
-//!   motor started, most often near closed. The target then read [`UNSET_TARGET`], the drive
-//!   stopped where it got to, and the feedback could read 0 for a moment. Re-sending the target
-//!   moved it on.
+//! - The bench valve's controller restarted at more than half of the moves that reversed both
+//!   the drive's last motion and the controller's last move, and almost never at others. The
+//!   target then read [`UNSET_TARGET`], the drive stopped, and the feedback could read 0 for a
+//!   moment. The restarted controller acted as if it had last closed, but the drive kept its
+//!   last direction: the reversal pause follows the drive. Re-sending the target moved it on.
 
 use crate::{Device, Exception, RegisterRange};
 
@@ -52,13 +53,9 @@ const SPEED_UP_SECONDS: f64 = 0.85;
 /// A drive at rest does not start for a target this close to its position. On the bench,
 /// 110 never started at once, 105-114 sometimes started seconds later, and 120 always did.
 const DEAD_BAND: f64 = 110.0;
-/// How long a motor start that restarts the controller runs first. Bench drives moved 0-140
-/// counts before stopping; this gives about 60.
-const RUN_BEFORE_RESTART_SECONDS: f64 = 0.3;
-/// How long the feedback reads 0 after a restart. The bench caught it twice, each time in the
-/// first read after the write; the one read that followed, 0.5 s later, showed the position.
-/// The length is a guess.
-const BOOT_SECONDS: f64 = 0.2;
+/// How long the feedback reads 0 after a restart. Read about every 0.23 s, 18 of 50 bench
+/// restarts showed one read of 0 and none showed two, which suggests about 0.1 s.
+const BOOT_SECONDS: f64 = 0.1;
 const STEP_SECONDS: f64 = 0.01;
 
 pub fn encode_per_mille(position: u16) -> Option<u16> {
@@ -113,13 +110,14 @@ pub struct Valve {
     position: f64,
     /// Signed, in position units per second.
     velocity: f64,
-    /// Sign of the last motion; 0 before the first, so that the first move pauses too.
+    /// Sign of the last motion; 0 before the first, so that the first move pauses too. A
+    /// controller restart keeps it.
     heading: f64,
+    /// Sign of the controller's last move; a fresh controller acts as if it last closed.
+    commanded: f64,
     stalled: bool,
-    /// Motor starts still to come that restart the controller.
-    failing_starts: u8,
-    /// Seconds until a failing start restarts the controller.
-    restart_seconds: Option<f64>,
+    /// Reversals of both the drive and the controller still to come that restart the controller.
+    failing_reversals: u8,
     /// Seconds left of the controller's start-up, while the feedback reads 0.
     booting_seconds: Option<f64>,
 }
@@ -134,9 +132,9 @@ impl Valve {
             position: 0.0,
             velocity: 0.0,
             heading: 0.0,
+            commanded: -1.0,
             stalled: false,
-            failing_starts: 0,
-            restart_seconds: None,
+            failing_reversals: 0,
             booting_seconds: None,
         })
     }
@@ -145,10 +143,10 @@ impl Valve {
         self.unit
     }
 
-    /// Restarts the controller at each of the next `starts` motor starts, as the bench valve
-    /// did on a shared USB-C supply.
-    pub fn restart_on_starts(&mut self, starts: u8) {
-        self.failing_starts = starts;
+    /// Restarts the controller at each of the next `reversals` moves against both the drive's
+    /// last motion and the controller's last move, as the bench valve did at more than half.
+    pub fn restart_on_reversals(&mut self, reversals: u8) {
+        self.failing_reversals = reversals;
     }
 
     pub fn opening(&self) -> f64 {
@@ -185,13 +183,6 @@ impl Valve {
             .booting_seconds
             .map(|left| left - seconds)
             .filter(|left| *left > 0.0);
-        if let Some(left) = self.restart_seconds.as_mut() {
-            *left -= seconds;
-            if *left <= 0.0 {
-                self.restart();
-                return;
-            }
-        }
         if let Some(left) = self.reversing_seconds.as_mut() {
             *left -= seconds;
             if *left <= 0.0 {
@@ -207,11 +198,12 @@ impl Valve {
             return;
         };
         let direction = (goal - self.position).signum();
-        let starting = self.velocity * direction <= 0.0;
-        if starting && self.failing_starts > 0 {
-            self.failing_starts -= 1;
-            self.restart_seconds = Some(RUN_BEFORE_RESTART_SECONDS);
+        if direction != self.heading && direction != self.commanded && self.failing_reversals > 0 {
+            self.failing_reversals -= 1;
+            self.restart();
+            return;
         }
+        let starting = self.velocity * direction <= 0.0;
         let speed = if starting { 0.0 } else { self.velocity.abs() };
         let speed = speed + (TOP_SPEED - speed) * (seconds / SPEED_UP_SECONDS);
         if (goal - self.position).abs() <= speed * seconds {
@@ -223,16 +215,17 @@ impl Valve {
             self.position += self.velocity * seconds;
         }
         self.heading = direction;
+        self.commanded = direction;
     }
 
-    /// The controller forgets the target and its last direction; the drive stops where it is.
+    /// The controller forgets the target and acts as if it last closed; the drive stops where
+    /// it is and keeps its last direction.
     fn restart(&mut self) {
         self.target = None;
         self.reversing_seconds = None;
         self.goal = None;
         self.velocity = 0.0;
-        self.heading = 0.0;
-        self.restart_seconds = None;
+        self.commanded = -1.0;
         self.booting_seconds = Some(BOOT_SECONDS);
     }
 
@@ -408,23 +401,45 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_at_a_motor_start_forgets_the_target_and_stops_the_drive() {
+    fn a_restart_needs_both_the_drive_and_the_controller_to_reverse() {
         let mut valve = Valve::new(71).unwrap();
         valve.write_registers(POSITION_SETTING, &[2000]).unwrap();
         valve.step(10.0);
-        valve.restart_on_starts(1);
-        valve.write_registers(POSITION_SETTING, &[5000]).unwrap();
-        valve.step(0.4);
+        valve.restart_on_reversals(2);
+        valve.write_registers(POSITION_SETTING, &[4000]).unwrap();
+        valve.step(10.0);
+        assert_eq!(valve.read_holding(1, 3), Ok(vec![4000, 0, 4000]));
+
+        valve.write_registers(POSITION_SETTING, &[2000]).unwrap();
+        valve.step(0.35);
         assert_eq!(valve.read_holding(1, 3), Ok(vec![UNSET_TARGET, 0, 0]));
         valve.step(10.0);
-        let stopped_at = feedback(&valve);
-        assert!((2040..2090).contains(&stopped_at), "{stopped_at}");
+        assert_eq!(valve.read_holding(1, 3), Ok(vec![UNSET_TARGET, 0, 4000]));
 
-        valve.write_registers(POSITION_SETTING, &[5000]).unwrap();
-        valve.step(0.25);
-        assert_eq!(feedback(&valve), stopped_at);
+        // The controller reverses from closing, but the drive goes on opening, without a pause.
+        valve.write_registers(POSITION_SETTING, &[6000]).unwrap();
+        valve.step(0.1);
+        assert!(feedback(&valve) > 4000);
         valve.step(10.0);
-        assert_eq!(valve.read_holding(1, 3), Ok(vec![5000, 0, 5000]));
+        assert_eq!(valve.read_holding(1, 3), Ok(vec![6000, 0, 6000]));
+    }
+
+    #[test]
+    fn a_restarted_controller_acts_as_if_it_last_closed() {
+        let mut valve = Valve::new(71).unwrap();
+        valve.write_registers(POSITION_SETTING, &[4000]).unwrap();
+        valve.step(10.0);
+        valve.restart_on_reversals(2);
+        valve.write_registers(POSITION_SETTING, &[2000]).unwrap();
+        valve.step(10.0);
+        assert_eq!(valve.read_holding(1, 3), Ok(vec![UNSET_TARGET, 0, 4000]));
+
+        // The re-sent close reverses the drive, which pauses, but not the controller.
+        valve.write_registers(POSITION_SETTING, &[2000]).unwrap();
+        valve.step(0.25);
+        assert_eq!(feedback(&valve), 4000);
+        valve.step(10.0);
+        assert_eq!(valve.read_holding(1, 3), Ok(vec![2000, 0, 2000]));
     }
 
     #[test]

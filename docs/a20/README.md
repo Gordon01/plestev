@@ -50,22 +50,8 @@ flowmeter.
   The command stopped and attempted a recovery write to 0. A follow-up probe
   read target 0, normal status, feedback 32 counts and 0.00 L/min; five more
   samples stayed at 0.00 L/min with feedback between 32 and 49 counts. No
-  calibration TOML was produced. The unset target was a controller restart,
-  described next.
-- The controller sometimes restarts as the motor starts. The target then reads
-  `0x8000`, the error status stays 0, and the drive stops after 0–140 counts
-  and holds there. No read went unanswered. Twice, the first read after the
-  write showed feedback 0; the one read that followed, 0.5 s later, showed
-  the real position. Re-sending the target moves the valve on. On 23 December
-  2026 the valve, the meter and the gateway shared one 12 V USB-C to DC-jack
-  cable. With a 100 W charger behind it, 3 of 7 motor starts restarted the
-  controller; with a 45 W one, 8 of 55 did, 7 of them among the 20 starts
-  from 11.5 % or less. From about 11 %, three starts in a row restarted it
-  before the fourth moved. The likely cause is the supply dipping as the
-  motor starts; the datasheet asks for 12–24 V DC and gives a 500 mA
-  locked-rotor current. The valve and the meter now have their own 24 V
-  supply, not yet tried with water. The datasheet forbids hot-plugging, so
-  change supplies with the power off.
+  calibration TOML was produced. The unset target was a
+  [controller restart](#restarts).
 - It acknowledges writes to `0x0010` and `0x0011`, alone or together, but both
   keep reading 0, even after writing 1,500 to `0x0011`. With a 5 s delay and a
   closing action written, a valve left silent for 12 s, and again for 15 s,
@@ -85,7 +71,10 @@ and `valve watch`. Timestamps are reply arrivals, which lag the valve by about
   still unchanged 0.4–0.8 s after the write and first moved at 0.64–0.99 s;
   in two, it had moved by 0.54 s. For 20 % steps, reversals took
   2.75–2.81 s to come within 1 %, and moves in the same direction
-  2.29–2.59 s.
+  2.29–2.59 s. The pause follows the drive's last motion, not the
+  controller's: after a [restart](#restarts), a close that reversed the drive
+  paused, and an opening that continued it did not. It is probably slack in
+  the gearing.
 - **Speed.** The drive speeds up over about a second, then runs at about
   1,275–1,300 counts per second (13 % per second) and stops at the target
   without slowing down. Average speed therefore depends on the step: about
@@ -110,6 +99,60 @@ and `valve watch`. Timestamps are reply arrivals, which lag the valve by about
   pause: heading for 8,000, a write of 4,000 stopped it at 4,009–4,018 with
   no overshoot. A reversal mid-stroke keeps going the old way during the
   pause, overrunning by a few hundred counts, then turns and speeds up again.
+
+### Restarts
+
+The controller sometimes restarts during a move. The target then reads
+`0x8000` and the error status stays 0, the drive stops and holds where it
+is, and re-sending the target moves the valve on. A restart needs the move
+to reverse both the drive's last motion and the controller's last move. The
+restarted controller acts as if it had last closed, while the drive keeps its
+last direction, so after a restart the two can disagree. Later on 23 December
+2026, with the water shut and the valve and meter on their own 24 V supply,
+142 moves of at least 120 counts gave:
+
+| Move | Controller | Drive | Restarts |
+| --- | --- | --- | --- |
+| Opening | reverses | reverses | 36 of 50 |
+| Closing | reverses | reverses | 18 of 35 |
+| Opening after a restart | reverses | continues | 1 of 21 |
+| Closing after a restart | continues | reverses | 0 of 14 |
+| Either | continues | continues | 0 of 22 |
+
+Double reversals restarted it anywhere from 0 to 100 %, after steps of 5–20 %
+and rests of 2–15 s, mid-stroke (5 of 9), and with no other bus traffic for
+2.5 s (6 of 8). Writes within the dead band never did (0 of 11).
+
+Of the 54 restarts seen, 32 came before any motion; when polled, the first
+read, about 0.45 s after the write was sent, usually showed them. Another 17
+came after 17–74 counts of motion from rest, all but one on openings, and
+most showed by 0.87–1.23 s. The drive then ran on by up to about 160 counts
+(median about 80) with the target already unset. Five came during a
+mid-stroke reversal and stopped within about 66 counts.
+
+At 4 of the 55 restarts, a read sent 0.22–0.73 s after the write went
+unanswered for 1.5 s. The next read was answered and the gateway did not
+stall, but `Bus::transact` does not retry, so such a read stops `valve move`
+or a `calibrate` run, which then closes the valve. Away from the closed end,
+18 of 50 restarts showed one read of feedback 0, never two in a row; the next
+read, 0.06–0.33 s later, showed the real position. Reads came about 0.23 s
+apart, which suggests the zero lasts about 0.1 s.
+
+Dry travel tests on the night of 22 to 23 December 2026, before water was
+connected and on a supply not recorded, saw no restart in 33 reversals.
+Earlier on 23 December, wet, the valve, the meter and the gateway shared one
+12 V USB-C to DC-jack cable: 3 of 7 motor starts restarted the controller
+behind a 100 W charger, and 8 of 55 behind a 45 W one, about half of the
+reversals among them. The 24 V supply did not lower the rate. A full stroke
+took 9.12 s on it, as on 12 V, so either the drive regulates its speed or the
+valve was not on the new supply.
+
+The cause is not known. A supply dip, the first guess, is less likely after
+the 24 V result. Other candidates are a transient as the motor driver
+reverses, the shock as the drive takes up its slack, a firmware fault on the
+reversal path, and moisture from the cold water. The datasheet asks for
+12–24 V DC, gives a 500 mA locked-rotor current and forbids hot-plugging, so
+change supplies with the power off.
 
 ### Flow
 
@@ -160,11 +203,15 @@ feedback noise, landing error or the offsets at the ends. Like the bench
 valve, it stays silent on function 06 and holds its position until a target
 is first written.
 
-`Simulator::restart_valve_on_starts` makes a valve's next motor starts
-restart its controller, as the bench valve's did on the USB-C supply. A start
-is the first move, a move from rest or the turn after a reversal pause.
-0.3 s into it, about 60 counts, the drive stops, the target reads `0x8000`
-and the feedback reads 0 for 0.2 s. The next move pauses as after start-up.
+`Simulator::restart_valve_on_reversals` makes a valve's controller restart at
+each of its next moves that reverse both the drive's last motion and the
+controller's last move. A restart comes as the reversal pause ends, before
+any motion: the drive stops, the target reads `0x8000`, and the feedback
+reads 0 for 0.1 s. The restarted controller, like one just started, acts as
+if it last closed, while the drive keeps its direction. A re-sent opening can
+therefore restart it again, and a re-sent close cannot, but still pauses.
+Restarts after motion has started, the drive running on and unanswered reads
+are not modelled.
 
 Address writes take effect after the reply. The controller client keeps using
 the default addresses, so readdressing is intended for direct simulator

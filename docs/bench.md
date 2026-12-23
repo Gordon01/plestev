@@ -21,7 +21,7 @@ The `gateway` subcommands find, show and set up the serial gateway; see the
 
 `valve move` writes the target, then samples until the feedback settles. It
 leaves the valve at that target. If the valve's controller restarts and
-forgets the target (see the [A20 notes](a20/README.md#bench-behaviour)), it
+forgets the target (see the [A20 notes](a20/README.md#restarts)), it
 re-sends the target, up to five times per move, and starts settling again;
 its last line says how many re-sends it took. In its CSV, `elapsed_s` counts
 from sending the target to the valve reading; the flow is read straight after
@@ -69,8 +69,8 @@ flow, and none published a TOML. The pilot and the second run stopped at
 their first 5 % step. The third finished the opening half, 0 to 100 %, and
 stopped at its first closing step. `calibrate` now re-sends a lost target.
 Those runs also compared their flow limits with readings 60 times too low;
-see the [K24 notes](k24/README.md#registers-used-by-plestev). See the
-[A20 bench record](a20/README.md#bench-behaviour) for the restarts and the
+see the [K24 notes](k24/README.md#registers-used-by-plestev). See the A20
+notes for the [restarts](a20/README.md#restarts) and the
 measured [flow](a20/README.md#flow). The bench branch passes about 12.5 L/min
 fully open, so a full sweep there needs a `--max-flow-lpm` above that, such
 as 15.

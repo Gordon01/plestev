@@ -27,8 +27,8 @@ use crate::{gateway, modbus::Bus, net};
 mod calibrate;
 
 const DEFAULT_PORT: u16 = 502;
-/// Re-sends of a lost target allowed per move. Near closed, the bench valve lost its target
-/// at three motor starts in a row.
+/// Re-sends of a lost target allowed per move. A re-sent opening can restart the controller
+/// again; the bench valve once lost its target at three starts in a row.
 const MAX_RESENDS: u8 = 5;
 
 #[derive(Debug, Subcommand)]
@@ -351,7 +351,7 @@ impl Settlement {
 
 /// The valve kept losing its target to controller restarts.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("valve {unit} lost its target {losses} times in one move; check its supply")]
+#[error("valve {unit} lost its target {losses} times in one move; its controller keeps restarting")]
 pub struct LostTarget {
     pub unit: u8,
     pub losses: u8,
@@ -835,7 +835,7 @@ mod tests {
         move_valve(&mut bus, units, 1000, options(), |_| Ok(()))
             .await
             .unwrap();
-        simulator.restart_valve_on_starts(units.unit, 1).unwrap();
+        simulator.restart_valve_on_reversals(units.unit, 1).unwrap();
         let report = move_valve(&mut bus, units, 0, options(), |_| Ok(()))
             .await
             .unwrap();
@@ -848,8 +848,8 @@ mod tests {
                 .filter(lost)
                 .any(|s| s.valve.feedback == 0)
         );
-        // Two reversal pauses, 0.3 s of travel before the restart and 1.4 s after it.
-        assert!(report.reached_after_s > 2.0, "{report:?}");
+        // Two reversal pauses and 1.4 s of travel, counted from the first write.
+        assert!(report.reached_after_s > 1.8, "{report:?}");
         let last = report.samples.last().unwrap();
         assert_eq!((last.valve.target, last.valve.feedback), (0, 0));
     }
@@ -858,7 +858,7 @@ mod tests {
     async fn move_gives_up_on_a_valve_that_keeps_losing_its_target() {
         let (simulator, mut bus, units) = simulated().await;
         simulator
-            .restart_valve_on_starts(units.unit, MAX_RESENDS + 1)
+            .restart_valve_on_reversals(units.unit, MAX_RESENDS + 1)
             .unwrap();
         let options = MoveOptions {
             timeout: Duration::from_secs(10),

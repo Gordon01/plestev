@@ -374,16 +374,16 @@ impl Simulator {
             .len()
     }
 
-    /// Makes each of the valve's next `starts` motor starts restart its controller, as the
-    /// bench valve did on a shared USB-C supply.
-    pub fn restart_valve_on_starts(&self, unit: u8, starts: u8) -> Result<()> {
+    /// Makes the valve's controller restart at each of its next `reversals` moves against both
+    /// the drive's last motion and the controller's last move, as the bench valve's did.
+    pub fn restart_valve_on_reversals(&self, unit: u8, reversals: u8) -> Result<()> {
         self.state
             .lock()
             .expect("simulated plant mutex poisoned")
             .valves_mut()
             .find(|valve| valve.unit() == unit)
             .with_context(|| format!("the simulator has no valve with unit ID {unit}"))?
-            .restart_on_starts(starts);
+            .restart_on_reversals(reversals);
         Ok(())
     }
 

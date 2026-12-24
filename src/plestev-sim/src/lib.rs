@@ -154,14 +154,16 @@ impl Plant {
     fn device_mut(&mut self, id: DeviceId) -> Option<&mut dyn Device> {
         match id {
             DeviceId::Controller => Some(self),
-            DeviceId::Flowmeter(id) => {
-                let channel = self.channels.get_mut(id.channel())?;
-                Some(match id.branch() {
-                    Branch::Hot => &mut channel.hot_flowmeter,
-                    Branch::Cold if channel.channel_model.mixing => &mut channel.cold_flowmeter,
-                    Branch::Cold => return None,
-                })
-            }
+            DeviceId::Flowmeter(id) => self.flowmeter_mut(id).map(|meter| meter as _),
+        }
+    }
+
+    fn flowmeter_mut(&mut self, id: FlowmeterId) -> Option<&mut K24Meter> {
+        let channel = self.channels.get_mut(id.channel())?;
+        match id.branch() {
+            Branch::Hot => Some(&mut channel.hot_flowmeter),
+            Branch::Cold if channel.channel_model.mixing => Some(&mut channel.cold_flowmeter),
+            Branch::Cold => None,
         }
     }
 
@@ -449,6 +451,28 @@ impl Simulator {
     /// of its restarts.
     pub fn leave_valve_reads_unanswered(&self, unit: u8, reads: u8) -> Result<()> {
         self.change_valve(unit, |valve| valve.leave_reads_unanswered(reads))
+    }
+
+    /// Makes the meter sense no flow for `seconds` while it keeps answering, as bench meter 50
+    /// did with water running.
+    pub fn drop_out_flowmeter(&self, unit: u8, seconds: f64) -> Result<()> {
+        self.change_flowmeter(unit, |meter| meter.drop_out(seconds))
+    }
+
+    /// Leaves the meter's next `reads` reads unanswered, as bench meter 50 left one.
+    pub fn leave_flowmeter_reads_unanswered(&self, unit: u8, reads: u8) -> Result<()> {
+        self.change_flowmeter(unit, |meter| meter.leave_reads_unanswered(reads))
+    }
+
+    fn change_flowmeter(&self, unit: u8, change: impl FnOnce(&mut K24Meter)) -> Result<()> {
+        let mut plant = self.state.lock().expect("simulated plant mutex poisoned");
+        let meter = match DeviceId::from_unit_id(unit) {
+            Some(DeviceId::Flowmeter(id)) => plant.flowmeter_mut(id),
+            _ => None,
+        }
+        .with_context(|| format!("the simulator has no flowmeter with unit ID {unit}"))?;
+        change(meter);
+        Ok(())
     }
 
     fn change_valve(&self, unit: u8, change: impl FnOnce(&mut Valve)) -> Result<()> {

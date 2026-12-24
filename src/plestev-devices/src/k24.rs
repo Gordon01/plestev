@@ -14,6 +14,8 @@
 //! Like the bench meter, the simulated one does not answer reads of more than [`MAX_READ`]
 //! registers.
 
+use std::cell::Cell;
+
 use thiserror::Error;
 
 use crate::{
@@ -170,14 +172,19 @@ pub fn decode_flow_lpm(registers: &[u16]) -> Result<f64, DecodeError> {
 /// never reset, so it equals the total, and its shift total stays 0. The average flow follows
 /// the datasheet's one-minute window, encoded like the instantaneous flow; the bench meter has
 /// not confirmed either.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct K24Meter {
     unit_id: u8,
     flow_lpm: f64,
     average_flow_lpm: f64,
-    /// The real volume, of which the registers show whole pulses.
+    /// The counted volume, of which the registers show whole pulses.
     volume_liters: f64,
     unix_time: u32,
+    /// Seconds left of a dropout, while the meter senses no flow.
+    dropout_seconds: f64,
+    /// Reads still to come that get no reply. Reading changes nothing else, so it counts them
+    /// down through a `Cell`.
+    unanswered_reads: Cell<u8>,
 }
 
 impl K24Meter {
@@ -188,10 +195,29 @@ impl K24Meter {
             average_flow_lpm: 0.0,
             volume_liters: 0.0,
             unix_time: 0,
+            dropout_seconds: 0.0,
+            unanswered_reads: Cell::new(0),
         }
     }
 
+    /// Senses no flow for `seconds`: the flow reads 0 and the volumes stop, while the clock
+    /// ticks and reads are answered, as bench meter 50 did with water running.
+    pub fn drop_out(&mut self, seconds: f64) {
+        self.dropout_seconds = seconds;
+    }
+
+    /// Leaves the next `reads` reads unanswered, as bench meter 50 left one.
+    pub fn leave_reads_unanswered(&mut self, reads: u8) {
+        self.unanswered_reads.set(reads);
+    }
+
     pub fn step(&mut self, flow_lpm: f64, elapsed_seconds: f64, unix_time: u32) {
+        let flow_lpm = if self.dropout_seconds > 0.0 {
+            self.dropout_seconds = (self.dropout_seconds - elapsed_seconds).max(0.0);
+            0.0
+        } else {
+            flow_lpm
+        };
         let blend = |window: f64| 1.0 - (-elapsed_seconds / window).exp();
         if flow_lpm == 0.0 {
             self.flow_lpm = 0.0;
@@ -232,6 +258,10 @@ impl K24Meter {
 
 impl Device for K24Meter {
     fn read_holding(&self, address: u16, quantity: u16) -> Result<Vec<u16>, Exception> {
+        if let Some(left) = self.unanswered_reads.get().checked_sub(1) {
+            self.unanswered_reads.set(left);
+            return Err(Exception::NoReply);
+        }
         if quantity > MAX_READ {
             return Err(Exception::NoReply);
         }
@@ -303,6 +333,21 @@ mod tests {
         let range = INSTANTANEOUS_FLOW_RANGE;
         let registers = meter.read_holding(range.address, range.count).unwrap();
         assert_close(decode_flow_lpm(&registers).unwrap(), 12.34);
+    }
+
+    #[test]
+    fn a_dropout_stops_the_counts_but_not_the_clock() {
+        let mut meter = meter();
+        meter.step(6.0, 60.0, 100);
+        meter.drop_out(30.0);
+        meter.step(6.0, 30.0, 130);
+        let dropped = snapshot(&meter);
+        assert_eq!((dropped.flow_lpm, dropped.timestamp), (0.0, 130));
+        meter.step(6.0, 60.0, 190);
+        let recovered = snapshot(&meter);
+        assert!(recovered.flow_lpm > 0.0);
+        assert_close(recovered.total_liters - dropped.total_liters, 6.0);
+        assert_close(dropped.total_liters, 6.0);
     }
 
     #[test]

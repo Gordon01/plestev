@@ -120,4 +120,6 @@ Its instantaneous flow follows the real flow with a 6 s time constant, as the
 bench meter's did after the bench stood idle, and reads 0 as soon as the flow
 stops. It does not model the steps where the bench meter caught up within a
 poll, nor the slower lag it showed above 43 % opening. It injects no sensor
-error.
+error of its own, but tests can copy meter 50's faults: a dropout, when the
+flow reads 0 and the volumes stop while the clock ticks and reads are
+answered, and unanswered reads.

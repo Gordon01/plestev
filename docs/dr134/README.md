@@ -145,8 +145,11 @@ wait:
 | 100–500 ms | 19 of 20 |
 
 The meter answered at once after its own reply, and the valve after either
-unit's, so only the meter needs the quiet time. It answered about 75 ms after
-the request and the valve about 30 ms, within the poll timeout. `probe` and
+unit's, so only the meter needs the quiet time. A few requests went
+unanswered with no pattern: one of four meter reads 500 ms after the meter's
+reply, and one of four first valve reads in a valve-then-valve pair. It
+answered about 75 ms after the request and the valve about 30 ms, within the
+poll timeout. `probe` and
 `valve watch`, which read the meter straight after the valve, timed out on it
 every time.
 

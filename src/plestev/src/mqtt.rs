@@ -688,6 +688,7 @@ mod tests {
             gateways: Vec::new(),
             valves: Vec::new(),
             flowmeters: Vec::new(),
+            probes: Vec::new(),
             branches: Vec::new(),
             outlets: vec![OutletConfig {
                 id: "shower".to_owned(),

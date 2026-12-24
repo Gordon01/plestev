@@ -109,6 +109,12 @@ id = "flowmeter-51"
 gateway = "dr134"
 unit = 51
 
+# An SBWR temperature probe, with no role assigned yet; see docs/sbwr/README.md.
+[[probes]]
+id = "probe-30"
+gateway = "dr134"
+unit = 30
+
 [[branches]]
 id = "shower-hot"
 valve = "valve-70"

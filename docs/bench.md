@@ -16,7 +16,7 @@ plestev write --unit 71 --address 0x10 --multiple 0
 plestev --config ./config.toml valve watch --valve valve-71 --samples 10
 plestev --config ./config.toml valve move --branch shower-cold --to 25 --csv move.csv
 export PLESTEV_ENDPOINT=192.168.1.112          # DR134: meters
-plestev probe --flowmeter 50 --flowmeter 51
+plestev probe --flowmeter 50 --flowmeter 51 --temperature 30
 plestev read --unit 51 --address 0x17 --count 3
 ```
 

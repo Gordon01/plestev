@@ -49,9 +49,9 @@ matters and what it is waiting for.
 
 - **Sensor inventory.** Identify the pressure transmitters, inlet temperature
   probes and a mixed-water probe before any physical mixing outlet can be
-  configured. One [SBWR](sbwr/README.md) temperature probe answers on the
-  bench, with no role assigned yet.
-  Known device geometry and branch assignments are recorded in
+  configured. One [SBWR](sbwr/README.md) temperature probe is modelled,
+  decoded by `probe` and in the inventory, with no role assigned yet. Known
+  device geometry and branch assignments are recorded in
   [config.toml](../config.toml); no physical mixed-water probe has been
   identified.
 - **Bus timing.** Find out why a device ignores requests that follow the other

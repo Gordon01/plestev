@@ -6,7 +6,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use plestev_devices::curve::{FlowPoint, MeasuredFlowCurve, ValveFlowModel};
+use plestev_devices::{
+    curve::{FlowPoint, MeasuredFlowCurve, ValveFlowModel},
+    sbwr,
+};
 use serde::Deserialize;
 
 use crate::gateway::GatewayConfig;
@@ -33,6 +36,8 @@ pub struct ServiceConfig {
     pub valves: Vec<ValveInventory>,
     #[serde(default)]
     pub flowmeters: Vec<FlowmeterInventory>,
+    #[serde(default)]
+    pub probes: Vec<ProbeInventory>,
     #[serde(default)]
     pub branches: Vec<PhysicalBranch>,
     pub outlets: Vec<OutletConfig>,
@@ -178,6 +183,16 @@ pub struct FlowmeterInventory {
     pub id: String,
     pub gateway: String,
     pub unit: u8,
+}
+
+/// An SBWR temperature probe; see `docs/sbwr/README.md`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeInventory {
+    pub id: String,
+    pub gateway: String,
+    #[serde(deserialize_with = "probe_address")]
+    pub unit: sbwr::Address,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -454,6 +469,26 @@ impl ServiceConfig {
             );
             flowmeter_by_id.insert(meter.id.as_str(), meter);
         }
+        for probe in &self.probes {
+            validate_id(&probe.id).with_context(|| format!("invalid probe id: {}", probe.id))?;
+            ensure!(
+                inventory_ids.insert(probe.id.as_str()),
+                "duplicate device id: {}",
+                probe.id
+            );
+            let gateway = gateway_by_id.get(probe.gateway.as_str()).with_context(|| {
+                format!(
+                    "probe {} references unknown gateway {}",
+                    probe.id, probe.gateway
+                )
+            })?;
+            ensure!(
+                units.insert((gateway.modbus_endpoint.clone(), probe.unit.get())),
+                "probe {} has an already assigned Modbus unit {}",
+                probe.id,
+                probe.unit.get()
+            );
+        }
         let mut assigned_devices = HashSet::new();
         for branch in &self.branches {
             validate_id(&branch.id).with_context(|| format!("invalid branch id: {}", branch.id))?;
@@ -653,6 +688,12 @@ fn physical_endpoint<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Endpo
         .map_err(|error| serde::de::Error::custom(format_args!("{error:#}")))
 }
 
+fn probe_address<'de, D: serde::Deserializer<'de>>(input: D) -> Result<sbwr::Address, D::Error> {
+    let unit = u8::deserialize(input)?;
+    sbwr::Address::new(unit)
+        .ok_or_else(|| serde::de::Error::custom(format_args!("probe unit {unit} is outside 1-247")))
+}
+
 #[derive(Deserialize)]
 struct CalibrationFile {
     settings: CalibrationFileSettings,
@@ -702,6 +743,7 @@ mod tests {
             gateways: Vec::new(),
             valves: Vec::new(),
             flowmeters: Vec::new(),
+            probes: Vec::new(),
             branches: Vec::new(),
             outlets: vec![OutletConfig {
                 id: "shower".to_owned(),
@@ -810,6 +852,14 @@ max_run_seconds = 60
         assert_eq!(config.valves.len(), 2);
         assert_eq!(config.flowmeters.len(), 2);
         assert_eq!(config.branches.len(), 2);
+        assert_eq!(
+            config
+                .probes
+                .iter()
+                .map(|probe| (probe.id.as_str(), probe.gateway.as_str(), probe.unit.get()))
+                .collect::<Vec<_>>(),
+            [("probe-30", "dr134", 30)]
+        );
         let endpoint = |host: &str| net::modbus_endpoint(host).unwrap();
         let (waveshare, dr134) = (endpoint("192.168.1.200"), endpoint("192.168.1.112"));
         for (branch, valve, meter) in [("shower-hot", 70, 50), ("shower-cold", 71, 51)] {
@@ -882,5 +932,11 @@ max_run_seconds = 60
         let mut config = ServiceConfig::from_toml(include_str!("../../../config.toml")).unwrap();
         config.valves[1].unit = config.valves[0].unit;
         assert!(config.validate().is_err());
+        let mut config = ServiceConfig::from_toml(include_str!("../../../config.toml")).unwrap();
+        config.probes[0].unit = sbwr::Address::new(config.flowmeters[0].unit).unwrap();
+        assert!(config.validate().is_err());
+        // Above the SBWR's address range, which a valve or meter could use.
+        let config = include_str!("../../../config.toml").replace("unit = 30", "unit = 248");
+        assert!(ServiceConfig::from_toml(&config).is_err());
     }
 }

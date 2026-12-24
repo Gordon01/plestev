@@ -19,14 +19,15 @@ relative to the configuration file.
   simulator behaviour.
 - [K24 flowmeters](k24/README.md): register map, bench quirks and simulator
   behaviour.
-- [SBWR temperature probe](sbwr/README.md): its protocol sheet and the
-  bench probe's actual register map, which differs from it.
+- [SBWR temperature probe](sbwr/README.md): its protocol sheet, the bench
+  probe's actual register map, which differs from it, and Plestev's model.
 - [Pressure transmitter protocol reference](pressure/Pressure-level-sensor.pdf):
   a protocol document only; a matching installed model has not been identified.
 
 No physical mixed-water temperature probe has been identified. A mixing outlet
 requires one, so the recorded physical branches remain inventory-only. One
-SBWR temperature probe is on the bench, with no role assigned yet. Inlet
+SBWR temperature probe is on the bench and in the inventory, with no role
+assigned yet. Inlet
 pressure sensors remain unidentified. Do not invent addresses, probe
 protocols or sensor behavior.
 

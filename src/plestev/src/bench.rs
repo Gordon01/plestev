@@ -18,6 +18,7 @@ use plestev_devices::{
     a20,
     bus::{Branch, FlowmeterId, default_valve_unit},
     k24::{self, reg},
+    sbwr,
 };
 use plestev_sim::{PlantOptions, Simulator};
 use tokio::time::{self, Instant, Interval, MissedTickBehavior};
@@ -37,7 +38,8 @@ const UNANSWERED_READS: u8 = 2;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Decode every known register of A20-485 valves and K24 flowmeters.
+    /// Decode every known register of A20-485 valves, K24 flowmeters and SBWR temperature
+    /// probes.
     Probe {
         #[command(flatten)]
         connection: Connection,
@@ -47,6 +49,9 @@ pub enum Command {
         /// K24 flowmeter unit ID; repeat for several meters.
         #[arg(long)]
         flowmeter: Vec<u8>,
+        /// SBWR temperature probe unit ID; repeat for several probes.
+        #[arg(long)]
+        temperature: Vec<u8>,
     },
     /// Read raw registers.
     Read {
@@ -765,6 +770,24 @@ pub fn describe_flowmeter(unit: u8, meter: &k24::Snapshot) -> String {
     out
 }
 
+pub fn describe_temperature_probe(unit: u8, probe: &sbwr::Snapshot) -> String {
+    let mut out = format!("SBWR temperature probe, unit {unit}\n");
+    for (address, &value) in probe.registers.iter().enumerate() {
+        let (name, value) = match address {
+            sbwr::reg::ADDRESS => ("address", address_note(probe.address, unit)),
+            sbwr::reg::BAUD => (
+                "baud rate",
+                format!("{value} ({})", probe.baud.bits_per_second()),
+            ),
+            sbwr::reg::DECIMALS => ("decimals", value.to_string()),
+            sbwr::reg::TEMPERATURE => ("temperature", format!("{:.1} °C", probe.temperature_c)),
+            _ => ("unknown", value.to_string()),
+        };
+        line(&mut out, address as u16, name, value);
+    }
+    out
+}
+
 pub fn format_registers(address: u16, values: &[u16]) -> String {
     values
         .iter()
@@ -795,7 +818,8 @@ pub async fn run(command: Command, config: Option<&Path>) -> Result<()> {
             connection,
             valve,
             flowmeter,
-        } => probe(&connection, &valve, &flowmeter).await,
+            temperature,
+        } => probe(&connection, &valve, &flowmeter, &temperature).await,
         Command::Read {
             connection,
             unit,
@@ -888,9 +912,14 @@ pub async fn run(command: Command, config: Option<&Path>) -> Result<()> {
     }
 }
 
-async fn probe(connection: &Connection, valves: &[u8], flowmeters: &[u8]) -> Result<()> {
-    if valves.is_empty() && flowmeters.is_empty() {
-        bail!("pass at least one --valve or --flowmeter unit ID");
+async fn probe(
+    connection: &Connection,
+    valves: &[u8],
+    flowmeters: &[u8],
+    temperature_probes: &[u8],
+) -> Result<()> {
+    if valves.is_empty() && flowmeters.is_empty() && temperature_probes.is_empty() {
+        bail!("pass at least one --valve, --flowmeter or --temperature unit ID");
     }
     let mut session = connection.open().await?;
     let bus = &mut session.bus;
@@ -915,6 +944,22 @@ async fn probe(connection: &Connection, valves: &[u8], flowmeters: &[u8]) -> Res
             Err(error) => {
                 failures += 1;
                 eprintln!("K24 flowmeter, unit {unit}: {error:#}");
+            }
+        }
+    }
+    for &unit in temperature_probes {
+        let range = sbwr::REGISTERS;
+        let described = async {
+            let registers = bus.read_holding(unit, range.address, range.count).await?;
+            let probe = sbwr::Snapshot::decode(&registers)
+                .with_context(|| format!("decode the registers of SBWR unit {unit}"))?;
+            anyhow::Ok(describe_temperature_probe(unit, &probe))
+        };
+        match described.await {
+            Ok(text) => print!("{text}"),
+            Err(error) => {
+                failures += 1;
+                eprintln!("SBWR temperature probe, unit {unit}: {error:#}");
             }
         }
     }
@@ -1146,6 +1191,27 @@ mod tests {
         assert!(text.contains("10001 (off-scale)"), "{text}");
         assert!(text.contains("2 (undocumented)"), "{text}");
         assert!(text.contains("-16 ( -0.16 %)"), "{text}");
+    }
+
+    #[test]
+    fn temperature_probe_names_its_known_registers_and_keeps_the_rest_raw() {
+        // Read from the bench probe, unit 30.
+        let registers = [
+            30, 3, 0, 1, 265, 0, 1000, 1103, 0, 5431, 4923, 6816, 0, 0, 0, 0,
+        ];
+        let probe = sbwr::Snapshot::decode(&registers).unwrap();
+        let text = describe_temperature_probe(30, &probe);
+        assert!(text.contains("0x0000  address            30\n"), "{text}");
+        assert!(
+            text.contains("0x0001  baud rate          3 (9600)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("0x0004  temperature        26.5 °C\n"),
+            "{text}"
+        );
+        assert!(text.contains("0x0009  unknown            5431\n"), "{text}");
+        assert_eq!(text.lines().count(), 17);
     }
 
     #[test]

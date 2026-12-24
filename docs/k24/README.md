@@ -90,8 +90,17 @@ total and measured value stopped, while water still ran visibly through the
 branch. Its clock kept ticking and it answered every read. It counted one
 more pulse while the valve closed. In the next run, one read of its
 registers went unanswered at 15 %, before any flow. Afterwards, with the
-valves closed, 20 polls each of meters 50 and 51 all came back. The meter has
-not been checked against a bucket since.
+valves closed, 20 polls each of meters 50 and 51 all came back.
+
+It then stopped counting altogether. A later `calibrate` run read no flow at
+5–20 % and stopped at the 20 % proof point, where earlier runs had measured
+0.73 L/min. Held at 30 % for a minute, with a steady stream at the drain, the
+meter read 0 L/min on its own display and over Modbus, and its total stayed
+at 27.57 L. Its clock kept ticking. Once, a read went unanswered, its clock
+skipped 6 s and its measured value fell from 16.863 L to 0 with the total
+unchanged, as if it had restarted. Meter 51, idle on the same hub, also left
+one read unanswered. So the meter itself no longer senses flow; the bus has
+a separate, rarer fault.
 
 The meter does not answer reads of more than 25 registers, so the client reads
 `0x0000-0x0016` and `0x0017-0x0019` separately. An unanswered request can stall

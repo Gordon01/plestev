@@ -24,12 +24,13 @@ matters and what it is waiting for.
   verified multi-host mode with a 200 ms poll interval for valve 70 and meter
   50\. Valve 70 is plumbed into the hot branch and closed, ready for
   `calibrate`'s preflight. Check its flow against meter 50, then calibrate it.
-- **Meter 50 dropouts.** Meter 50 [stopped counting](k24/README.md#bench-behaviour)
-  while water flowed, and once left a read unanswered. Time it against a
-  bucket at several openings to find whether the meter or its wiring is at
-  fault. Calibration now measures such outliers again and tolerates two
-  unanswered meter reads in a row. If the meter stays unreliable, the
-  emergency close reports the flow as unverified.
+- **Meter 50 failure.** Meter 50 [no longer senses flow](k24/README.md#bench-behaviour):
+  at 30 % it read 0 on its own display while water ran. Inspect or replace it
+  before calibrating valve 70. Its occasional unanswered reads, also seen once
+  on meter 51, point separately at the DR134 side of the bus. Calibration
+  measures outliers again and tolerates two unanswered meter reads in a row.
+  If the meter stays unreliable, the emergency close reports the flow as
+  unverified.
 
 ## Bench and calibration
 

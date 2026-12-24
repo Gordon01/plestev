@@ -171,6 +171,11 @@ impl MqttBridge {
         let Some(route) = self.routes.get(topic).copied() else {
             return Ok(None);
         };
+        // Home Assistant announces itself only when it connects. A fresh command shows it is
+        // live now, so a service started after it does not wait for the next announcement.
+        if !publish.retain {
+            self.ha_online = true;
+        }
 
         match route {
             Route::StartStop(index) => match payload {
@@ -413,21 +418,8 @@ impl MqttBridge {
         {
             device["via_device"] = json!(format!("plestev_{}_supply", config.installation_id));
         }
-        let availability = json!([
-            {
-                "topic": self.availability_topic,
-                "payload_available": "online",
-                "payload_not_available": "offline"
-            },
-            {
-                "topic": self.ha_status_topic,
-                "payload_available": "online",
-                "payload_not_available": "offline"
-            }
-        ]);
         let common = json!({
-            "availability": availability,
-            "availability_mode": "all",
+            "availability_topic": self.availability_topic,
             "device": device
         });
         let switch = merge(
@@ -592,19 +584,7 @@ impl MqttBridge {
             "name": name,
             "unique_id": format!("plestev_{object}_{}", state_topic.replace('/', "_")),
             "state_topic": state_topic,
-            "availability": [
-                {
-                    "topic": self.availability_topic,
-                    "payload_available": "online",
-                    "payload_not_available": "offline"
-                },
-                {
-                    "topic": self.ha_status_topic,
-                    "payload_available": "online",
-                    "payload_not_available": "offline"
-                }
-            ],
-            "availability_mode": "all",
+            "availability_topic": self.availability_topic,
             "device": device
         });
         if !unit.is_empty() {
@@ -805,6 +785,24 @@ mod tests {
         assert!(bridge.is_ha_online());
         bridge
             .handle_publish(&message("homeassistant/status", "offline", true))
+            .unwrap();
+        assert!(!bridge.is_ha_online());
+    }
+
+    #[tokio::test]
+    async fn fresh_command_proves_ha_online_until_it_reports_offline() {
+        let mut bridge = MqttBridge::new(&config()).unwrap();
+        bridge.connected = true;
+        bridge
+            .handle_publish(&message("plestev/house/shower/start/set", "OFF", true))
+            .unwrap();
+        assert!(!bridge.is_ha_online());
+        bridge
+            .handle_publish(&message("plestev/house/shower/target_flow/set", "5", false))
+            .unwrap();
+        assert!(bridge.is_ha_online());
+        bridge
+            .handle_publish(&message("homeassistant/status", "offline", false))
             .unwrap();
         assert!(!bridge.is_ha_online());
     }

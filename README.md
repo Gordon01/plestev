@@ -72,17 +72,21 @@ publishes MQTT Discovery devices for the shared supply and each simulated
 outlet. Mixing outlets expose temperature targets and branch-flow sensors;
 clean-water outlets expose only their single valve and total flow, with no
 temperature entities. Common controls include start/stop, flow target and fault
-reset. Entities require both the service and Home Assistant to be available.
+reset. Entities follow the service's availability.
 
 The service subscribes to `homeassistant/status` by default. It blocks new
-starts if Home Assistant is offline or presence is unknown, but continues an
-already active local run to its original deadline unless a fault occurs. For
-retained online presence, configure Home Assistant and the broker to retain
-**both** `online` birth and `offline` last-will messages, then set
-`allow_retained_presence = true`. Retained `online` can be stale after a broker
-outage and is not proof Home Assistant is live. Otherwise leave the option
-`false` and trigger a fresh Home Assistant online message after service
-reconnects.
+starts, targets and resets until Home Assistant is known to be online, but
+continues an already active local run to its original deadline unless a fault
+occurs. Home Assistant counts as online after a fresh `online` status or a
+fresh, non-retained command, so a service started after Home Assistant accepts
+the first command without waiting for its next announcement. An `offline`
+status or an MQTT disconnect makes it unknown again. Any MQTT client allowed
+to publish to the command topics can therefore prove presence; restrict them
+on a shared broker. For retained online presence, configure Home Assistant
+and the broker to retain **both** `online` birth and `offline` last-will
+messages, then set `allow_retained_presence = true`. Retained `online` can be
+stale after a broker outage or a clean Home Assistant shutdown and is not
+proof Home Assistant is live.
 
 Plestev uses MQTT 5 with retain-as-published subscriptions and a clean session.
 It ignores retained start, target and reset commands, including retained
@@ -149,10 +153,9 @@ nix develop -c env RUST_LOG=plestev=debug cargo run --locked -p plestev -- \
   --config config.mac-debug.toml --state-dir target/plestev-mac-debug-state
 ```
 
-Run only one copy of the debug profile at a time. After it connects, reload
-the Home Assistant MQTT integration if needed to publish a fresh `online`
-status. This profile ignores retained presence, so repeat after reconnects
-if Home Assistant has not announced itself again.
+Run only one copy of the debug profile at a time. Its first command from Home
+Assistant also proves Home Assistant is online, so no MQTT integration reload
+is needed after the service starts.
 
 ## NixOS service
 

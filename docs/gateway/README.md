@@ -126,28 +126,33 @@ garbled one. Management searches are not counted.
 ### At service start
 
 ```toml
-[gateway]
+[[gateways]]
+id = "waveshare"
+modbus_endpoint = "192.168.1.200:502"
+manage = true
+
+[gateways.management]
 model = "waveshare"
 host = "192.168.1.200"
 device_id = "28-82-C7-34-23-DE"
 
-[gateway.settings]
+[gateways.management.settings]
 protocol = "modbus-tcp"
 mode = "multi-host"
 multi_host_wait_ms = 512
 bus_idle_ms = 200
 ```
 
-With a `[gateway]` section, whose `model` names the gateway type (`waveshare`,
-or `dr134` for the [USR-DR134](../dr134/README.md)), the service brings the
-gateway to its settings in
-the background as it starts, the same way `set` does. If the gateway cannot be
-set up, the service logs an error and carries on: the control loop does not
-use the gateway yet, and a restart would only try to write again. Loading the
-configuration rejects values out of range and combinations no gateway takes
-(`simple` with a wait, a queued mode with `bus_idle_ms = 0`). Whether the rest
-fits depends on the gateway's current mode, so that is checked against a
-fresh read.
+Gateway inventory is recorded under `[[gateways]]` in the installation
+configuration. Each gateway is unmanaged by default. Setting `manage = true`
+requires its own `[gateways.management]` details and opts that gateway into
+background setup at service start; other gateways remain untouched. The model
+may be `waveshare` or `dr134` for the [USR-DR134](../dr134/README.md). Setup
+uses the same read/plan/write/read-back flow as `set`. If one gateway cannot
+be set up, the service logs its error and continues. This does not change the
+service's loopback-only simulation bus. Configuration rejects invalid values
+and combinations no gateway accepts; state-dependent changes are checked
+against a fresh gateway read.
 
 ## Observed behaviour
 

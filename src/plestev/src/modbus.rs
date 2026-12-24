@@ -9,6 +9,7 @@ use tokio_modbus::{
     prelude::{Reader, Slave, SlaveContext, Writer},
 };
 
+use crate::config::{OutletConfig, OutletKind};
 use crate::controller::{OutletReading, SupplyReading, ValveDemand};
 use plestev_devices::{
     RegisterRange, a20,
@@ -197,34 +198,76 @@ impl Bus {
 /// The controller's view of the simulated plant: unit 1 plus the per-channel meters and valves.
 pub struct ModbusAdapter {
     bus: Bus,
-    channels: usize,
+    channels: Vec<ChannelLayout>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChannelLayout {
+    Mixing,
+    Clean,
 }
 
 impl ModbusAdapter {
     pub fn new(address: SocketAddr, channels: usize) -> Self {
         Self {
             bus: Bus::new(address, IO_TIMEOUT),
-            channels,
+            channels: vec![ChannelLayout::Mixing; channels],
+        }
+    }
+
+    pub fn for_outlets(address: SocketAddr, outlets: &[OutletConfig]) -> Self {
+        Self {
+            bus: Bus::new(address, IO_TIMEOUT),
+            channels: outlets
+                .iter()
+                .map(|outlet| match &outlet.kind {
+                    OutletKind::Mixing { .. } => ChannelLayout::Mixing,
+                    OutletKind::Clean { .. } => ChannelLayout::Clean,
+                })
+                .collect(),
         }
     }
 
     /// Reads happen one device at a time because the units share a single bus connection.
-    pub async fn read_all(&mut self) -> Result<(SupplyReading, Vec<OutletReading>)> {
-        let supply_registers = self.read_controller_inputs(SUPPLY_BASE, 4).await?;
-        let supply = SupplyReading {
-            hot_temperature_c: signed_tenths(supply_registers[0]),
-            cold_temperature_c: signed_tenths(supply_registers[1]),
-            hot_pressure_kpa: f64::from(supply_registers[2]),
-            cold_pressure_kpa: f64::from(supply_registers[3]),
+    pub async fn read_all(&mut self) -> Result<(Option<SupplyReading>, Vec<OutletReading>)> {
+        let supply = if self.channels.contains(&ChannelLayout::Mixing) {
+            let registers = self.read_controller_inputs(SUPPLY_BASE, 4).await?;
+            Some(SupplyReading {
+                hot_temperature_c: signed_tenths(registers[0]),
+                cold_temperature_c: signed_tenths(registers[1]),
+                hot_pressure_kpa: f64::from(registers[2]),
+                cold_pressure_kpa: f64::from(registers[3]),
+            })
+        } else {
+            None
         };
-        let mut outlets = Vec::with_capacity(self.channels);
-        for index in 0..self.channels {
-            let temperature_register = self.read_controller_inputs(channel_base(index)?, 1).await?;
-            outlets.push(OutletReading {
-                hot_flow_lpm: self.read_flow_lpm(index, Branch::Hot).await?,
-                cold_flow_lpm: self.read_flow_lpm(index, Branch::Cold).await?,
-                mixed_temperature_c: signed_tenths(temperature_register[0]),
-            });
+        let mut outlets = Vec::with_capacity(self.channels.len());
+        for index in 0..self.channels.len() {
+            match self.channels[index] {
+                ChannelLayout::Mixing => {
+                    let temperature_register =
+                        self.read_controller_inputs(channel_base(index)?, 1).await?;
+                    let hot = self.read_meter(index, Branch::Hot).await?;
+                    let cold = self.read_meter(index, Branch::Cold).await?;
+                    outlets.push(OutletReading {
+                        hot_flow_lpm: hot.flow_lpm,
+                        cold_flow_lpm: cold.flow_lpm,
+                        mixed_temperature_c: Some(signed_tenths(temperature_register[0])),
+                        clean_flow_lpm: None,
+                        cold_measured_liters: Some(cold.measured_liters),
+                    });
+                }
+                ChannelLayout::Clean => {
+                    let meter = self.read_meter(index, Branch::Hot).await?;
+                    outlets.push(OutletReading {
+                        hot_flow_lpm: 0.0,
+                        cold_flow_lpm: 0.0,
+                        mixed_temperature_c: None,
+                        clean_flow_lpm: Some(meter.flow_lpm),
+                        cold_measured_liters: None,
+                    });
+                }
+            }
         }
         Ok((supply, outlets))
     }
@@ -235,13 +278,20 @@ impl ModbusAdapter {
             .await
     }
 
-    async fn read_flow_lpm(&mut self, channel: usize, branch: Branch) -> Result<f64> {
+    async fn read_meter(&mut self, channel: usize, branch: Branch) -> Result<k24::Snapshot> {
         let meter =
             FlowmeterId::new(channel, branch).context("channel index exceeds K24 unit ID range")?;
-        self.bus.read_flow_lpm(meter.unit_id()).await
+        self.bus.read_flowmeter(meter.unit_id()).await
     }
 
     pub async fn write_valves(&mut self, index: usize, demand: ValveDemand) -> Result<()> {
+        if self.channels.get(index) == Some(&ChannelLayout::Clean) {
+            let unit = default_valve_unit(index, Branch::Hot)
+                .context("channel exceeds valve unit ID range")?;
+            let position = a20::encode_per_mille(demand.clean_per_mille)
+                .context("clean-water valve demand exceeds 1000 per mille")?;
+            return self.bus.set_valve_target(unit, position).await;
+        }
         let target = |branch, per_mille| -> Result<_> {
             let unit =
                 default_valve_unit(index, branch).context("channel exceeds valve unit ID range")?;
@@ -281,7 +331,8 @@ fn signed_tenths(register: u16) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plestev_sim::{PlantOptions, Simulator};
+    use plestev_devices::curve::ValveFlowModel;
+    use plestev_sim::{ChannelModel, PlantOptions, Simulator};
     use tokio_modbus::{client::tcp, prelude::Reader};
 
     #[test]
@@ -294,12 +345,13 @@ mod tests {
         let simulator = Simulator::start(PlantOptions {
             channels: 1,
             capacity_lpm: 16.0,
+            channel_models: Vec::new(),
         })
         .await
         .unwrap();
         let mut adapter = ModbusAdapter::new(simulator.address(), 1);
         let (supply, channels) = adapter.read_all().await.unwrap();
-        assert_eq!(supply.hot_temperature_c, 60.0);
+        assert_eq!(supply.unwrap().hot_temperature_c, 60.0);
         assert_eq!(channels.len(), 1);
         adapter
             .write_valves(
@@ -307,6 +359,7 @@ mod tests {
                 ValveDemand {
                     hot_per_mille: 500,
                     cold_per_mille: 250,
+                    ..ValveDemand::default()
                 },
             )
             .await
@@ -341,10 +394,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn clean_channel_runs_without_shared_temperature_or_pressure_sensors() {
+        let outlet = OutletConfig {
+            id: "garden-tap".to_owned(),
+            name: "Garden tap".to_owned(),
+            default_flow_lpm: 5.0,
+            max_flow_lpm: 8.0,
+            max_run_seconds: 900,
+            kind: OutletKind::Clean {
+                branch: crate::config::SimulationValve::Linear,
+            },
+            simulation_flow_models: [ValveFlowModel::Linear, ValveFlowModel::Linear],
+        };
+        let simulator = Simulator::start(PlantOptions {
+            channels: 1,
+            capacity_lpm: 16.0,
+            channel_models: vec![ChannelModel {
+                mixing: false,
+                hot: ValveFlowModel::Linear,
+                cold: ValveFlowModel::Linear,
+            }],
+        })
+        .await
+        .unwrap();
+        let mut adapter = ModbusAdapter::for_outlets(simulator.address(), &[outlet]);
+        let (supply, initial) = adapter.read_all().await.unwrap();
+        assert!(supply.is_none());
+        assert_eq!(initial[0].clean_flow_lpm, Some(0.0));
+        adapter
+            .write_valves(
+                0,
+                ValveDemand {
+                    clean_per_mille: 500,
+                    ..ValveDemand::default()
+                },
+            )
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let (supply, readings) = adapter.read_all().await.unwrap();
+            assert!(supply.is_none());
+            if readings[0].clean_flow_lpm.unwrap() > 2.0 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "clean flow did not settle above 2 L/min: {readings:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let mut bus = Bus::new(simulator.address(), IO_TIMEOUT);
+        assert!(bus.read_input(1, CHANNEL_BASE, 1).await.is_err());
+        assert!(bus.read_valve(129).await.is_err());
+        assert!(bus.read_flowmeter(3).await.is_err());
+    }
+
+    #[tokio::test]
     async fn bus_decodes_devices_and_reports_exceptions_as_typed_errors() {
         let simulator = Simulator::start(PlantOptions {
             channels: 1,
             capacity_lpm: 16.0,
+            channel_models: Vec::new(),
         })
         .await
         .unwrap();
@@ -378,6 +489,7 @@ mod tests {
         let simulator = Simulator::start(PlantOptions {
             channels: 1,
             capacity_lpm: 16.0,
+            channel_models: Vec::new(),
         })
         .await
         .unwrap();

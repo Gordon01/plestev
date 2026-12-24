@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use plestev_devices::k24::PULSE_LITERS;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -8,16 +9,16 @@ use crate::config::OutletConfig;
 
 pub const MIN_SUPPLY_PRESSURE_KPA: f64 = 100.0;
 const MIN_INLET_SPAN_C: f64 = 5.0;
-const MIN_COLD_PROOF_FLOW_LPM: f64 = 0.2;
 const MIN_STOPPED_FLOW_LPM: f64 = 0.1;
-const MIN_COMMAND_FOR_FLOW_CHECK: u16 = 150;
 const MAX_VALVE_STEP_PER_CYCLE: u16 = 100;
 const SHORTFALL_THRESHOLD_LPM: f64 = 0.3;
 const SHORTFALL_DELAY: Duration = Duration::from_secs(1);
 /// An A20-485 full stroke takes about 9 s.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// A20-485: up to about 0.3 s before the drive reverses, then about 0.55 s to open 2 %.
-const COLD_PROOF_TIMEOUT: Duration = Duration::from_secs(2);
+const COLD_PROOF_TIMEOUT: Duration = Duration::from_secs(8);
+const COLD_PROOF_VOLUME_L: f64 = 2.0 * PULSE_LITERS;
+const MIN_COLD_FLOW_COMMAND: u16 = 150;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SupplyReading {
@@ -45,21 +46,33 @@ impl SupplyReading {
 pub struct OutletReading {
     pub hot_flow_lpm: f64,
     pub cold_flow_lpm: f64,
-    pub mixed_temperature_c: f64,
+    pub mixed_temperature_c: Option<f64>,
+    pub clean_flow_lpm: Option<f64>,
+    pub cold_measured_liters: Option<f64>,
 }
 
 impl OutletReading {
-    pub fn is_valid(self) -> bool {
+    pub fn is_valid(self, config: &OutletConfig) -> bool {
         self.hot_flow_lpm.is_finite()
             && self.cold_flow_lpm.is_finite()
-            && self.mixed_temperature_c.is_finite()
             && (0.0..=100.0).contains(&self.hot_flow_lpm)
             && (0.0..=100.0).contains(&self.cold_flow_lpm)
-            && (-10.0..=100.0).contains(&self.mixed_temperature_c)
+            && match config.temperature_limits() {
+                Some(_) => {
+                    self.mixed_temperature_c.is_some_and(|temperature| {
+                        temperature.is_finite() && (-10.0..=100.0).contains(&temperature)
+                    }) && self.clean_flow_lpm.is_none()
+                        && self.cold_measured_liters.is_some_and(f64::is_finite)
+                }
+                None => self
+                    .clean_flow_lpm
+                    .is_some_and(|flow| flow.is_finite() && (0.0..=100.0).contains(&flow)),
+            }
     }
 
     pub fn total_flow_lpm(self) -> f64 {
-        self.hot_flow_lpm + self.cold_flow_lpm
+        self.clean_flow_lpm
+            .unwrap_or(self.hot_flow_lpm + self.cold_flow_lpm)
     }
 }
 
@@ -67,6 +80,7 @@ impl OutletReading {
 pub struct ValveDemand {
     pub hot_per_mille: u16,
     pub cold_per_mille: u16,
+    pub clean_per_mille: u16,
 }
 
 impl ValveDemand {
@@ -117,7 +131,7 @@ pub enum CommandError {
 
 pub struct OutletController {
     config: OutletConfig,
-    target_temperature_c: f64,
+    target_temperature_c: Option<f64>,
     target_flow_lpm: f64,
     state: OutletState,
     demand: ValveDemand,
@@ -125,6 +139,10 @@ pub struct OutletController {
     state_since: Instant,
     shortfall_since: Option<Instant>,
     flow_shortfall_lpm: f64,
+    cold_proof_start_liters: Option<f64>,
+    cold_progress_liters: Option<f64>,
+    cold_progress_since: Instant,
+    expected_cold_flow_lpm: f64,
 }
 
 impl OutletController {
@@ -137,7 +155,7 @@ impl OutletController {
             None => OutletState::Off,
         };
         Self {
-            target_temperature_c: config.default_temperature_c,
+            target_temperature_c: config.temperature_limits().map(|limits| limits.0),
             target_flow_lpm: config.default_flow_lpm,
             config,
             state,
@@ -146,6 +164,10 @@ impl OutletController {
             state_since: now,
             shortfall_since: None,
             flow_shortfall_lpm: 0.0,
+            cold_proof_start_liters: None,
+            cold_progress_liters: None,
+            cold_progress_since: now,
+            expected_cold_flow_lpm: 0.0,
         }
     }
 
@@ -165,7 +187,7 @@ impl OutletController {
         self.demand
     }
 
-    pub fn target_temperature_c(&self) -> f64 {
+    pub fn target_temperature_c(&self) -> Option<f64> {
         self.target_temperature_c
     }
 
@@ -196,17 +218,21 @@ impl OutletController {
         target: f64,
         supply: SupplyReading,
     ) -> Result<(), CommandError> {
+        let Some((_, max_temperature_c, trip_temperature_c)) = self.config.temperature_limits()
+        else {
+            return Err(CommandError::InvalidTemperature);
+        };
         if !target.is_finite()
             || target < 25.0
-            || target > self.config.max_temperature_c
-            || target >= self.config.trip_temperature_c
+            || target > max_temperature_c
+            || target >= trip_temperature_c
             || !supply.is_healthy()
             || target <= supply.cold_temperature_c
             || target >= supply.hot_temperature_c
         {
             return Err(CommandError::InvalidTemperature);
         }
-        self.target_temperature_c = target;
+        self.target_temperature_c = Some(target);
         Ok(())
     }
 
@@ -231,20 +257,41 @@ impl OutletController {
         if !matches!(self.state, OutletState::Off) || !self.closure_confirmed() {
             return Err(CommandError::OutletNotIdle);
         }
-        if !supply.is_healthy()
-            || !reading.is_valid()
-            || reading.total_flow_lpm() > MIN_STOPPED_FLOW_LPM
-            || self.target_temperature_c <= supply.cold_temperature_c
-            || self.target_temperature_c >= supply.hot_temperature_c
+        if !reading.is_valid(&self.config) || reading.total_flow_lpm() > MIN_STOPPED_FLOW_LPM {
+            return Err(CommandError::InvalidReadings);
+        }
+        let mixer = self.config.temperature_limits().is_some();
+        if mixer
+            && (!supply.is_healthy()
+                || self.target_temperature_c.is_none_or(|target| {
+                    target <= supply.cold_temperature_c || target >= supply.hot_temperature_c
+                }))
         {
             return Err(CommandError::InvalidReadings);
         }
         self.deadline = Some(now + Duration::from_secs(self.config.max_run_seconds));
-        self.state = OutletState::ProvingColdFlow;
+        self.state = if mixer {
+            OutletState::ProvingColdFlow
+        } else {
+            OutletState::Regulating
+        };
         self.state_since = now;
-        self.demand = ValveDemand {
-            hot_per_mille: 0,
-            cold_per_mille: flow_to_valve(self.target_flow_lpm.min(2.0)),
+        self.demand = if mixer {
+            self.cold_proof_start_liters = reading.cold_measured_liters;
+            self.cold_progress_liters = reading.cold_measured_liters;
+            self.cold_progress_since = now;
+            ValveDemand {
+                hot_per_mille: 0,
+                cold_per_mille: self.config.simulation_flow_models[1]
+                    .target_per_mille(self.target_flow_lpm.min(2.0), true),
+                clean_per_mille: 0,
+            }
+        } else {
+            ValveDemand {
+                clean_per_mille: self.config.simulation_flow_models[0]
+                    .target_per_mille(self.target_flow_lpm, true),
+                ..ValveDemand::default()
+            }
         };
         self.clear_shortfall();
         Ok(())
@@ -257,7 +304,11 @@ impl OutletController {
         ) {
             self.state = OutletState::Stopping;
             self.state_since = now;
-            self.demand.hot_per_mille = 0;
+            if self.config.temperature_limits().is_some() {
+                self.demand.hot_per_mille = 0;
+            } else {
+                self.demand.clean_per_mille = 0;
+            }
         }
     }
 
@@ -267,8 +318,8 @@ impl OutletController {
         reading: OutletReading,
     ) -> Result<(), CommandError> {
         if !self.has_fault()
-            || !supply.is_healthy()
-            || !reading.is_valid()
+            || (self.config.temperature_limits().is_some() && !supply.is_healthy())
+            || !reading.is_valid(&self.config)
             || reading.total_flow_lpm() > MIN_STOPPED_FLOW_LPM
         {
             return Err(CommandError::FaultNotRecoverable);
@@ -305,9 +356,10 @@ impl OutletController {
             self.state,
             OutletState::ProvingColdFlow | OutletState::Regulating | OutletState::Stopping
         );
-        if let (Some(supply), Some(reading)) = (supply, reading) {
+        if let Some(reading) = reading {
+            let mixer = self.config.temperature_limits().is_some();
             if self.has_fault() {
-                if reading.is_valid()
+                if reading.is_valid(&self.config)
                     && reading.total_flow_lpm() <= MIN_STOPPED_FLOW_LPM
                     && let OutletState::Faulted {
                         closure_confirmed, ..
@@ -315,11 +367,16 @@ impl OutletController {
                 {
                     *closure_confirmed = true;
                 }
-            } else if !supply.is_healthy() {
-                self.trip(now, "shared water supply is unhealthy");
-            } else if !reading.is_valid() {
+            } else if !reading.is_valid(&self.config) {
                 self.trip(now, "outlet sensor reading is invalid");
-            } else if reading.mixed_temperature_c >= self.config.trip_temperature_c {
+            } else if mixer && supply.is_none_or(|supply| !supply.is_healthy()) {
+                self.trip(now, "shared water supply is unhealthy");
+            } else if mixer
+                && reading
+                    .mixed_temperature_c
+                    .zip(self.config.temperature_limits())
+                    .is_some_and(|(temperature, (_, _, trip))| temperature >= trip)
+            {
                 self.trip(now, "mixed water reached the configured temperature trip");
             }
         } else if active {
@@ -330,14 +387,31 @@ impl OutletController {
             self.demand = ValveDemand::closed();
             return;
         }
-        let (Some(supply), Some(reading)) = (supply, reading) else {
+        let Some(reading) = reading else {
             return;
         };
+        let supply = supply.unwrap_or_default();
+
+        if self.target_temperature_c.is_some()
+            && let Some(current) = reading.cold_measured_liters
+            && let Some(previous) = self.cold_progress_liters
+        {
+            if current < previous {
+                self.trip(now, "cold flow meter volume decreased");
+                return;
+            }
+            if current > previous {
+                self.cold_progress_liters = Some(current);
+                self.cold_progress_since = now;
+            }
+        }
 
         if matches!(self.state, OutletState::ProvingColdFlow) {
-            if reading.cold_flow_lpm >= MIN_COLD_PROOF_FLOW_LPM
-                && reading.hot_flow_lpm <= MIN_STOPPED_FLOW_LPM
-            {
+            let proof_volume = reading
+                .cold_measured_liters
+                .zip(self.cold_proof_start_liters)
+                .is_some_and(|(current, start)| current - start >= COLD_PROOF_VOLUME_L);
+            if proof_volume && reading.hot_flow_lpm <= MIN_STOPPED_FLOW_LPM {
                 self.state = OutletState::Regulating;
                 self.state_since = now;
             } else if now.duration_since(self.state_since) >= COLD_PROOF_TIMEOUT {
@@ -350,19 +424,39 @@ impl OutletController {
                 self.stop(now);
                 return;
             }
-            if reading.cold_flow_lpm < MIN_COLD_PROOF_FLOW_LPM
-                && self.demand.cold_per_mille >= MIN_COMMAND_FOR_FLOW_CHECK
-            {
-                self.trip(now, "cold flow was lost");
-                return;
+            if let Some(target_temperature) = self.target_temperature_c {
+                let pulse_timeout = if self.expected_cold_flow_lpm > 0.0 {
+                    2.0 * 60.0 * PULSE_LITERS / self.expected_cold_flow_lpm
+                } else {
+                    0.0
+                };
+                let lost_after = Duration::from_secs_f64(pulse_timeout.max(3.0));
+                if self.demand.cold_per_mille >= MIN_COLD_FLOW_COMMAND
+                    && now.duration_since(self.cold_progress_since) >= lost_after
+                {
+                    self.trip(now, "cold flow stopped increasing its measured volume");
+                    return;
+                }
+                self.regulate(now, supply, reading, target_temperature);
+            } else if let Some(flow) = reading.clean_flow_lpm {
+                self.demand.clean_per_mille = bounded_step(
+                    self.demand.clean_per_mille,
+                    self.config.simulation_flow_models[0]
+                        .target_per_mille(self.target_flow_lpm, self.target_flow_lpm >= flow),
+                    MAX_VALVE_STEP_PER_CYCLE,
+                );
+                self.flow_shortfall_lpm = (self.target_flow_lpm - flow).max(0.0);
             }
-            self.regulate(now, supply, reading);
         }
 
         if matches!(self.state, OutletState::Stopping) {
-            self.demand.hot_per_mille = 0;
-            if reading.hot_flow_lpm <= MIN_STOPPED_FLOW_LPM {
-                self.demand.cold_per_mille = 0;
+            if self.target_temperature_c.is_some() {
+                self.demand.hot_per_mille = 0;
+                if reading.hot_flow_lpm <= MIN_STOPPED_FLOW_LPM {
+                    self.demand.cold_per_mille = 0;
+                }
+            } else {
+                self.demand.clean_per_mille = 0;
             }
             if reading.total_flow_lpm() <= MIN_STOPPED_FLOW_LPM {
                 self.state = OutletState::Off;
@@ -374,24 +468,40 @@ impl OutletController {
         }
     }
 
-    fn regulate(&mut self, now: Instant, supply: SupplyReading, reading: OutletReading) {
+    fn regulate(
+        &mut self,
+        now: Instant,
+        supply: SupplyReading,
+        reading: OutletReading,
+        target_temperature: f64,
+    ) {
         let span = supply.hot_temperature_c - supply.cold_temperature_c;
         if span < MIN_INLET_SPAN_C {
             self.trip(now, "hot/cold inlet temperatures are not separable");
             return;
         }
 
-        let ideal_hot_fraction = (self.target_temperature_c - supply.cold_temperature_c) / span;
+        let mixed_temperature = reading
+            .mixed_temperature_c
+            .unwrap_or(supply.cold_temperature_c);
+        let ideal_hot_fraction = (target_temperature - supply.cold_temperature_c) / span;
         let temperature_trim =
-            ((self.target_temperature_c - reading.mixed_temperature_c) * 0.005).clamp(-0.01, 0.01);
+            ((target_temperature - mixed_temperature) * 0.005).clamp(-0.01, 0.01);
         let hot_fraction = (ideal_hot_fraction + temperature_trim).clamp(0.02, 0.98);
         let hot_flow_target = self.target_flow_lpm * hot_fraction;
         let cold_flow_target = self.target_flow_lpm - hot_flow_target;
         let pressure_scale = (supply.hot_pressure_kpa.min(supply.cold_pressure_kpa) / 300.0)
             .sqrt()
             .clamp(0.1, 1.0);
-        let hot_command = flow_to_valve(hot_flow_target / pressure_scale);
-        let cold_command = flow_to_valve(cold_flow_target / pressure_scale);
+        self.expected_cold_flow_lpm = cold_flow_target / pressure_scale;
+        let hot_command = self.config.simulation_flow_models[0].target_per_mille(
+            hot_flow_target / pressure_scale,
+            hot_flow_target >= reading.hot_flow_lpm,
+        );
+        let cold_command = self.config.simulation_flow_models[1].target_per_mille(
+            cold_flow_target / pressure_scale,
+            cold_flow_target >= reading.cold_flow_lpm,
+        );
         self.demand = ValveDemand {
             hot_per_mille: bounded_step(
                 self.demand.hot_per_mille,
@@ -403,6 +513,7 @@ impl OutletController {
                 cold_command,
                 MAX_VALVE_STEP_PER_CYCLE,
             ),
+            clean_per_mille: 0,
         };
 
         self.flow_shortfall_lpm = (self.target_flow_lpm - reading.total_flow_lpm()).max(0.0);
@@ -423,10 +534,6 @@ impl OutletController {
         self.shortfall_since = None;
         self.flow_shortfall_lpm = 0.0;
     }
-}
-
-fn flow_to_valve(flow_lpm: f64) -> u16 {
-    (flow_lpm * 100.0).round().clamp(0.0, 1000.0) as u16
 }
 
 fn bounded_step(current: u16, target: u16, maximum_step: u16) -> u16 {
@@ -466,13 +573,53 @@ mod tests {
         OutletConfig {
             id: "shower".to_owned(),
             name: "Shower (simulation)".to_owned(),
-            default_temperature_c: 38.0,
-            max_temperature_c: 40.0,
-            trip_temperature_c: 42.0,
             default_flow_lpm: 7.0,
             max_flow_lpm: 8.0,
             max_run_seconds: 900,
-            hardware: None,
+            kind: crate::config::OutletKind::Mixing {
+                default_temperature_c: 38.0,
+                max_temperature_c: 40.0,
+                trip_temperature_c: 42.0,
+                probe: crate::config::ProbeKind::Simulated,
+                hot: crate::config::SimulationValve::Linear,
+                cold: crate::config::SimulationValve::Linear,
+            },
+            simulation_flow_models: [
+                plestev_devices::curve::ValveFlowModel::Linear,
+                plestev_devices::curve::ValveFlowModel::Linear,
+            ],
+        }
+    }
+
+    fn clean_config() -> OutletConfig {
+        OutletConfig {
+            id: "garden-tap".to_owned(),
+            name: "Garden tap".to_owned(),
+            default_flow_lpm: 5.0,
+            max_flow_lpm: 8.0,
+            max_run_seconds: 900,
+            kind: crate::config::OutletKind::Clean {
+                branch: crate::config::SimulationValve::Linear,
+            },
+            simulation_flow_models: [
+                plestev_devices::curve::ValveFlowModel::Linear,
+                plestev_devices::curve::ValveFlowModel::Linear,
+            ],
+        }
+    }
+
+    fn mixing_reading(
+        hot_flow_lpm: f64,
+        cold_flow_lpm: f64,
+        mixed_temperature_c: f64,
+        cold_measured_liters: f64,
+    ) -> OutletReading {
+        OutletReading {
+            hot_flow_lpm,
+            cold_flow_lpm,
+            mixed_temperature_c: Some(mixed_temperature_c),
+            clean_flow_lpm: None,
+            cold_measured_liters: Some(cold_measured_liters),
         }
     }
 
@@ -481,11 +628,11 @@ mod tests {
         let now = Instant::now();
         let mut controller = OutletController::new(config(), now, None);
         assert_eq!(
-            controller.start(now, false, supply(), OutletReading::default()),
+            controller.start(now, false, supply(), mixing_reading(0.0, 0.0, 12.0, 0.0)),
             Err(CommandError::HomeAssistantOffline)
         );
         controller
-            .start(now, true, supply(), OutletReading::default())
+            .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 0.0))
             .unwrap();
         assert_eq!(controller.state_name(), "proving_cold_flow");
         assert_eq!(controller.demand().hot_per_mille, 0);
@@ -493,17 +640,122 @@ mod tests {
     }
 
     #[test]
+    fn cold_proof_requires_fresh_meter_volume_before_hot_can_open() {
+        let now = Instant::now();
+        let mut controller = OutletController::new(config(), now, None);
+        controller
+            .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 1.0))
+            .unwrap();
+        controller.step(
+            now + Duration::from_secs(2),
+            Some(supply()),
+            Some(mixing_reading(0.0, 1.0, 12.0, 1.0)),
+        );
+        assert_eq!(controller.state_name(), "proving_cold_flow");
+        assert_eq!(controller.demand().hot_per_mille, 0);
+        controller.step(
+            now + Duration::from_secs(3),
+            Some(supply()),
+            Some(mixing_reading(0.0, 1.0, 12.0, 1.01)),
+        );
+        assert_eq!(controller.state_name(), "regulating");
+        assert!(controller.demand().hot_per_mille > 0);
+    }
+
+    #[test]
+    fn cold_proof_times_out_without_volume_growth() {
+        let now = Instant::now();
+        let mut controller = OutletController::new(config(), now, None);
+        controller
+            .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 1.0))
+            .unwrap();
+        controller.step(
+            now + COLD_PROOF_TIMEOUT,
+            Some(supply()),
+            Some(mixing_reading(0.0, 0.0, 12.0, 1.0)),
+        );
+        assert!(controller.has_fault());
+        assert_eq!(controller.demand(), ValveDemand::closed());
+    }
+
+    #[test]
+    fn loss_of_cold_meter_progress_latches_a_fault() {
+        let now = Instant::now();
+        let mut controller = OutletController::new(config(), now, None);
+        controller
+            .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 1.0))
+            .unwrap();
+        controller.step(
+            now + Duration::from_millis(100),
+            Some(supply()),
+            Some(mixing_reading(0.0, 1.0, 12.0, 1.01)),
+        );
+        assert_eq!(controller.state_name(), "regulating");
+        controller.step(
+            now + Duration::from_secs(4),
+            Some(supply()),
+            Some(mixing_reading(0.0, 1.0, 12.0, 1.01)),
+        );
+        assert!(controller.has_fault());
+        assert_eq!(controller.demand(), ValveDemand::closed());
+    }
+
+    #[test]
+    fn falling_cold_meter_volume_latches_a_fault() {
+        let now = Instant::now();
+        let mut controller = OutletController::new(config(), now, None);
+        controller
+            .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 1.0))
+            .unwrap();
+        controller.step(
+            now + Duration::from_millis(100),
+            Some(supply()),
+            Some(mixing_reading(0.0, 0.0, 12.0, 0.99)),
+        );
+        assert!(controller.has_fault());
+        assert_eq!(controller.demand(), ValveDemand::closed());
+    }
+
+    #[test]
+    fn clean_outlet_controls_one_flow_without_temperature_or_supply_sensors() {
+        let now = Instant::now();
+        let mut controller = OutletController::new(clean_config(), now, None);
+        let stopped = OutletReading {
+            clean_flow_lpm: Some(0.0),
+            ..OutletReading::default()
+        };
+        assert_eq!(controller.target_temperature_c(), None);
+        assert_eq!(
+            controller.set_temperature_target(38.0, SupplyReading::default()),
+            Err(CommandError::InvalidTemperature)
+        );
+        controller
+            .start(now, true, SupplyReading::default(), stopped)
+            .unwrap();
+        assert_eq!(controller.state_name(), "regulating");
+        assert!(controller.demand().clean_per_mille > 0);
+        assert_eq!(controller.demand().hot_per_mille, 0);
+        assert_eq!(controller.demand().cold_per_mille, 0);
+        controller.step(
+            now + Duration::from_secs(2),
+            None,
+            Some(OutletReading {
+                clean_flow_lpm: Some(3.0),
+                ..OutletReading::default()
+            }),
+        );
+        assert!(!controller.has_fault());
+        assert!((controller.flow_shortfall_lpm() - 2.0).abs() < 0.01);
+    }
+
+    #[test]
     fn mixed_target_and_flow_follow_measured_mix_and_report_shortfall() {
         let now = Instant::now();
         let mut controller = OutletController::new(config(), now, None);
         controller
-            .start(now, true, supply(), OutletReading::default())
+            .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 0.0))
             .unwrap();
-        let proving = OutletReading {
-            hot_flow_lpm: 0.0,
-            cold_flow_lpm: 1.0,
-            mixed_temperature_c: 12.0,
-        };
+        let proving = mixing_reading(0.0, 1.0, 12.0, 0.01);
         controller.step(
             now + Duration::from_millis(100),
             Some(supply()),
@@ -513,11 +765,7 @@ mod tests {
         controller.step(
             now + Duration::from_secs(2),
             Some(supply()),
-            Some(OutletReading {
-                hot_flow_lpm: 2.0,
-                cold_flow_lpm: 2.0,
-                mixed_temperature_c: 36.0,
-            }),
+            Some(mixing_reading(2.0, 2.0, 36.0, 0.02)),
         );
         assert!((controller.flow_shortfall_lpm() - 3.0).abs() < 0.01);
         assert!(controller.demand().hot_per_mille > 0);
@@ -529,50 +777,28 @@ mod tests {
         let now = Instant::now();
         let mut controller = OutletController::new(config(), now, None);
         controller
-            .start(now, true, supply(), OutletReading::default())
+            .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 0.0))
             .unwrap();
         controller.step(
             now + Duration::from_millis(100),
             Some(supply()),
-            Some(OutletReading {
-                hot_flow_lpm: 4.0,
-                cold_flow_lpm: 2.0,
-                mixed_temperature_c: 42.0,
-            }),
+            Some(mixing_reading(4.0, 2.0, 42.0, 0.01)),
         );
         assert!(controller.has_fault());
         assert_eq!(controller.demand(), ValveDemand::closed());
         assert!(
             controller
-                .reset_fault(
-                    supply(),
-                    OutletReading {
-                        hot_flow_lpm: 0.1,
-                        cold_flow_lpm: 0.1,
-                        mixed_temperature_c: 20.0,
-                    }
-                )
+                .reset_fault(supply(), mixing_reading(0.1, 0.1, 20.0, 0.01))
                 .is_err()
         );
         controller.step(
             now + Duration::from_millis(200),
             Some(supply()),
-            Some(OutletReading {
-                hot_flow_lpm: 0.0,
-                cold_flow_lpm: 0.0,
-                mixed_temperature_c: 20.0,
-            }),
+            Some(mixing_reading(0.0, 0.0, 20.0, 0.01)),
         );
         assert!(controller.closure_confirmed());
         controller
-            .reset_fault(
-                supply(),
-                OutletReading {
-                    hot_flow_lpm: 0.0,
-                    cold_flow_lpm: 0.0,
-                    mixed_temperature_c: 20.0,
-                },
-            )
+            .reset_fault(supply(), mixing_reading(0.0, 0.0, 20.0, 0.01))
             .unwrap();
         assert_eq!(controller.state_name(), "off");
     }
@@ -584,7 +810,7 @@ mod tests {
         short_run.max_run_seconds = 1;
         let mut controller = OutletController::new(short_run, now, None);
         controller
-            .start(now, true, supply(), OutletReading::default())
+            .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 0.0))
             .unwrap();
         assert_eq!(
             controller.start(
@@ -598,11 +824,7 @@ mod tests {
         controller.step(
             now + Duration::from_secs(1),
             Some(supply()),
-            Some(OutletReading {
-                hot_flow_lpm: 0.0,
-                cold_flow_lpm: 1.0,
-                mixed_temperature_c: 12.0,
-            }),
+            Some(mixing_reading(0.0, 1.0, 12.0, 0.01)),
         );
         assert_eq!(controller.state_name(), "stopping");
     }
@@ -612,14 +834,15 @@ mod tests {
         let now = Instant::now();
         let mut controller = OutletController::new(config(), now, None);
         controller
-            .start(now, true, supply(), OutletReading::default())
+            .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 0.0))
             .unwrap();
         controller.step(
             now + Duration::from_millis(100),
             Some(supply()),
             Some(OutletReading {
                 cold_flow_lpm: 1.0,
-                mixed_temperature_c: 12.0,
+                mixed_temperature_c: Some(12.0),
+                cold_measured_liters: Some(0.01),
                 ..OutletReading::default()
             }),
         );
@@ -634,7 +857,9 @@ mod tests {
             Some(OutletReading {
                 hot_flow_lpm: 1.0,
                 cold_flow_lpm: 3.0,
-                mixed_temperature_c: 38.0,
+                mixed_temperature_c: Some(38.0),
+                cold_measured_liters: Some(0.02),
+                ..OutletReading::default()
             }),
         );
         assert_eq!(controller.state_name(), "stopping");
@@ -645,7 +870,8 @@ mod tests {
             Some(supply()),
             Some(OutletReading {
                 cold_flow_lpm: 3.0,
-                mixed_temperature_c: 12.0,
+                mixed_temperature_c: Some(12.0),
+                cold_measured_liters: Some(0.03),
                 ..OutletReading::default()
             }),
         );
@@ -653,7 +879,7 @@ mod tests {
         controller.step(
             now + Duration::from_millis(500),
             Some(supply()),
-            Some(OutletReading::default()),
+            Some(mixing_reading(0.0, 0.0, 12.0, 0.03)),
         );
         assert_eq!(controller.state_name(), "off");
     }
@@ -666,7 +892,11 @@ mod tests {
             cold_pressure_kpa: 0.0,
             ..supply()
         };
-        controller.step(now, Some(bad_supply), Some(OutletReading::default()));
+        controller.step(
+            now,
+            Some(bad_supply),
+            Some(mixing_reading(0.0, 0.0, 12.0, 0.0)),
+        );
         assert!(controller.has_fault());
         assert_eq!(controller.demand(), ValveDemand::closed());
     }
@@ -676,7 +906,7 @@ mod tests {
         let now = Instant::now();
         let mut controller = OutletController::new(config(), now, None);
         controller
-            .start(now, true, supply(), OutletReading::default())
+            .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 0.0))
             .unwrap();
         let demand = controller.demand();
         controller.step(
@@ -684,7 +914,8 @@ mod tests {
             Some(supply()),
             Some(OutletReading {
                 cold_flow_lpm: 1.0,
-                mixed_temperature_c: 12.0,
+                mixed_temperature_c: Some(12.0),
+                cold_measured_liters: Some(0.01),
                 ..OutletReading::default()
             }),
         );

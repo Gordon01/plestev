@@ -12,6 +12,7 @@ use plestev_devices::{
     Device, Exception,
     a20::{self, Valve},
     bus::{Branch, DeviceId, FlowmeterId, MAX_CHANNELS, default_valve_unit},
+    curve::ValveFlowModel,
     k24::K24Meter,
     read_range,
 };
@@ -35,12 +36,19 @@ pub const CHANNEL_STRIDE: u16 = 10;
 const DEFAULT_HOT_C: f64 = 60.0;
 const DEFAULT_COLD_C: f64 = 12.0;
 const DEFAULT_PRESSURE_KPA: f64 = 300.0;
-const MAX_BRANCH_FLOW_LPM: f64 = 10.0;
 
 #[derive(Clone, Debug)]
 pub struct PlantOptions {
     pub channels: usize,
     pub capacity_lpm: f64,
+    pub channel_models: Vec<ChannelModel>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ChannelModel {
+    pub mixing: bool,
+    pub hot: ValveFlowModel,
+    pub cold: ValveFlowModel,
 }
 
 impl PlantOptions {
@@ -50,6 +58,9 @@ impl PlantOptions {
         }
         if !self.capacity_lpm.is_finite() || self.capacity_lpm <= 0.0 {
             bail!("simulator capacity must be finite and positive");
+        }
+        if !self.channel_models.is_empty() && self.channel_models.len() != self.channels {
+            bail!("simulator channel model count must match the configured channels");
         }
         CHANNEL_BASE
             .checked_add((self.channels as u16 - 1) * CHANNEL_STRIDE)
@@ -74,13 +85,16 @@ struct Plant {
 struct Actuator {
     hot_valve: Valve,
     cold_valve: Valve,
+    channel_model: ChannelModel,
+    last_positions: [f64; 2],
+    opening: [bool; 2],
     mixed_temperature_c: f64,
     hot_flowmeter: K24Meter,
     cold_flowmeter: K24Meter,
 }
 
 impl Actuator {
-    fn new(channel: usize) -> Result<Self> {
+    fn new(channel: usize, channel_model: ChannelModel) -> Result<Self> {
         let meter = |branch| {
             FlowmeterId::new(channel, branch)
                 .map(K24Meter::new)
@@ -94,6 +108,9 @@ impl Actuator {
         Ok(Self {
             hot_valve: valve(Branch::Hot)?,
             cold_valve: valve(Branch::Cold)?,
+            channel_model,
+            last_positions: [0.0; 2],
+            opening: [true; 2],
             mixed_temperature_c: DEFAULT_COLD_C,
             hot_flowmeter: meter(Branch::Hot)?,
             cold_flowmeter: meter(Branch::Cold)?,
@@ -105,8 +122,22 @@ impl Plant {
     /// `unix_time_s` seeds the clock exposed by the flowmeters; the plant advances it itself.
     fn new(options: PlantOptions, unix_time_s: f64) -> Result<Self> {
         options.validate()?;
-        let channels = (0..options.channels)
-            .map(Actuator::new)
+        let channel_models = if options.channel_models.is_empty() {
+            vec![
+                ChannelModel {
+                    mixing: true,
+                    hot: ValveFlowModel::Linear,
+                    cold: ValveFlowModel::Linear,
+                };
+                options.channels
+            ]
+        } else {
+            options.channel_models.clone()
+        };
+        let channels = channel_models
+            .into_iter()
+            .enumerate()
+            .map(|(index, model)| Actuator::new(index, model))
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             channels,
@@ -127,16 +158,22 @@ impl Plant {
                 let channel = self.channels.get_mut(id.channel())?;
                 Some(match id.branch() {
                     Branch::Hot => &mut channel.hot_flowmeter,
-                    Branch::Cold => &mut channel.cold_flowmeter,
+                    Branch::Cold if channel.channel_model.mixing => &mut channel.cold_flowmeter,
+                    Branch::Cold => return None,
                 })
             }
         }
     }
 
     fn valves_mut(&mut self) -> impl Iterator<Item = &mut Valve> {
-        self.channels
-            .iter_mut()
-            .flat_map(|channel| [&mut channel.hot_valve, &mut channel.cold_valve])
+        self.channels.iter_mut().flat_map(|channel| {
+            std::iter::once(&mut channel.hot_valve).chain(
+                channel
+                    .channel_model
+                    .mixing
+                    .then_some(&mut channel.cold_valve),
+            )
+        })
     }
 
     /// `Ok(None)` sends no reply.
@@ -180,12 +217,36 @@ impl Plant {
             .sqrt();
         let proposed: Vec<(f64, f64)> = self
             .channels
-            .iter()
+            .iter_mut()
             .map(|channel| {
-                (
-                    channel.hot_valve.opening() * MAX_BRANCH_FLOW_LPM * pressure_scale,
-                    channel.cold_valve.opening() * MAX_BRANCH_FLOW_LPM * pressure_scale,
-                )
+                let positions = [channel.hot_valve.opening(), channel.cold_valve.opening()];
+                for (index, position) in positions.into_iter().enumerate() {
+                    if position > channel.last_positions[index] {
+                        channel.opening[index] = true;
+                    } else if position < channel.last_positions[index] {
+                        channel.opening[index] = false;
+                    }
+                    channel.last_positions[index] = position;
+                }
+                let hot = channel
+                    .channel_model
+                    .hot
+                    .flow_at(positions[0] * 100.0, channel.opening[0])
+                    * if channel.channel_model.mixing {
+                        pressure_scale
+                    } else {
+                        1.0
+                    };
+                let cold = if channel.channel_model.mixing {
+                    channel
+                        .channel_model
+                        .cold
+                        .flow_at(positions[1] * 100.0, channel.opening[1])
+                        * pressure_scale
+                } else {
+                    0.0
+                };
+                (hot, cold)
             })
             .collect();
         let proposed_total: f64 = proposed.iter().map(|(hot, cold)| hot + cold).sum();
@@ -223,8 +284,10 @@ impl Plant {
         registers[2] = encode_pressure(self.hot_pressure_kpa);
         registers[3] = encode_pressure(self.cold_pressure_kpa);
         for (index, channel) in self.channels.iter().enumerate() {
-            let base = usize::from(CHANNEL_BASE + index as u16 * CHANNEL_STRIDE);
-            registers[base] = encode_temperature(channel.mixed_temperature_c);
+            if channel.channel_model.mixing {
+                let base = usize::from(CHANNEL_BASE + index as u16 * CHANNEL_STRIDE);
+                registers[base] = encode_temperature(channel.mixed_temperature_c);
+            }
         }
         registers
     }
@@ -235,8 +298,10 @@ impl Device for Plant {
     fn read_input(&self, address: u16, quantity: u16) -> Result<Vec<u16>, Exception> {
         let supply_range = address < 4 && quantity <= 4 - address;
         let channel_range = quantity == 1
-            && (0..self.channels.len())
-                .any(|index| address == CHANNEL_BASE + index as u16 * CHANNEL_STRIDE);
+            && (0..self.channels.len()).any(|index| {
+                self.channels[index].channel_model.mixing
+                    && address == CHANNEL_BASE + index as u16 * CHANNEL_STRIDE
+            });
         if !supply_range && !channel_range {
             return Err(Exception::IllegalDataAddress);
         }
@@ -432,6 +497,7 @@ mod tests {
             PlantOptions {
                 channels,
                 capacity_lpm,
+                channel_models: Vec::new(),
             },
             1_000.0,
         )
@@ -520,6 +586,38 @@ mod tests {
     }
 
     #[test]
+    fn clean_channel_has_one_meter_and_is_independent_of_mixing_supply_sensors() {
+        let mut plant = Plant::new(
+            PlantOptions {
+                channels: 1,
+                capacity_lpm: 10.0,
+                channel_models: vec![ChannelModel {
+                    mixing: false,
+                    hot: ValveFlowModel::Linear,
+                    cold: ValveFlowModel::Linear,
+                }],
+            },
+            1_000.0,
+        )
+        .unwrap();
+        let hot_meter = FlowmeterId::new(0, Branch::Hot).unwrap();
+        let cold_meter = FlowmeterId::new(0, Branch::Cold).unwrap();
+        assert!(plant.device_mut(DeviceId::Flowmeter(hot_meter)).is_some());
+        assert!(plant.device_mut(DeviceId::Flowmeter(cold_meter)).is_none());
+        assert!(plant.read_input(CHANNEL_BASE, 1).is_err());
+        plant.inlet_hot_c = 0.0;
+        plant.inlet_cold_c = 0.0;
+        plant.hot_pressure_kpa = 0.0;
+        plant.cold_pressure_kpa = 0.0;
+        plant.channels[0]
+            .hot_valve
+            .write_registers(a20::POSITION_SETTING, &[5000])
+            .unwrap();
+        plant.step(60.0);
+        assert_eq!(flow_lpm(&mut plant, 0, Branch::Hot), 5.0);
+    }
+
+    #[test]
     fn controller_has_no_legacy_valve_registers() {
         let plant = plant(1, 10.0);
         assert!(plant.read_input(4, 1).is_err());
@@ -533,6 +631,7 @@ mod tests {
         let simulator = Simulator::start(PlantOptions {
             channels: 1,
             capacity_lpm: 20.0,
+            channel_models: Vec::new(),
         })
         .await
         .unwrap();

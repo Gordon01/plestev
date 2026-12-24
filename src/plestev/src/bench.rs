@@ -175,6 +175,7 @@ impl Session {
         let simulator = Simulator::start(PlantOptions {
             channels: 1,
             capacity_lpm: 20.0,
+            channel_models: Vec::new(),
         })
         .await?;
         let unit = |branch| {
@@ -816,6 +817,7 @@ mod tests {
         let simulator = Simulator::start(PlantOptions {
             channels: 1,
             capacity_lpm: 20.0,
+            channel_models: Vec::new(),
         })
         .await
         .unwrap();

@@ -23,13 +23,21 @@ impl Bench {
         fs::create_dir(&root).unwrap();
         fs::write(
             root.join("config.toml"),
-            include_str!("../../../config.example.toml"),
+            include_str!("../../../config.toml"),
+        )
+        .unwrap();
+        let calibration_dir = root.join("docs/a20/calibrations");
+        fs::create_dir_all(&calibration_dir).unwrap();
+        fs::write(
+            calibration_dir.join("valve-71.toml"),
+            include_str!("../../../docs/a20/calibrations/valve-71.toml"),
         )
         .unwrap();
         let simulator = Simulator::start_with_valve_speed(
             PlantOptions {
                 channels: 1,
                 capacity_lpm: 20.0,
+                channel_models: Vec::new(),
             },
             NonZeroU8::new(50).unwrap(),
         )

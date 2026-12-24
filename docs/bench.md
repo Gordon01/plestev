@@ -145,11 +145,11 @@ sits at 23 %.
 
 Unlike other bench commands, calibration ignores `PLESTEV_ENDPOINT`. A live
 run requires `--live` to confirm these conditions, an explicit `--endpoint`,
-and both unit IDs. With a matching physical branch in the
-[configuration](../config.example.toml), the command is:
+and both unit IDs. With a matching physical branch in the installation
+[configuration](../config.toml), the command is:
 
 ```sh
-plestev --config bench.toml calibrate --live --endpoint 192.168.1.200:502 \
+plestev --config ./config.toml calibrate --live --endpoint 192.168.1.200:502 \
   --valve 71 --flowmeter 51
 ```
 
@@ -261,8 +261,10 @@ readings. A write acknowledgement by itself does not verify closure.
   directions, or the configured cap if no plateau is established.
   `linear_flow.full_scale_lpm` is the fitted flow at that endpoint. The table
   is a static compromise, not a guarantee of linearity in either direction
-  or under changed supply conditions. The service and MQTT do not use it
-  yet. If coverage is inadequate, retain the CSV but do not publish TOML.
+  or under changed supply conditions. When explicitly selected for simulation,
+  Plestev uses the directional fits and current valve travel direction. The
+  physical inventory does not make the control loop use that branch. If
+  coverage is inadequate, retain the CSV but do not publish TOML.
 
 `calibrate` creates `docs/a20/calibrations` under the working directory,
 writes a new CSV for each run, and saves the live calibration as

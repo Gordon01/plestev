@@ -29,9 +29,10 @@ Commit as you go, in logical chunks, and do not push; the owner pushes.
 
 - The hardware wins. Behaviour seen on the bench overrides datasheets and the simulator, and the
   simulator must copy it, not idealise it.
-- Before working with a device, read its notes from the [hardware inventory](docs/hardware.md)
-  and follow the [bench guide](docs/bench.md). Prefer read-only checks when observing hardware.
-  Never move a valve unless flow readings are reliable.
+- Before working with a device, read its notes from the [hardware inventory](docs/hardware.md),
+  confirm its gateway, device and branch in [config.toml](config.toml), and follow the
+  [bench guide](docs/bench.md). Prefer read-only checks when observing hardware. Never move a
+  valve unless flow readings are reliable.
 
 ## Code quality bar
 

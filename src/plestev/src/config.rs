@@ -1,8 +1,12 @@
-use std::net::IpAddr;
-use std::{collections::HashSet, fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    net::IpAddr,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail, ensure};
-use plestev_devices::bus::MAX_CHANNELS;
+use plestev_devices::curve::{FlowPoint, MeasuredFlowCurve, ValveFlowModel};
 use serde::Deserialize;
 
 use crate::gateway::GatewayConfig;
@@ -14,6 +18,7 @@ pub(crate) const CALIBRATION_STEP: u8 = 5;
 pub(crate) const MIN_CALIBRATION_FLOW_LPM: f64 = 0.1;
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ServiceConfig {
     #[serde(default = "default_installation_id")]
     pub installation_id: String,
@@ -22,7 +27,14 @@ pub struct ServiceConfig {
     #[serde(default)]
     pub simulator: SimulatorConfig,
     /// A serial gateway to bring to its settings when the service starts.
-    pub gateway: Option<GatewayConfig>,
+    #[serde(default)]
+    pub gateways: Vec<InstalledGateway>,
+    #[serde(default)]
+    pub valves: Vec<ValveInventory>,
+    #[serde(default)]
+    pub flowmeters: Vec<FlowmeterInventory>,
+    #[serde(default)]
+    pub branches: Vec<PhysicalBranch>,
     pub outlets: Vec<OutletConfig>,
 }
 
@@ -70,47 +82,110 @@ impl Default for SimulatorConfig {
 pub struct OutletConfig {
     pub id: String,
     pub name: String,
-    pub default_temperature_c: f64,
-    pub max_temperature_c: f64,
-    pub trip_temperature_c: f64,
     pub default_flow_lpm: f64,
     pub max_flow_lpm: f64,
     pub max_run_seconds: u64,
-    /// Physical device assignments, used by bench calibration only.
-    pub hardware: Option<OutletHardware>,
+    #[serde(flatten)]
+    pub kind: OutletKind,
+    #[serde(skip, default = "default_simulation_models")]
+    pub simulation_flow_models: [ValveFlowModel; 2],
 }
 
-/// Optional physical unit assignments per outlet; the service still uses simulated devices.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OutletHardware {
-    hot: Option<PhysicalBranch>,
-    cold: Option<PhysicalBranch>,
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OutletKind {
+    Mixing {
+        default_temperature_c: f64,
+        max_temperature_c: f64,
+        trip_temperature_c: f64,
+        probe: ProbeKind,
+        hot: SimulationValve,
+        cold: SimulationValve,
+    },
+    Clean {
+        branch: SimulationValve,
+    },
 }
 
-impl OutletHardware {
-    fn branches(&self) -> impl Iterator<Item = (&'static str, &PhysicalBranch)> {
-        [("hot", &self.hot), ("cold", &self.cold)]
-            .into_iter()
-            .filter_map(|(side, branch)| Some((side, branch.as_ref()?)))
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeKind {
+    Simulated,
+}
+
+impl OutletConfig {
+    pub fn temperature_limits(&self) -> Option<(f64, f64, f64)> {
+        match self.kind {
+            OutletKind::Mixing {
+                default_temperature_c,
+                max_temperature_c,
+                trip_temperature_c,
+                ..
+            } => Some((default_temperature_c, max_temperature_c, trip_temperature_c)),
+            OutletKind::Clean { .. } => None,
+        }
+    }
+
+    pub fn simulation_valves(&self) -> [Option<String>; 2] {
+        fn inventory_valve(valve: &SimulationValve) -> Option<String> {
+            match valve {
+                SimulationValve::Linear => None,
+                SimulationValve::Inventory { valve } => Some(valve.clone()),
+            }
+        }
+        match &self.kind {
+            OutletKind::Mixing { hot, cold, .. } => [inventory_valve(hot), inventory_valve(cold)],
+            OutletKind::Clean { branch } => [inventory_valve(branch), None],
+        }
     }
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PhysicalBranch {
-    #[serde(deserialize_with = "physical_endpoint")]
-    endpoint: Endpoint,
-    valve: u8,
-    flowmeter: u8,
-    #[serde(default)]
-    calibration: CalibrationLimits,
+#[serde(tag = "model", rename_all = "snake_case")]
+pub enum SimulationValve {
+    Linear,
+    Inventory { valve: String },
 }
 
-fn physical_endpoint<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Endpoint, D::Error> {
-    let endpoint = String::deserialize(input)?;
-    net::modbus_endpoint(&endpoint)
-        .map_err(|error| serde::de::Error::custom(format_args!("{error:#}")))
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledGateway {
+    pub id: String,
+    #[serde(deserialize_with = "physical_endpoint")]
+    pub(crate) modbus_endpoint: Endpoint,
+    #[serde(default)]
+    pub manage: bool,
+    pub management: Option<GatewayConfig>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValveInventory {
+    pub id: String,
+    pub gateway: String,
+    pub unit: u8,
+    pub nominal_diameter_mm: u16,
+    pub v_port_angle_degrees: u16,
+    pub curve: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowmeterInventory {
+    pub id: String,
+    pub gateway: String,
+    pub unit: u8,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PhysicalBranch {
+    pub id: String,
+    pub valve: String,
+    pub flowmeter: String,
+    #[serde(default)]
+    pub(crate) calibration_limits: CalibrationLimits,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -150,7 +225,14 @@ impl ServiceConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let contents = fs::read_to_string(path)
             .with_context(|| format!("read configuration {}", path.display()))?;
-        Self::from_toml(&contents).with_context(|| format!("load configuration {}", path.display()))
+        let mut config = Self::from_toml(&contents)
+            .with_context(|| format!("load configuration {}", path.display()))?;
+        let root = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        config.load_simulation_curves(root)?;
+        Ok(config)
     }
 
     pub fn from_toml(contents: &str) -> Result<Self> {
@@ -159,10 +241,109 @@ impl ServiceConfig {
         Ok(config)
     }
 
+    fn load_simulation_curves(&mut self, root: &Path) -> Result<()> {
+        let mut models = HashMap::new();
+        for valve in &self.valves {
+            let Some(curve_path) = valve.curve.as_ref() else {
+                models.insert(valve.id.as_str(), ValveFlowModel::Linear);
+                continue;
+            };
+            let path = if curve_path.is_absolute() {
+                curve_path.clone()
+            } else {
+                root.join(curve_path)
+            };
+            let text = fs::read_to_string(&path).with_context(|| {
+                format!(
+                    "read flow curve for valve {} from {}",
+                    valve.id,
+                    path.display()
+                )
+            })?;
+            let document: CalibrationFile = toml::from_str(&text).with_context(|| {
+                format!(
+                    "parse flow curve for valve {} from {}",
+                    valve.id,
+                    path.display()
+                )
+            })?;
+            ensure!(
+                !document.settings.simulated && document.settings.valve == valve.unit,
+                "curve {} does not identify physical valve {}",
+                path.display(),
+                valve.id
+            );
+            let branch = self
+                .branches
+                .iter()
+                .find(|branch| branch.valve == valve.id)
+                .with_context(|| {
+                    format!(
+                        "valve {} with a curve must be assigned to an inventory branch",
+                        valve.id
+                    )
+                })?;
+            let meter = self
+                .flowmeters
+                .iter()
+                .find(|meter| meter.id == branch.flowmeter)
+                .context("validated branch flowmeter disappeared")?;
+            ensure!(
+                document.settings.flowmeter == meter.unit,
+                "curve {} pairs valve {} with flowmeter {}, not configured flowmeter {}",
+                path.display(),
+                valve.unit,
+                document.settings.flowmeter,
+                meter.unit
+            );
+            let points = |curve: CalibrationFileCurve| {
+                curve
+                    .points
+                    .into_iter()
+                    .map(|point| FlowPoint {
+                        position_percent: point.feedback_percent.clamp(0.0, 100.0),
+                        flow_lpm: point.fitted_lpm,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let curve = MeasuredFlowCurve::new(
+                points(document.opening),
+                points(document.closing),
+                document.linear_flow.full_scale_lpm,
+                document.settings.max_percent,
+                document.linear_flow.target_counts_by_percent,
+            )
+            .with_context(|| {
+                format!(
+                    "validate flow curve for valve {} at {}",
+                    valve.id,
+                    path.display()
+                )
+            })?;
+            models.insert(valve.id.as_str(), ValveFlowModel::Measured(curve));
+        }
+
+        for outlet in &mut self.outlets {
+            let refs = outlet.simulation_valves();
+            for (index, valve_id) in refs.into_iter().enumerate() {
+                if let Some(valve_id) = valve_id {
+                    outlet.simulation_flow_models[index] =
+                        models.get(valve_id.as_str()).cloned().with_context(|| {
+                            format!(
+                                "outlet {} references missing valve model {valve_id}",
+                                outlet.id
+                            )
+                        })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
         validate_id(&self.installation_id).context("invalid installation_id")?;
-        if self.outlets.is_empty() || self.outlets.len() > MAX_CHANNELS {
-            bail!("configure between 1 and {MAX_CHANNELS} outlets");
+        if self.outlets.is_empty() {
+            bail!("configure at least one outlet");
         }
         if self.mqtt.host.trim().is_empty() || self.mqtt.port == 0 {
             bail!("MQTT broker host and port must be configured");
@@ -185,12 +366,120 @@ impl ServiceConfig {
         {
             bail!("simulator capacity must be between 0.1 and 100 L/min");
         }
-        if let Some(gateway) = &self.gateway {
-            gateway.check()?;
+        let mut gateway_ids = HashSet::new();
+        for gateway in &self.gateways {
+            validate_id(&gateway.id)
+                .with_context(|| format!("invalid gateway id: {}", gateway.id))?;
+            ensure!(
+                gateway_ids.insert(gateway.id.as_str()),
+                "duplicate gateway id: {}",
+                gateway.id
+            );
+            if gateway.manage {
+                let management = gateway.management.as_ref().with_context(|| {
+                    format!("gateway {} enables management without settings", gateway.id)
+                })?;
+                management.check()?;
+            } else {
+                ensure!(
+                    gateway.management.is_none(),
+                    "gateway {} has management settings but manage is false",
+                    gateway.id
+                );
+            }
         }
 
         let mut ids = HashSet::with_capacity(self.outlets.len());
+        let mut inventory_ids = HashSet::new();
         let mut units = HashSet::new();
+        let gateway_by_id: HashMap<_, _> = self
+            .gateways
+            .iter()
+            .map(|gateway| (gateway.id.as_str(), gateway))
+            .collect();
+        let mut valve_by_id = HashMap::new();
+        let mut flowmeter_by_id = HashMap::new();
+        for valve in &self.valves {
+            validate_id(&valve.id).with_context(|| format!("invalid valve id: {}", valve.id))?;
+            ensure!(
+                inventory_ids.insert(valve.id.as_str()),
+                "duplicate device id: {}",
+                valve.id
+            );
+            let gateway = gateway_by_id.get(valve.gateway.as_str()).with_context(|| {
+                format!(
+                    "valve {} references unknown gateway {}",
+                    valve.id, valve.gateway
+                )
+            })?;
+            ensure!(
+                (1..=254).contains(&valve.unit)
+                    && units.insert((gateway.modbus_endpoint.clone(), valve.unit)),
+                "valve {} has an invalid or already assigned Modbus unit {}",
+                valve.id,
+                valve.unit
+            );
+            ensure!(
+                valve.nominal_diameter_mm > 0 && (1..=180).contains(&valve.v_port_angle_degrees),
+                "valve {} has invalid geometry",
+                valve.id
+            );
+            valve_by_id.insert(valve.id.as_str(), valve);
+        }
+        for meter in &self.flowmeters {
+            validate_id(&meter.id)
+                .with_context(|| format!("invalid flowmeter id: {}", meter.id))?;
+            ensure!(
+                inventory_ids.insert(meter.id.as_str()),
+                "duplicate device id: {}",
+                meter.id
+            );
+            let gateway = gateway_by_id.get(meter.gateway.as_str()).with_context(|| {
+                format!(
+                    "flowmeter {} references unknown gateway {}",
+                    meter.id, meter.gateway
+                )
+            })?;
+            ensure!(
+                (1..=254).contains(&meter.unit)
+                    && units.insert((gateway.modbus_endpoint.clone(), meter.unit)),
+                "flowmeter {} has an invalid or already assigned Modbus unit {}",
+                meter.id,
+                meter.unit
+            );
+            flowmeter_by_id.insert(meter.id.as_str(), meter);
+        }
+        let mut assigned_devices = HashSet::new();
+        for branch in &self.branches {
+            validate_id(&branch.id).with_context(|| format!("invalid branch id: {}", branch.id))?;
+            ensure!(
+                inventory_ids.insert(branch.id.as_str()),
+                "duplicate inventory id: {}",
+                branch.id
+            );
+            ensure!(
+                valve_by_id.contains_key(branch.valve.as_str()),
+                "branch {} references unknown valve {}",
+                branch.id,
+                branch.valve
+            );
+            ensure!(
+                flowmeter_by_id.contains_key(branch.flowmeter.as_str()),
+                "branch {} references unknown flowmeter {}",
+                branch.id,
+                branch.flowmeter
+            );
+            ensure!(
+                assigned_devices.insert(branch.valve.as_str())
+                    && assigned_devices.insert(branch.flowmeter.as_str()),
+                "branch {} reuses an assigned device",
+                branch.id
+            );
+            branch
+                .calibration_limits
+                .validate()
+                .with_context(|| format!("invalid calibration limits for branch {}", branch.id))?;
+        }
         for outlet in &self.outlets {
             validate_id(&outlet.id).with_context(|| format!("invalid outlet id: {}", outlet.id))?;
             if !ids.insert(&outlet.id) {
@@ -200,9 +489,6 @@ impl ServiceConfig {
                 bail!("outlet {} must have a name", outlet.id);
             }
             for (name, value) in [
-                ("default_temperature_c", outlet.default_temperature_c),
-                ("max_temperature_c", outlet.max_temperature_c),
-                ("trip_temperature_c", outlet.trip_temperature_c),
                 ("default_flow_lpm", outlet.default_flow_lpm),
                 ("max_flow_lpm", outlet.max_flow_lpm),
             ] {
@@ -210,10 +496,12 @@ impl ServiceConfig {
                     bail!("outlet {} {name} must be finite", outlet.id);
                 }
             }
-            if outlet.default_temperature_c < 25.0
-                || outlet.default_temperature_c > outlet.max_temperature_c
-                || outlet.max_temperature_c >= outlet.trip_temperature_c
-                || outlet.trip_temperature_c > 60.0
+            if let Some((default, max, trip)) = outlet.temperature_limits()
+                && ([default, max, trip].iter().any(|value| !value.is_finite())
+                    || default < 25.0
+                    || default > max
+                    || max >= trip
+                    || trip > 60.0)
             {
                 bail!(
                     "outlet {} temperature defaults and limits must satisfy 25 <= default <= max < trip <= 60 C",
@@ -235,22 +523,44 @@ impl ServiceConfig {
                     outlet.id
                 );
             }
-            if let Some(hardware) = &outlet.hardware {
-                for (side, branch) in hardware.branches() {
-                    for unit in [branch.valve, branch.flowmeter] {
-                        ensure!(
-                            (1..=254).contains(&unit) && units.insert((&branch.endpoint, unit)),
-                            "outlet {} {side} branch has an invalid or already assigned Modbus unit {unit}",
-                            outlet.id
-                        );
-                    }
-                    branch.calibration.validate().with_context(|| {
-                        format!(
-                            "invalid calibration limits for outlet {} {side} branch",
-                            outlet.id
-                        )
-                    })?;
+            for valve_id in outlet.simulation_valves().into_iter().flatten() {
+                ensure!(
+                    valve_by_id.contains_key(valve_id.as_str()),
+                    "outlet {} simulation references unknown valve {}",
+                    outlet.id,
+                    valve_id
+                );
+            }
+            match &outlet.kind {
+                OutletKind::Mixing {
+                    probe, hot, cold, ..
+                } => {
+                    let _ = probe;
+                    ensure!(
+                        !matches!((hot, cold), (SimulationValve::Inventory { valve: a }, SimulationValve::Inventory { valve: b }) if a == b),
+                        "outlet {} cannot use one valve for both mixing branches",
+                        outlet.id
+                    );
                 }
+                OutletKind::Clean { .. } => {}
+            }
+        }
+        for valve in &self.valves {
+            if let Some(curve) = &valve.curve {
+                ensure!(
+                    !curve.as_os_str().is_empty(),
+                    "valve {} has an empty curve path",
+                    valve.id
+                );
+            }
+        }
+        for gateway in &self.gateways {
+            if let Some(management) = &gateway.management {
+                ensure!(
+                    management.host() != gateway.modbus_endpoint.to_string(),
+                    "gateway {} management and Modbus endpoints must be configured separately",
+                    gateway.id
+                );
             }
         }
         Ok(())
@@ -262,18 +572,33 @@ impl ServiceConfig {
         valve: u8,
         flowmeter: u8,
     ) -> Result<CalibrationLimits> {
-        let branches = self
-            .outlets
-            .iter()
-            .filter_map(|outlet| outlet.hardware.as_ref())
-            .flat_map(OutletHardware::branches);
-        for (_, branch) in branches.filter(|(_, branch)| &branch.endpoint == endpoint) {
-            if branch.valve == valve && branch.flowmeter == flowmeter {
-                return Ok(branch.calibration);
+        let matching_gateway = |gateway_id: &str| {
+            self.gateways
+                .iter()
+                .find(|gateway| gateway.id == gateway_id && &gateway.modbus_endpoint == endpoint)
+        };
+        for branch in &self.branches {
+            let branch_valve = self
+                .valves
+                .iter()
+                .find(|item| item.id == branch.valve)
+                .context("validated branch valve disappeared")?;
+            let branch_meter = self
+                .flowmeters
+                .iter()
+                .find(|item| item.id == branch.flowmeter)
+                .context("validated branch flowmeter disappeared")?;
+            if matching_gateway(&branch_valve.gateway).is_none()
+                || matching_gateway(&branch_meter.gateway).is_none()
+            {
+                continue;
+            }
+            if branch_valve.unit == valve && branch_meter.unit == flowmeter {
+                return Ok(branch.calibration_limits);
             }
             ensure!(
-                ![branch.valve, branch.flowmeter].contains(&valve)
-                    && ![branch.valve, branch.flowmeter].contains(&flowmeter),
+                ![branch_valve.unit, branch_meter.unit].contains(&valve)
+                    && ![branch_valve.unit, branch_meter.unit].contains(&flowmeter),
                 "valve {valve} and flowmeter {flowmeter} conflict with a configured pair on this endpoint"
             );
         }
@@ -300,30 +625,77 @@ fn default_installation_id() -> String {
     "plestev".to_owned()
 }
 
+fn physical_endpoint<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Endpoint, D::Error> {
+    let endpoint = String::deserialize(input)?;
+    net::modbus_endpoint(&endpoint)
+        .map_err(|error| serde::de::Error::custom(format_args!("{error:#}")))
+}
+
+#[derive(Deserialize)]
+struct CalibrationFile {
+    settings: CalibrationFileSettings,
+    opening: CalibrationFileCurve,
+    closing: CalibrationFileCurve,
+    linear_flow: CalibrationFileInverse,
+}
+
+#[derive(Deserialize)]
+struct CalibrationFileSettings {
+    simulated: bool,
+    valve: u8,
+    flowmeter: u8,
+    max_percent: u8,
+}
+
+#[derive(Deserialize)]
+struct CalibrationFileCurve {
+    points: Vec<CalibrationFilePoint>,
+}
+
+#[derive(Deserialize)]
+struct CalibrationFilePoint {
+    feedback_percent: f64,
+    fitted_lpm: f64,
+}
+
+#[derive(Deserialize)]
+struct CalibrationFileInverse {
+    full_scale_lpm: f64,
+    target_counts_by_percent: Vec<u16>,
+}
+
+fn default_simulation_models() -> [ValveFlowModel; 2] {
+    [ValveFlowModel::Linear, ValveFlowModel::Linear]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plestev_devices::gateway::{
-        dr134::ModbusMode,
-        waveshare::{Mode, Parity},
-    };
 
     fn config() -> ServiceConfig {
         ServiceConfig {
             installation_id: "house".to_owned(),
             mqtt: MqttConfig::default(),
             simulator: SimulatorConfig::default(),
-            gateway: None,
+            gateways: Vec::new(),
+            valves: Vec::new(),
+            flowmeters: Vec::new(),
+            branches: Vec::new(),
             outlets: vec![OutletConfig {
                 id: "shower".to_owned(),
                 name: "Shower (simulation)".to_owned(),
-                default_temperature_c: 38.0,
-                max_temperature_c: 40.0,
-                trip_temperature_c: 42.0,
                 default_flow_lpm: 7.0,
                 max_flow_lpm: 8.0,
                 max_run_seconds: 900,
-                hardware: None,
+                kind: OutletKind::Mixing {
+                    default_temperature_c: 38.0,
+                    max_temperature_c: 40.0,
+                    trip_temperature_c: 42.0,
+                    probe: ProbeKind::Simulated,
+                    hot: SimulationValve::Linear,
+                    cold: SimulationValve::Linear,
+                },
+                simulation_flow_models: default_simulation_models(),
             }],
         }
     }
@@ -335,7 +707,12 @@ mod tests {
         duplicate.outlets.push(duplicate.outlets[0].clone());
         assert!(duplicate.validate().is_err());
         let mut unsafe_target = config();
-        unsafe_target.outlets[0].max_temperature_c = 42.0;
+        if let OutletKind::Mixing {
+            max_temperature_c, ..
+        } = &mut unsafe_target.outlets[0].kind
+        {
+            *max_temperature_c = 42.0;
+        }
         assert!(unsafe_target.validate().is_err());
         let mut invalid_flow = config();
         invalid_flow.outlets[0].default_flow_lpm = f64::NAN;
@@ -351,9 +728,8 @@ installation_id = "house"
 [[outlets]]
 id = "bathroom-hand-faucet"
 name = "Bathroom hand faucet (simulation)"
-default_temperature_c = 35.0
-max_temperature_c = 38.0
-trip_temperature_c = 40.0
+type = "clean"
+branch = { model = "linear" }
 default_flow_lpm = 4.0
 max_flow_lpm = 6.0
 max_run_seconds = 180
@@ -361,129 +737,33 @@ max_run_seconds = 180
         )
         .unwrap();
         assert_eq!(loaded.outlets[0].id, "bathroom-hand-faucet");
+        assert!(
+            ServiceConfig::from_toml(
+                r#"
+[gateway]
+model = "waveshare"
+host = "127.0.0.1"
+
+[[outlets]]
+id = "faucet"
+name = "Faucet"
+type = "clean"
+branch = { model = "linear" }
+default_flow_lpm = 1.0
+max_flow_lpm = 2.0
+max_run_seconds = 60
+"#
+            )
+            .is_err()
+        );
         assert!(validate_id("Kitchen").is_err());
         assert!(validate_id("bad id").is_err());
     }
 
-    fn with_gateway(gateway: &str) -> Result<ServiceConfig> {
-        ServiceConfig::from_toml(&format!(
-            r#"{gateway}
-
-[[outlets]]
-id = "shower"
-name = "Shower"
-default_temperature_c = 38.0
-max_temperature_c = 40.0
-trip_temperature_c = 42.0
-default_flow_lpm = 7.0
-max_flow_lpm = 8.0
-max_run_seconds = 900
-"#
-        ))
-    }
-
     #[test]
-    fn gateway_settings_are_checked_when_loading() {
-        let load = with_gateway;
-        let loaded = load(
-            r#"
-[gateway]
-model = "waveshare"
-host = "192.168.1.200"
-device_id = "28-82-C7-34-23-DE"
-
-[gateway.settings]
-parity = "even"
-mode = "multi-host"
-multi_host_wait_ms = 288
-"#,
-        )
-        .unwrap();
-        let Some(GatewayConfig::Waveshare(gateway)) = loaded.gateway else {
-            panic!("not a Waveshare gateway");
-        };
-        assert_eq!(gateway.device_id.unwrap().to_string(), "28-82-C7-34-23-DE");
-        assert_eq!(gateway.settings.parity, Some(Parity::Even));
-        assert_eq!(gateway.settings.mode, Some(Mode::MultiHost));
-        assert!(load("").unwrap().gateway.is_none());
-        let wait_only = load(
-            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n\
-             [gateway.settings]\nmulti_host_wait_ms = 512",
-        )
-        .unwrap()
-        .gateway;
-        assert!(matches!(
-            wait_only,
-            Some(GatewayConfig::Waveshare(config))
-                if config.settings.multi_host_wait_ms.unwrap().ms() == 512
-        ));
-
-        for bad in [
-            "[gateway]\nhost = \"gw\"",
-            "[gateway]\nmodel = \"zlan\"\nhost = \"gw\"",
-            "[gateway]\nmodel = \"waveshare\"\nhost = \"\"",
-            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\nport = 1092",
-            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\ndevice_id = \"28-82\"",
-            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nspeed = 9600",
-            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nparity = \"evn\"",
-            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nbaud = 9601",
-            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nmodbus_port = 0",
-            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nname = \"much too long\"",
-            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nmulti_host_wait_ms = 9000",
-            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nmode = \"simple\"\nmulti_host_wait_ms = 512",
-        ] {
-            assert!(load(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_dr134_gateway_takes_its_own_settings() {
-        let loaded = with_gateway(
-            r#"
-[gateway]
-model = "dr134"
-host = "192.168.1.112"
-mac = "d4-ad-20-e2-f8-71"
-
-[gateway.settings]
-mode = "multi-host"
-poll_timeout_ms = 200
-poll_interval_ms = 200
-abnormal_response = true
-"#,
-        )
-        .unwrap();
-        let Some(GatewayConfig::Dr134(gateway)) = loaded.gateway else {
-            panic!("not a DR134 gateway");
-        };
-        assert_eq!(gateway.mac.unwrap().to_string(), "d4-ad-20-e2-f8-71");
-        assert_eq!(
-            (gateway.user.as_str(), gateway.password.as_str()),
-            ("admin", "admin")
-        );
-        assert_eq!(gateway.settings.mode, Some(ModbusMode::MultiHost));
-        assert_eq!(gateway.settings.poll_timeout_ms.unwrap().ms(), 200);
-        assert_eq!(gateway.settings.abnormal_response, Some(true));
-
-        for bad in [
-            "host = \"\"",
-            "host = \"gw\"\nmac = \"d4-ad\"",
-            "host = \"gw\"\n[gateway.settings]\npoll_timeout_ms = 49",
-            "host = \"gw\"\n[gateway.settings]\npoll_interval_ms = 0",
-            "host = \"gw\"\n[gateway.settings]\nbaud = 599",
-            "host = \"gw\"\n[gateway.settings]\nmode = \"storage\"",
-            "host = \"gw\"\n[gateway.settings]\nname = \"it's\"",
-            "host = \"gw\"\n[gateway.settings]\nmulti_host_wait_ms = 512",
-        ] {
-            let bad = format!("[gateway]\nmodel = \"dr134\"\n{bad}");
-            assert!(with_gateway(&bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn example_configuration_is_valid() {
-        let config = ServiceConfig::from_toml(include_str!("../../../config.example.toml"))
-            .expect("example configuration should be valid");
+    fn installation_configuration_records_both_pairs_and_curves() {
+        let config = ServiceConfig::from_toml(include_str!("../../../config.toml"))
+            .expect("installation configuration should be valid");
         assert_eq!(
             config
                 .outlets
@@ -492,5 +772,110 @@ abnormal_response = true
                 .collect::<Vec<_>>(),
             ["shower", "bathroom-hand-faucet", "kitchen"]
         );
+        assert_eq!(config.valves.len(), 2);
+        assert_eq!(config.flowmeters.len(), 2);
+        assert_eq!(config.branches.len(), 2);
+        let hot = config
+            .branches
+            .iter()
+            .find(|branch| branch.id == "shower-hot")
+            .unwrap();
+        let hot_valve = config
+            .valves
+            .iter()
+            .find(|valve| valve.id == hot.valve)
+            .unwrap();
+        let hot_meter = config
+            .flowmeters
+            .iter()
+            .find(|meter| meter.id == hot.flowmeter)
+            .unwrap();
+        assert_eq!(
+            (
+                hot_valve.unit,
+                hot_valve.nominal_diameter_mm,
+                hot_valve.v_port_angle_degrees,
+                hot_meter.unit,
+                hot_valve.gateway.as_str(),
+                hot_meter.gateway.as_str(),
+            ),
+            (70, 20, 30, 50, "dr134", "dr134")
+        );
+        assert!(hot.calibration_limits.max_percent.is_none());
+        let cold = config
+            .branches
+            .iter()
+            .find(|branch| branch.id == "shower-cold")
+            .unwrap();
+        let cold_valve = config
+            .valves
+            .iter()
+            .find(|valve| valve.id == cold.valve)
+            .unwrap();
+        let cold_meter = config
+            .flowmeters
+            .iter()
+            .find(|meter| meter.id == cold.flowmeter)
+            .unwrap();
+        assert_eq!(
+            (
+                cold_valve.unit,
+                cold_valve.nominal_diameter_mm,
+                cold_valve.v_port_angle_degrees,
+                cold_meter.unit,
+                cold_valve.gateway.as_str(),
+                cold_meter.gateway.as_str(),
+            ),
+            (71, 25, 30, 51, "waveshare", "waveshare")
+        );
+        assert_eq!(cold.calibration_limits.max_percent, Some(100));
+        assert_eq!(cold.calibration_limits.max_flow_lpm, Some(15.0));
+        assert_eq!(cold.calibration_limits.max_seconds, Some(900));
+        assert_eq!(
+            config
+                .valves
+                .iter()
+                .find(|valve| valve.unit == 70)
+                .unwrap()
+                .nominal_diameter_mm,
+            20
+        );
+        assert_eq!(
+            config
+                .valves
+                .iter()
+                .find(|valve| valve.unit == 71)
+                .unwrap()
+                .curve
+                .as_deref(),
+            Some(Path::new("docs/a20/calibrations/valve-71.toml"))
+        );
+        assert!(config.gateways.iter().all(|gateway| !gateway.manage));
+    }
+
+    #[test]
+    fn service_load_resolves_the_selected_curve_relative_to_the_config() {
+        let config_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
+        let config = ServiceConfig::load(&config_path).unwrap();
+        let shower = config
+            .outlets
+            .iter()
+            .find(|outlet| outlet.id == "shower")
+            .unwrap();
+        let ValveFlowModel::Measured(curve) = &shower.simulation_flow_models[1] else {
+            panic!("shower cold branch did not load its measured curve");
+        };
+        assert!((curve.full_scale_lpm() - 12.255920479212403).abs() < 1e-12);
+        assert_eq!(curve.target_per_mille(curve.full_scale_lpm(), true), 569);
+    }
+
+    #[test]
+    fn inventory_rejects_dangling_references_and_duplicate_units() {
+        let mut config = ServiceConfig::from_toml(include_str!("../../../config.toml")).unwrap();
+        config.branches[0].flowmeter = "missing".to_owned();
+        assert!(config.validate().is_err());
+        let mut config = ServiceConfig::from_toml(include_str!("../../../config.toml")).unwrap();
+        config.valves[0].unit = config.flowmeters[0].unit;
+        assert!(config.validate().is_err());
     }
 }

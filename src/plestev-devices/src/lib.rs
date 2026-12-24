@@ -6,6 +6,7 @@
 
 pub mod a20;
 pub mod bus;
+pub mod curve;
 pub mod gateway;
 pub mod k24;
 pub mod words;

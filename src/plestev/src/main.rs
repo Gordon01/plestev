@@ -18,7 +18,7 @@ use plestev::{
     modbus::ModbusAdapter,
     mqtt::{MqttBridge, MqttCommand},
 };
-use plestev_sim::{PlantOptions, Simulator};
+use plestev_sim::{ChannelModel, PlantOptions, Simulator};
 use rumqttc::v5::{Event, Incoming as Packet};
 use tokio::{signal, time};
 use tracing::{error, info, warn};
@@ -30,7 +30,7 @@ const STOPPED_FLOW_LPM: f64 = 0.1;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct RuntimeSample {
-    supply: SupplyReading,
+    supply: Option<SupplyReading>,
     outlets: Vec<OutletReading>,
 }
 
@@ -84,10 +84,18 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
     // In the background, because the control loop does not use the gateway yet. A gateway
     // that cannot be set up is reported and the service carries on, instead of restarting
     // into another write.
-    if let Some(gateway) = config.gateway.clone() {
+    for installed in config.gateways.iter().filter(|gateway| gateway.manage) {
+        let gateway = installed.management.clone().with_context(|| {
+            format!(
+                "gateway {} enables management without settings",
+                installed.id
+            )
+        })?;
+        let id = installed.id.clone();
         tokio::spawn(async move {
             if let Err(error) = gateway.set_up().await {
                 error!(
+                    gateway = %id,
                     host = gateway.host(),
                     error = format_args!("{error:#}"),
                     "could not set up the serial gateway"
@@ -99,10 +107,26 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
     let simulator = Simulator::start(PlantOptions {
         channels: config.outlets.len(),
         capacity_lpm: config.simulator.capacity_lpm,
+        channel_models: config
+            .outlets
+            .iter()
+            .map(|outlet| match &outlet.kind {
+                plestev::config::OutletKind::Mixing { .. } => ChannelModel {
+                    mixing: true,
+                    hot: outlet.simulation_flow_models[0].clone(),
+                    cold: outlet.simulation_flow_models[1].clone(),
+                },
+                plestev::config::OutletKind::Clean { .. } => ChannelModel {
+                    mixing: false,
+                    hot: outlet.simulation_flow_models[0].clone(),
+                    cold: outlet.simulation_flow_models[1].clone(),
+                },
+            })
+            .collect(),
     })
     .await?;
     info!(address = %simulator.address(), "simulation-only Modbus TCP endpoint");
-    let mut modbus = ModbusAdapter::new(simulator.address(), config.outlets.len());
+    let mut modbus = ModbusAdapter::for_outlets(simulator.address(), &config.outlets);
 
     let now = Instant::now();
     let mut controllers: Vec<_> = config
@@ -134,7 +158,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
         bail!("startup blocked because simulated flow is not verified stopped");
     }
     for (controller, reading) in controllers.iter_mut().zip(&sample.1) {
-        controller.step(now, Some(sample.0), Some(*reading));
+        controller.step(now, sample.0, Some(*reading));
     }
     let mut last_sample = Some(RuntimeSample {
         supply: sample.0,
@@ -174,7 +198,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                 let now = Instant::now();
                 match result {
                     Ok((supply, readings)) => {
-                        if !supply.is_healthy() {
+                        if let Some(supply) = supply.filter(|supply| !supply.is_healthy()) {
                             warn!(
                                 hot_pressure_kpa = supply.hot_pressure_kpa,
                                 cold_pressure_kpa = supply.cold_pressure_kpa,
@@ -182,7 +206,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                             );
                         }
                         for (controller, reading) in controllers.iter_mut().zip(&readings) {
-                            controller.step(now, Some(supply), Some(*reading));
+                            controller.step(now, supply, Some(*reading));
                         }
                         last_sample = Some(RuntimeSample {
                             supply,
@@ -223,7 +247,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
             _ = telemetry_timer.tick() => {
                 if let Err(error) = mqtt.publish_state(
                     &controllers,
-                    last_sample.as_ref().map(|sample| sample.supply),
+                    last_sample.as_ref().and_then(|sample| sample.supply),
                     last_sample.as_ref().map(|sample| sample.outlets.as_slice()),
                 ) {
                     warn!(error = format_args!("{error:#}"), "could not queue Home Assistant telemetry; local control continues");
@@ -245,7 +269,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                             info!("connected to MQTT broker and published discovery");
                             if let Err(error) = mqtt.publish_state(
                                 &controllers,
-                                last_sample.as_ref().map(|sample| sample.supply),
+                                last_sample.as_ref().and_then(|sample| sample.supply),
                                 last_sample.as_ref().map(|sample| sample.outlets.as_slice()),
                             ) {
                                 warn!(error = format_args!("{error:#}"), "could not publish initial Home Assistant state");
@@ -279,7 +303,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                             info!(online = mqtt.is_ha_online(), "Home Assistant MQTT presence changed");
                             if let Err(error) = mqtt.publish_state(
                                 &controllers,
-                                last_sample.as_ref().map(|sample| sample.supply),
+                                last_sample.as_ref().and_then(|sample| sample.supply),
                                 last_sample.as_ref().map(|sample| sample.outlets.as_slice()),
                             ) {
                                 warn!(error = format_args!("{error:#}"), "could not publish MQTT presence update");
@@ -328,7 +352,7 @@ fn apply_command(
                 .outlets
                 .get(index)
                 .ok_or_else(|| anyhow!("missing Modbus readings for outlet {index}"))?;
-            controller.start(now, ha_online, sample.supply, reading)?;
+            controller.start(now, ha_online, sample.supply.unwrap_or_default(), reading)?;
         }
         MqttCommand::SetTemperature(index, temperature) => {
             if !ha_online {
@@ -338,7 +362,12 @@ fn apply_command(
                 .get_mut(index)
                 .ok_or_else(|| anyhow!("unknown outlet index {index}"))?;
             let sample = sample.context("cannot set temperature without fresh supply readings")?;
-            controller.set_temperature_target(temperature, sample.supply)?;
+            controller.set_temperature_target(
+                temperature,
+                sample
+                    .supply
+                    .context("mixed outlet needs fresh supply temperature readings")?,
+            )?;
         }
         MqttCommand::SetFlow(index, flow) => {
             if !ha_online {
@@ -361,7 +390,7 @@ fn apply_command(
                 .outlets
                 .get(index)
                 .ok_or_else(|| anyhow!("missing Modbus readings for outlet {index}"))?;
-            controller.reset_fault(sample.supply, reading)?;
+            controller.reset_fault(sample.supply.unwrap_or_default(), reading)?;
         }
     }
     Ok(())
@@ -450,7 +479,7 @@ async fn orderly_shutdown(
                     .iter()
                     .all(|reading| reading.total_flow_lpm() <= STOPPED_FLOW_LPM);
                 for (controller, reading) in controllers.iter_mut().zip(&readings) {
-                    controller.step(Instant::now(), Some(supply), Some(*reading));
+                    controller.step(Instant::now(), supply, Some(*reading));
                 }
                 for index in 0..controllers.len() {
                     let demand = controllers[index].demand();

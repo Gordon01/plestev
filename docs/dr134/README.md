@@ -111,20 +111,27 @@ gateway settings still need the web interface.
 ### At service start
 
 ```toml
-[gateway]
+[[gateways]]
+id = "dr134"
+modbus_endpoint = "192.168.1.112:502"
+manage = true
+
+[gateways.management]
 model = "dr134"
 host = "192.168.1.112"
 mac = "d4-ad-20-e2-f8-71"
 # user and password default to "admin"
 
-[gateway.settings]
+[gateways.management.settings]
 mode = "multi-host"
 poll_interval_ms = 200
 ```
 
-As with the [Waveshare](../gateway/README.md#at-service-start), the service
-brings the gateway to its settings in the background as it starts, and logs
-an error and carries on if it cannot.
+As with the [Waveshare](../gateway/README.md#at-service-start), gateway
+management is independently opt-in with `manage = true`; it defaults to
+disabled. The service attempts setup in the background and logs an error and
+carries on if it cannot. This setting configures the gateway only; the control
+loop remains connected to its local simulator.
 
 ## Observed behaviour
 

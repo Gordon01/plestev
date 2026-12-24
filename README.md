@@ -8,9 +8,12 @@ independent hardware protections and a separate safety review are required
 before that boundary changes. Separate [bench subcommands](docs/bench.md) can
 inspect and move real devices by hand, outside the control loop.
 
-Each configured outlet has a hot and cold A20-485 proportional valve, a K24
-flowmeter on each branch and a mixed-water temperature probe. All channels
-share two inlet temperature and two inlet pressure sensors.
+`config.toml` is the single-installation configuration and physical inventory.
+It records the two known A20-485 / K24 branches and declares three loopback
+simulation outlets. A mixing outlet requires a mixed-water probe; a clean-water
+outlet has one valve and flowmeter and no temperature controls. The physical
+branches do not yet have a known mixed-water probe, so they are inventory-only
+and are never treated as a physical outlet.
 
 ## Documentation
 
@@ -31,27 +34,31 @@ share two inlet temperature and two inlet pressure sensors.
 
 ## Simulated bus
 
-The shared bus supports up to 63 outlets. Hot and cold meters use separate
-unit IDs starting at 2 in channel order (hot, then cold), and valves are
-assigned from 128 in the same order. An unassigned unit returns a
-gateway-target exception, and writes to a meter return Illegal Function.
+The shared bus supports up to 63 outlets. Mixing outlets use hot and cold
+meters in channel order and two valves starting at 128; a clean-water outlet
+uses only the hot-branch slot for its one meter and valve. Its unused cold
+meter, valve and mixed-temperature register are not polled or addressable. An
+unassigned unit returns a gateway-target exception, and writes to a meter
+return Illegal Function.
 
 The shared supply and temperature map is simulation-specific: unit ID 1;
 input registers 0-3 contain hot/cold inlet temperatures and pressures (signed
 0.1 C and unsigned kPa), and input register `100 + 10 * channel_index` contains
 mixed temperature (signed 0.1 C). Channels use zero-based indexes. The
-simulator binds to `127.0.0.1` on an automatically assigned port; the service
-has no option to connect to another Modbus endpoint.
+adapter skips shared supply and probe reads when there are no mixing outlets.
+The simulator binds to `127.0.0.1` on an automatically assigned port; the
+control loop has no option to connect to another Modbus endpoint.
 
 ## Simulation profiles
 
-`config.example.toml` defines a shower, bathroom hand faucet and kitchen faucet.
-Each has independent start/stop, target temperature and total-flow controls.
-When shared capacity is limited but pressures and sensors remain healthy, all
-outlets continue at reduced flow while Plestev prioritizes temperature and
-reports flow shortfall. No outlet is preferred or stopped merely because it
-started later. Restoring capacity clears the shortfall without extending run
-deadlines.
+`config.toml` defines the known physical gateways, valves, flowmeters and
+branches, plus a shower and two generic simulated mixers. The shower uses the
+explicitly selected measured valve-71 curve; no curve is inferred for valve 70.
+Each mixer has independent start/stop, target temperature and total-flow
+controls. Clean-water outlets are also supported and expose flow controls
+without temperature controls. When shared capacity is limited but pressures
+and sensors remain healthy, all outlets continue at reduced flow while Plestev
+prioritizes temperature and reports flow shortfall.
 
 The sample settings are **simulation design choices, not certified safety
 limits**. The hand-faucet flow cap uses the basin-tap efficiency value from the
@@ -62,10 +69,10 @@ That document is an efficiency benchmark, not a plumbing safety code.
 
 Set up the Home Assistant MQTT integration and a private local broker. Plestev
 publishes MQTT Discovery devices for the shared supply and each simulated
-outlet. Controls include start/stop, temperature target, flow target and fault
-reset. Sensors include inlet readings, mixed temperature, branch/total flow,
-valve commands, operating state, closure verification and flow shortfall.
-Entities require both the service and Home Assistant to be available.
+outlet. Mixing outlets expose temperature targets and branch-flow sensors;
+clean-water outlets expose only their single valve and total flow, with no
+temperature entities. Common controls include start/stop, flow target and fault
+reset. Entities require both the service and Home Assistant to be available.
 
 The service subscribes to `homeassistant/status` by default. It blocks new
 starts if Home Assistant is offline or presence is unknown, but continues an
@@ -88,12 +95,15 @@ with a protected systemd environment file.
 
 ## Run locally
 
-Copy `config.example.toml` to a private working location, set the MQTT broker
-and presence options, then run:
+Use `config.toml` for the single installation, changing the MQTT broker and
+presence options as needed. Its physical gateway records are inventory only:
+gateway management must be explicitly opted in per gateway, and the control
+loop always uses its loopback simulator. Curve paths are resolved relative to
+the selected configuration file. Run:
 
 ```sh
 nix develop
-cargo run -p plestev -- --config ./config.example.toml --state-dir /tmp/plestev-state
+cargo run -p plestev -- --config ./config.toml --state-dir /tmp/plestev-state
 ```
 
 Without a broker, the service keeps the local simulator/control loop running
@@ -124,6 +134,11 @@ module:
 `environmentFile` is optional and should be root-owned with mode `0600`. The
 systemd service runs unprivileged, uses `/var/lib/plestev` for persistent fault
 latches and logs to the journal. Install a broker and configuration separately.
+The selected valve-71 curve path in `config.toml` is relative to that file.
+When installing it as `/etc/plestev/config.toml`, also install the curve at
+`/etc/plestev/docs/a20/calibrations/valve-71.toml`, or update the configured
+path. Startup fails with the selected path if a configured curve is missing
+or invalid.
 Example secret file entries:
 
 ```text

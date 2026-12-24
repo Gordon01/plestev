@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::{sync::mpsc, time};
 
 use crate::{
-    config::{OutletConfig, ServiceConfig},
+    config::{OutletConfig, OutletKind, ServiceConfig},
     controller::{OutletController, OutletReading, OutletState, SupplyReading},
 };
 
@@ -105,16 +105,17 @@ impl MqttBridge {
         let root = self.outlet_topic(&outlet.id);
         let routes = [
             (format!("{root}/start/set"), Route::StartStop(index)),
-            (
-                format!("{root}/target_temperature/set"),
-                Route::Temperature(index),
-            ),
             (format!("{root}/target_flow/set"), Route::Flow(index)),
             (format!("{root}/reset/set"), Route::Reset(index)),
         ];
         for (topic, route) in routes {
             self.subscriptions.push(topic.clone());
             self.routes.insert(topic, route);
+        }
+        if outlet.temperature_limits().is_some() {
+            let topic = format!("{root}/target_temperature/set");
+            self.subscriptions.push(topic.clone());
+            self.routes.insert(topic, Route::Temperature(index));
         }
     }
 
@@ -221,27 +222,34 @@ impl MqttBridge {
                 QoS::AtLeastOnce,
                 true,
             )?;
-            self.publish(
-                format!("{root}/target_temperature/state"),
-                format!("{:.1}", controller.target_temperature_c()),
-                QoS::AtLeastOnce,
-                true,
-            )?;
+            if let Some(target) = controller.target_temperature_c() {
+                self.publish(
+                    format!("{root}/target_temperature/state"),
+                    format!("{target:.1}"),
+                    QoS::AtLeastOnce,
+                    true,
+                )?;
+            }
             self.publish(
                 format!("{root}/target_flow/state"),
                 format!("{:.1}", controller.target_flow_lpm()),
                 QoS::AtLeastOnce,
                 true,
             )?;
-            for (name, value) in [
-                (
-                    "temperature",
-                    reading.map(|value| value.mixed_temperature_c),
-                ),
-                ("flow_hot", reading.map(|value| value.hot_flow_lpm)),
-                ("flow_cold", reading.map(|value| value.cold_flow_lpm)),
-                ("flow_total", reading.map(|value| value.total_flow_lpm())),
-            ] {
+            let mut telemetry = vec![("flow_total", reading.map(|value| value.total_flow_lpm()))];
+            if controller.config().temperature_limits().is_some() {
+                telemetry.extend([
+                    (
+                        "temperature",
+                        reading.and_then(|value| value.mixed_temperature_c),
+                    ),
+                    ("flow_hot", reading.map(|value| value.hot_flow_lpm)),
+                    ("flow_cold", reading.map(|value| value.cold_flow_lpm)),
+                ]);
+            } else {
+                telemetry.push(("flow", reading.and_then(|value| value.clean_flow_lpm)));
+            }
+            for (name, value) in telemetry {
                 self.publish(
                     format!("{root}/{name}"),
                     value.map_or_else(|| "unknown".to_owned(), |value| format!("{value:.1}")),
@@ -284,18 +292,27 @@ impl MqttBridge {
             )?;
             self.publish(format!("{root}/closure"), closure, QoS::AtLeastOnce, true)?;
             let demand = controller.demand();
-            self.publish(
-                format!("{root}/valve_hot"),
-                demand.hot_per_mille.to_string(),
-                QoS::AtLeastOnce,
-                true,
-            )?;
-            self.publish(
-                format!("{root}/valve_cold"),
-                demand.cold_per_mille.to_string(),
-                QoS::AtLeastOnce,
-                true,
-            )?;
+            if controller.config().temperature_limits().is_some() {
+                self.publish(
+                    format!("{root}/valve_hot"),
+                    demand.hot_per_mille.to_string(),
+                    QoS::AtLeastOnce,
+                    true,
+                )?;
+                self.publish(
+                    format!("{root}/valve_cold"),
+                    demand.cold_per_mille.to_string(),
+                    QoS::AtLeastOnce,
+                    true,
+                )?;
+            } else {
+                self.publish(
+                    format!("{root}/valve"),
+                    demand.clean_per_mille.to_string(),
+                    QoS::AtLeastOnce,
+                    true,
+                )?;
+            }
         }
         if let Some(supply) = supply {
             let root = self.supply_topic();
@@ -317,51 +334,57 @@ impl MqttBridge {
     }
 
     fn publish_discovery(&self, config: &ServiceConfig) -> Result<()> {
-        let supply_device = json!({
-            "identifiers": [format!("plestev_{}_supply", config.installation_id)],
-            "name": format!("{} water supply (simulation)", config.installation_id),
-            "manufacturer": "Plestev",
-            "model": "Loopback simulator only"
-        });
-        for (object, name, topic, unit, device_class) in [
-            (
-                "temperature_hot",
-                "Hot inlet temperature",
-                "temperature_hot",
-                "°C",
-                "temperature",
-            ),
-            (
-                "temperature_cold",
-                "Cold inlet temperature",
-                "temperature_cold",
-                "°C",
-                "temperature",
-            ),
-            (
-                "pressure_hot",
-                "Hot inlet pressure",
-                "pressure_hot",
-                "kPa",
-                "pressure",
-            ),
-            (
-                "pressure_cold",
-                "Cold inlet pressure",
-                "pressure_cold",
-                "kPa",
-                "pressure",
-            ),
-        ] {
-            let payload = self.sensor_discovery(
-                object,
-                name,
-                &format!("{}/{}", self.supply_topic(), topic),
-                unit,
-                Some(device_class),
-                &supply_device,
-            );
-            self.publish_discovery_payload("sensor", &format!("supply_{object}"), payload)?;
+        if config
+            .outlets
+            .iter()
+            .any(|outlet| outlet.temperature_limits().is_some())
+        {
+            let supply_device = json!({
+                "identifiers": [format!("plestev_{}_supply", config.installation_id)],
+                "name": format!("{} water supply (simulation)", config.installation_id),
+                "manufacturer": "Plestev",
+                "model": "Loopback simulator only"
+            });
+            for (object, name, topic, unit, device_class) in [
+                (
+                    "temperature_hot",
+                    "Hot inlet temperature",
+                    "temperature_hot",
+                    "°C",
+                    "temperature",
+                ),
+                (
+                    "temperature_cold",
+                    "Cold inlet temperature",
+                    "temperature_cold",
+                    "°C",
+                    "temperature",
+                ),
+                (
+                    "pressure_hot",
+                    "Hot inlet pressure",
+                    "pressure_hot",
+                    "kPa",
+                    "pressure",
+                ),
+                (
+                    "pressure_cold",
+                    "Cold inlet pressure",
+                    "pressure_cold",
+                    "kPa",
+                    "pressure",
+                ),
+            ] {
+                let payload = self.sensor_discovery(
+                    object,
+                    name,
+                    &format!("{}/{}", self.supply_topic(), topic),
+                    unit,
+                    Some(device_class),
+                    &supply_device,
+                );
+                self.publish_discovery_payload("sensor", &format!("supply_{object}"), payload)?;
+            }
         }
 
         for outlet in &config.outlets {
@@ -377,13 +400,19 @@ impl MqttBridge {
     ) -> Result<()> {
         let root = self.outlet_topic(&outlet.id);
         let object_id = outlet.id.replace('-', "_");
-        let device = json!({
+        let mut device = json!({
             "identifiers": [format!("plestev_{}_{}", config.installation_id, outlet.id)],
             "name": format!("{} (simulation)", outlet.name),
             "manufacturer": "Plestev",
-            "model": "Loopback simulator only",
-            "via_device": format!("plestev_{}_supply", config.installation_id)
+            "model": "Loopback simulator only"
         });
+        if config
+            .outlets
+            .iter()
+            .any(|item| item.temperature_limits().is_some())
+        {
+            device["via_device"] = json!(format!("plestev_{}_supply", config.installation_id));
+        }
         let availability = json!([
             {
                 "topic": self.availability_topic,
@@ -417,26 +446,28 @@ impl MqttBridge {
         );
         self.publish_discovery_payload("switch", &format!("{object_id}_start"), switch)?;
 
-        let temp_number = merge(
-            common.clone(),
-            json!({
-                "name": format!("{} target temperature", outlet.name),
-                "unique_id": format!("plestev_{}_{}_target_temperature", config.installation_id, outlet.id),
-                "state_topic": format!("{root}/target_temperature/state"),
-                "command_topic": format!("{root}/target_temperature/set"),
-                "min": 25,
-                "max": outlet.max_temperature_c,
-                "step": 0.1,
-                "mode": "slider",
-                "unit_of_measurement": "°C",
-                "device_class": "temperature"
-            }),
-        );
-        self.publish_discovery_payload(
-            "number",
-            &format!("{object_id}_target_temperature"),
-            temp_number,
-        )?;
+        if let Some((_, max_temperature_c, _)) = outlet.temperature_limits() {
+            let temp_number = merge(
+                common.clone(),
+                json!({
+                    "name": format!("{} target temperature", outlet.name),
+                    "unique_id": format!("plestev_{}_{}_target_temperature", config.installation_id, outlet.id),
+                    "state_topic": format!("{root}/target_temperature/state"),
+                    "command_topic": format!("{root}/target_temperature/set"),
+                    "min": 25,
+                    "max": max_temperature_c,
+                    "step": 0.1,
+                    "mode": "slider",
+                    "unit_of_measurement": "°C",
+                    "device_class": "temperature"
+                }),
+            );
+            self.publish_discovery_payload(
+                "number",
+                &format!("{object_id}_target_temperature"),
+                temp_number,
+            )?;
+        }
 
         let flow_number = merge(
             common.clone(),
@@ -465,33 +496,39 @@ impl MqttBridge {
         );
         self.publish_discovery_payload("button", &format!("{object_id}_reset"), reset)?;
 
-        for (object, name, topic, unit, device_class) in [
-            (
-                "temperature",
-                "Mixed temperature",
-                "temperature",
-                "°C",
-                Some("temperature"),
-            ),
-            ("flow_hot", "Hot branch flow", "flow_hot", "L/min", None),
-            ("flow_cold", "Cold branch flow", "flow_cold", "L/min", None),
-            (
-                "flow_total",
-                "Total measured flow",
-                "flow_total",
-                "L/min",
-                None,
-            ),
-            (
-                "flow_shortfall",
-                "Flow shortfall",
-                "flow_shortfall",
-                "L/min",
-                None,
-            ),
-            ("valve_hot", "Hot valve command", "valve_hot", "‰", None),
-            ("valve_cold", "Cold valve command", "valve_cold", "‰", None),
-        ] {
+        let mut sensors = vec![(
+            "flow_total",
+            "Total measured flow",
+            "flow_total",
+            "L/min",
+            None,
+        )];
+        match &outlet.kind {
+            OutletKind::Mixing { .. } => sensors.extend([
+                (
+                    "temperature",
+                    "Mixed temperature",
+                    "temperature",
+                    "°C",
+                    Some("temperature"),
+                ),
+                ("flow_hot", "Hot branch flow", "flow_hot", "L/min", None),
+                ("flow_cold", "Cold branch flow", "flow_cold", "L/min", None),
+                ("valve_hot", "Hot valve command", "valve_hot", "‰", None),
+                ("valve_cold", "Cold valve command", "valve_cold", "‰", None),
+            ]),
+            OutletKind::Clean { .. } => {
+                sensors.push(("valve", "Valve command", "valve", "‰", None))
+            }
+        }
+        sensors.extend([(
+            "flow_shortfall",
+            "Flow shortfall",
+            "flow_shortfall",
+            "L/min",
+            None,
+        )]);
+        for (object, name, topic, unit, device_class) in sensors {
             let payload = self.sensor_discovery(
                 object,
                 &format!("{} {name}", outlet.name),
@@ -648,17 +685,28 @@ mod tests {
                 ..MqttConfig::default()
             },
             simulator: SimulatorConfig::default(),
-            gateway: None,
+            gateways: Vec::new(),
+            valves: Vec::new(),
+            flowmeters: Vec::new(),
+            branches: Vec::new(),
             outlets: vec![OutletConfig {
                 id: "shower".to_owned(),
                 name: "Shower (simulation)".to_owned(),
-                default_temperature_c: 38.0,
-                max_temperature_c: 40.0,
-                trip_temperature_c: 42.0,
                 default_flow_lpm: 7.0,
                 max_flow_lpm: 8.0,
                 max_run_seconds: 900,
-                hardware: None,
+                kind: OutletKind::Mixing {
+                    default_temperature_c: 38.0,
+                    max_temperature_c: 40.0,
+                    trip_temperature_c: 42.0,
+                    probe: crate::config::ProbeKind::Simulated,
+                    hot: crate::config::SimulationValve::Linear,
+                    cold: crate::config::SimulationValve::Linear,
+                },
+                simulation_flow_models: [
+                    plestev_devices::curve::ValveFlowModel::Linear,
+                    plestev_devices::curve::ValveFlowModel::Linear,
+                ],
             }],
         }
     }
@@ -706,6 +754,35 @@ mod tests {
                 .handle_publish(&message("plestev/house/shower/start/set", "ON", false))
                 .unwrap(),
             Some(MqttCommand::Start(0))
+        );
+    }
+
+    #[tokio::test]
+    async fn clean_outlet_has_no_temperature_command_route() {
+        let mut config = config();
+        config.outlets[0].kind = OutletKind::Clean {
+            branch: crate::config::SimulationValve::Linear,
+        };
+        let mut bridge = MqttBridge::new(&config).unwrap();
+        assert!(
+            !bridge
+                .routes
+                .contains_key("plestev/house/shower/target_temperature/set")
+        );
+        assert_eq!(
+            bridge
+                .handle_publish(&message(
+                    "plestev/house/shower/target_temperature/set",
+                    "38",
+                    false,
+                ))
+                .unwrap(),
+            None
+        );
+        assert!(
+            bridge
+                .routes
+                .contains_key("plestev/house/shower/target_flow/set")
         );
     }
 

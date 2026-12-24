@@ -49,13 +49,41 @@ impl Drop for TestDir {
     }
 }
 
-const EXAMPLE_CONFIG: &str = include_str!("../../../../../config.example.toml");
+const TEST_CONFIG: &str = r#"
+installation_id = "test"
+
+[[outlets]]
+id = "test-outlet"
+name = "Test outlet"
+type = "mixing"
+default_temperature_c = 38.0
+max_temperature_c = 40.0
+trip_temperature_c = 42.0
+probe = "simulated"
+hot = { model = "linear" }
+cold = { model = "linear" }
+default_flow_lpm = 4.0
+max_flow_lpm = 6.0
+max_run_seconds = 180
+"#;
+
+fn configured_pair(endpoint: &str, valve: u8, meter: u8, limits: &str) -> String {
+    format!(
+        "{TEST_CONFIG}\n\
+        [[gateways]]\nid = \"bench\"\nmodbus_endpoint = \"{endpoint}\"\nmanage = false\n\
+        [[valves]]\nid = \"valve-{valve}\"\ngateway = \"bench\"\nunit = {valve}\n\
+        nominal_diameter_mm = 20\nv_port_angle_degrees = 30\n\
+        [[flowmeters]]\nid = \"flowmeter-{meter}\"\ngateway = \"bench\"\nunit = {meter}\n\
+        [[branches]]\nid = \"bench-branch\"\nvalve = \"valve-{valve}\"\nflowmeter = \"flowmeter-{meter}\"\n\
+        [branches.calibration_limits]\n{limits}"
+    )
+}
 
 #[test]
 fn live_requires_explicit_authorization_and_bounded_limits() {
     let dir = TestDir::new("limits");
     let config = dir.0.join("config.toml");
-    fs::write(&config, EXAMPLE_CONFIG).unwrap();
+    fs::write(&config, TEST_CONFIG).unwrap();
     let settings = |flags: &[&str]| parse(flags).unwrap().settings(Some(&config));
     let live = ["--live", "--endpoint", "127.0.0.1"];
     assert!(parse(&[]).is_err());
@@ -107,13 +135,14 @@ fn live_requires_explicit_authorization_and_bounded_limits() {
 fn live_uses_limits_only_for_the_configured_pair() {
     let dir = TestDir::new("configured-limits");
     let config = dir.0.join("config.toml");
-    let write = |extra: &str| {
+    let write = || {
         fs::write(
             &config,
-            format!(
-                "{EXAMPLE_CONFIG}\n\
-                [outlets.hardware.cold]\nendpoint = \"bench.local\"\nvalve = 129\nflowmeter = 3\n\
-                [outlets.hardware.cold.calibration]\nmax_percent = 15\nmax_flow_lpm = 8.0\nmax_seconds = 60\n{extra}"
+            configured_pair(
+                "bench.local:502",
+                129,
+                3,
+                "max_percent = 15\nmax_flow_lpm = 8.0\nmax_seconds = 60\n",
             ),
         )
         .unwrap();
@@ -128,7 +157,7 @@ fn live_uses_limits_only_for_the_configured_pair() {
             .kind(),
         io::ErrorKind::NotFound
     );
-    write("");
+    write();
     let selected = settings(&flags).unwrap();
     assert_eq!(
         (
@@ -158,8 +187,8 @@ fn live_uses_limits_only_for_the_configured_pair() {
     let mut mismatched = parse(&[flags.as_slice(), &explicit].concat()).unwrap();
     mismatched.flowmeter = 2;
     assert!(mismatched.settings(Some(&config)).is_err());
-    write("[outlets.hardware.hot]\nendpoint = \"BENCH.LOCAL:502\"\nvalve = 128\nflowmeter = 3");
-    assert!(settings(&flags).is_err());
+    mismatched.flowmeter = 129;
+    assert!(mismatched.settings(Some(&config)).is_err());
 }
 
 async fn bench() -> (Simulator, Bus, Settings) {
@@ -167,6 +196,7 @@ async fn bench() -> (Simulator, Bus, Settings) {
         PlantOptions {
             channels: 1,
             capacity_lpm: 20.0,
+            channel_models: Vec::new(),
         },
         NonZeroU8::new(50).unwrap(),
     )
@@ -218,10 +248,11 @@ async fn minimal_configured_live_command_reaches_read_only_preflight() {
     let config = dir.0.join("bench.toml");
     fs::write(
         &config,
-        format!(
-            "{EXAMPLE_CONFIG}\n\
-            [outlets.hardware.cold]\nendpoint = \"{endpoint}\"\nvalve = 129\nflowmeter = 4\n\
-            [outlets.hardware.cold.calibration]\nmax_percent = 50\nmax_flow_lpm = 8.0\nmax_seconds = 60"
+        configured_pair(
+            &endpoint,
+            129,
+            4,
+            "max_percent = 50\nmax_flow_lpm = 8.0\nmax_seconds = 60\n",
         ),
     )
     .unwrap();

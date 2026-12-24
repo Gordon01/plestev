@@ -31,10 +31,12 @@ parameter block:
 
 | Command | Meaning |
 | ------- | ------- |
-| `00` | Search, unicast or broadcast; the block is all zeros |
+| `00` | Search, unicast or broadcast; Plestev sends an all-zero block |
 | `01` | Parameters, the answer to a search |
 | `02` | Write: replaces the whole block, then the gateway restarts |
+| `04` | Sent by Vircom; never answered, purpose unknown |
 | `0C` | Refused, when changes need a key (from VirCom-KF5O; not seen on the bench) |
+| `11`, `12` | Web page download and its acknowledgement; see [web interface](#web-interface) |
 
 On the bench gateway:
 
@@ -48,6 +50,21 @@ On the bench gateway:
 - The "key to modify" flag (bit 2 of `0x6E`, `key_required` in `show`) is
   clear. Plestev cannot send a key, so it refuses to write when the flag is
   set instead of waiting for a `0C` refusal.
+
+A capture of Vircom searching, opening the settings and downloading web
+pages showed it doing a few things differently. None of them matter to the
+gateway:
+
+- Its searches are broadcast and their blocks hold varying non-zero bytes. The
+  gateway answers them in about 40 ms, as it answers Plestev's zero-filled
+  ones.
+- It broadcasts every write to `255.255.255.255` twice, about 30 µs apart.
+  Plestev sends one write to the gateway's address, which the bench gateway
+  applies just as well.
+- Its writes clear the two byte counters; the restart clears them anyway.
+- It also sends command `04` to the gateway's address, apparently when the
+  device settings are opened, with a block that is neither the search nor the
+  parameters. The gateway does not answer.
 
 ### Command line
 
@@ -255,24 +272,54 @@ plestev gateway set --host 192.168.1.200 --device-id 28-82-C7-34-23-DE \
 
 ## Web interface
 
-The web interface should be served at `http://192.168.1.200/` (HTTP port 80 in
-the parameter block). On the bench gateway, port 80 accepts the TCP
-connection but closes it without an HTTP response for every path, including
-`/`, `/index.html` and `/ip_en.html`. Earlier it refused connections
-instead.
+The bench gateway serves its web interface at `http://192.168.1.200/` (HTTP
+port 80 in the parameter block): `/` is a login page and `/ip_en.html` the
+English settings page.
 
-Waveshare's FAQ attributes this to the web-page flash area being overwritten,
-for example by MQTT or JSON configuration downloads. The fix is to download
-the [2043 configuration web page package](https://files.waveshare.com/upload/4/40/2043_waveshare_web_zx.zip)
-to the gateway with Vircom. Plestev does not implement that download.
+It used to accept connections on port 80 and close them without a response.
+Waveshare's FAQ attributes this to the web page flash area being overwritten,
+for example by MQTT or JSON configuration downloads, which share it. Writing
+Waveshare's
+[2043 configuration web page package](https://files.waveshare.com/upload/4/40/2043_waveshare_web_zx.zip)
+back with Vircom fixed it. Plestev does not implement that download.
 
 1. Extract the package. The `2043_waveshare_web_zx` folder holds
    `index.html`, `ip.html`, `ip_en.html`, `ok.html` and `logo.png`.
 2. In Vircom, search for the gateway and open its device settings.
 3. Open the web page and code download tool, choose a web page download,
    select the extracted folder, and download it to the gateway.
-4. Check that `curl http://192.168.1.200/` returns the page.
+4. Check that `curl http://192.168.1.200/` returns the login page.
 
-The gateway's capability byte (`0x68` = `0xBE`) does not advertise web
-download (bit 0 is clear), so Vircom may hide the option. VirCom-KF5O
-confirmed web page downloads on an RS485 TO ETH (B).
+The capability byte (`0x68` = `0xBE`) does not advertise web download (bit 0
+is clear), yet the bench gateway accepted it.
+
+### Web page download
+
+A capture of that download matched VirCom-KF5O's notes for the 2003 and 7004
+models. Vircom packs the folder into one image:
+
+- one record per file, in case-insensitive name order: `FA F3 EA D3`, the
+  path from the folder (`/index.html`) and a NUL, the file length as a
+  big-endian u32, then the file;
+- zeros after the last record, up to a whole number of 4 KiB sectors. The
+  Waveshare package fills 30,307 bytes and is sent as 32,768.
+
+It sends the image to UDP port 1092 in 140-byte packets, one at a time:
+
+| Offset | Size | Meaning |
+| ------ | ---- | ------- |
+| 0 | 3 | `5A 4C 11` |
+| 3 | 4 | Offset in the image, big-endian |
+| 7 | 2 | Data length, big-endian; 128 |
+| 9 | 2 | CRC-16/Modbus of bytes 3–139 with this field zero, low byte first |
+| 11 | 1 | `00` for web pages (code downloads use `01`, and `81` for the last) |
+| 12 | 128 | Data |
+
+The gateway acknowledges each packet with a 170-byte `5A 4C 12` packet that
+holds the next offset (big-endian u32) at byte 15 and `code_w_with_seq` at
+byte 69. It answered in 2–18 ms, and the 256 packets took 6.1 s. A
+download replaces the whole web area, configuration files included.
+
+Vircom then wrote the unchanged parameters, which restarts the gateway. It
+was silent at 1.6 s and answering searches at 4.0 s. Whether the new pages
+need that restart is untested.

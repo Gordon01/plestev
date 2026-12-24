@@ -10,17 +10,13 @@ matters and what it is waiting for.
    change was verified on the bench before writes were confirmed by reading
    the block back; that read-back path has run only against the simulator and
    as `--dry-run` on the bench, so check the next real change with
-   `plestev gateway show`. Still to do: compare a Wireshark capture
-   of Vircom (search, open the settings, save one harmless change) with
-   Plestev's packets, and decide whether to manage network settings.
-2. **Web interface.** Port 80 accepts connections but serves nothing. Download
-   the 2043 web page package with Vircom, as described in the
-   [gateway notes](gateway/README.md#web-interface), then confirm that
-   `http://192.168.1.200/` loads.
+   `plestev gateway show`. A [capture of Vircom](gateway/README.md#configuration)
+   showed nothing Plestev's packets need to copy. Still to do: decide whether
+   to manage network settings.
 
 ## Bench and calibration
 
-3. **Wet calibration.** The [bench command](bench.md#valve-calibration)
+2. **Wet calibration.** The [bench command](bench.md#valve-calibration)
    produces a CSV trace, directional fits and a compromise inverse lookup
    in simulation. On the
    bench, three live runs [stopped](bench.md#before-a-live-run) when the
@@ -50,7 +46,7 @@ matters and what it is waiting for.
    a configured physical branch and saves traces and calibrations automatically.
    Still to do: re-run to confirm the plateau on the bench and save a new
    calibration. Service loading of calibration data remains separate work.
-4. **Valve restarts.** The bench valve's controller
+3. **Valve restarts.** The bench valve's controller
    [restarts](a20/README.md#restarts) at more than half of its reversals, but
    never did in dry tests before water was connected. Its own 24 V supply, a
    440 µF capacitor and moving the meter ahead of it did not help, no
@@ -59,28 +55,28 @@ matters and what it is waiting for.
    operator can fit later: if it does not restart, this valve is faulty.
    Draining the bench valve and letting it dry out before testing it again
    would show whether moisture causes the restarts.
-5. **Hardware-in-the-loop tests.** Run the bench tests against real devices
+4. **Hardware-in-the-loop tests.** Run the bench tests against real devices
    when `PLESTEV_HIL_ENDPOINT`, `PLESTEV_HIL_VALVE` and
    `PLESTEV_HIL_FLOWMETER` are set, and skip them otherwise: decode a probe,
    move the valve to 30 % and see the feedback follow, then close it.
 
 ## Hardware and control
 
-6. **Inventory.** Identify the pressure transmitters and the temperature
+5. **Inventory.** Identify the pressure transmitters and the temperature
    probes, and the installed device counts (the **TBD** entries in the
    [hardware inventory](hardware.md)).
-7. **Bus timing.** Find out why a device ignores requests that follow the
+6. **Bus timing.** Find out why a device ignores requests that follow the
    other device's reply too closely, and why Modbus Poll lost more meter
    replies than valve replies, with an oscilloscope or a bus sniffer. Check the
    RS-485 termination too; Waveshare's FAQ recommends removing the 120 Ω
    resistors on short buses. A shorter quiet time would speed up every poll.
-8. **Client-side quiet time.** Research whether Plestev's Modbus client should
+7. **Client-side quiet time.** Research whether Plestev's Modbus client should
    enforce a delay between requests to different unit IDs, rather than relying
    only on gateway conflict detection. Compare reliability and latency against
    the gateway's 200 ms bus-idle setting, including concurrent clients and
    gateways that do not provide bus-idle enforcement; use the results to decide
    whether and how to implement it.
-9. **Hardware control.** The service is simulation-only. Driving plumbing
+8. **Hardware control.** The service is simulation-only. Driving plumbing
    needs hardware register maps, independent hardware protections and a
    separate safety review. Its 400 ms Modbus timeout suits the simulator only;
    through the bench gateway a request can take 450 ms, or about 700 ms with

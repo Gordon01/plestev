@@ -138,7 +138,9 @@ multi_host_wait_ms = 512
 bus_idle_ms = 200
 ```
 
-With a `[gateway]` section, the service brings the gateway to its settings in
+With a `[gateway]` section, whose `model` names the gateway type (`waveshare`,
+or `dr134` for the [USR-DR134](../dr134/README.md)), the service brings the
+gateway to its settings in
 the background as it starts, the same way `set` does. If the gateway cannot be
 set up, the service logs an error and carries on: the control loop does not
 use the gateway yet, and a restart would only try to write again. Loading the

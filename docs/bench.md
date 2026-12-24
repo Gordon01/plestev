@@ -16,8 +16,9 @@ plestev valve move --unit 71 --to 25 --csv move.csv
 plestev write --unit 71 --address 0x10 --multiple 0
 ```
 
-The `gateway` subcommands find, show and set up the serial gateway; see the
-[gateway notes](gateway/README.md#configuration).
+The `gateway waveshare` and `gateway dr134` subcommands show and set up the
+serial gateways; see the [Waveshare](gateway/README.md#configuration) and
+[USR-DR134](dr134/README.md#configuration) notes.
 
 `valve move` writes the target, then samples until the feedback settles. It
 leaves the valve at that target. If the valve's controller restarts and

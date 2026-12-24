@@ -31,7 +31,7 @@ without network data.
 
 It serves its own RS-485 bus, separate from the Waveshare's. Since 24
 December 2026 this bus carries the K24 meters 50 and 51 and the
-[SBWR temperature and pressure probe](../sbwr/README.md) 30, behind an
+[SBWR temperature probe](../sbwr/README.md) 30, behind an
 [E810-R18 isolated hub](../e810/README.md). Valve 70 moved to the Waveshare.
 Before that, unit 70 was an A20-485 valve and unit 50 a K24 meter, both at
 9600 baud, and the measurements below come from that layout. `probe` decodes

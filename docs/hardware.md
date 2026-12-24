@@ -19,15 +19,16 @@ relative to the configuration file.
   simulator behaviour.
 - [K24 flowmeters](k24/README.md): register map, bench quirks and simulator
   behaviour.
-- [SBWR temperature and pressure transmitter](sbwr/README.md): protocol
-  summary and the bench probe's register map, which differs from it.
+- [SBWR temperature probe](sbwr/README.md): its protocol sheet and the
+  bench probe's actual register map, which differs from it.
 - [Pressure transmitter protocol reference](pressure/Pressure-level-sensor.pdf):
   a protocol document only; a matching installed model has not been identified.
 
 No physical mixed-water temperature probe has been identified. A mixing outlet
 requires one, so the recorded physical branches remain inventory-only. One
-SBWR temperature and pressure probe is on the bench, with no role assigned
-yet; its pressure reading is unconfirmed. Do not invent addresses, probe protocols or sensor behavior.
+SBWR temperature probe is on the bench, with no role assigned yet. Inlet
+pressure sensors remain unidentified. Do not invent addresses, probe
+protocols or sensor behavior.
 
 ## Communication topology
 
@@ -44,7 +45,7 @@ flowchart LR
     bus["RS-485 / Modbus RTU"]
     valves["A20-485 valves"]
     flow["K24 flowmeters"]
-    sensors["SBWR temperature and pressure probes"]
+    sensors["SBWR temperature probes"]
 
     app -->|"simulation only"| simulator
     bench -->|"manual, explicit endpoint"| gateways

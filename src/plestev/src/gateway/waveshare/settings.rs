@@ -1,17 +1,22 @@
 //! The gateway settings plestev manages, as the command line and the configuration take
 //! them, and what applying them to a gateway would change.
 
-use std::{fmt, net::SocketAddr, num::NonZeroU16, str::FromStr};
+use std::{net::SocketAddr, num::NonZeroU16};
 
 use clap::Args;
 use plestev_devices::gateway::{
-    Baud, Block, BusIdleRequired, DataBits, DeviceId, Mode, ModeError, MultiHostWait, Name, Parity,
-    Protocol, StopBits,
+    DataBits, StopBits,
+    waveshare::{
+        Baud, Block, BusIdleRequired, DeviceId, Mode, ModeError, MultiHostWait, Name, Parity,
+        Protocol,
+    },
 };
-use serde::{Deserialize, Deserializer, de};
+use serde::Deserialize;
 use thiserror::Error;
 
-/// A serial gateway to bring to its settings when the service starts.
+use crate::gateway::{Change, changes, checked, number, or_unknown, parsed};
+
+/// A Waveshare gateway to bring to its settings when the service starts.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayConfig {
@@ -141,19 +146,6 @@ pub struct Plan {
     pub desired: Block,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Change {
-    pub setting: &'static str,
-    pub from: String,
-    pub to: String,
-}
-
-impl fmt::Display for Change {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {} -> {}", self.setting, self.from, self.to)
-    }
-}
-
 impl Plan {
     pub fn is_noop(&self) -> bool {
         self.desired == self.current
@@ -162,12 +154,7 @@ impl Plan {
     /// The settings whose shown values differ. Empty for a plan that is not a no-op when
     /// only bytes behind a shown value change, such as the padding after a name.
     pub fn changes(&self) -> Vec<Change> {
-        settings_of(&self.current)
-            .into_iter()
-            .zip(settings_of(&self.desired))
-            .filter(|(before, after)| before.1 != after.1)
-            .map(|((setting, from), (_, to))| Change { setting, from, to })
-            .collect()
+        changes(settings_of(&self.current), settings_of(&self.desired))
     }
 }
 
@@ -192,43 +179,6 @@ pub(super) fn settings_of(block: &Block) -> [(&'static str, String); 11] {
         ("bus_idle_ms", block.bus_idle_ms().to_string()),
         ("packet_interval_ms", block.packet_interval_ms().to_string()),
     ]
-}
-
-pub(super) fn or_unknown(value: Option<impl fmt::Display>) -> String {
-    value.map_or_else(|| "unknown".to_owned(), |value| value.to_string())
-}
-
-/// Deserializes an optional value from its string form.
-fn parsed<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: FromStr<Err: fmt::Display>,
-{
-    String::deserialize(deserializer)?
-        .parse()
-        .map(Some)
-        .map_err(de::Error::custom)
-}
-
-/// Deserializes an optional value from the raw value it is checked from.
-fn checked<'de, D, R, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    R: Deserialize<'de>,
-    T: TryFrom<R, Error: fmt::Display>,
-{
-    T::try_from(R::deserialize(deserializer)?)
-        .map(Some)
-        .map_err(de::Error::custom)
-}
-
-/// Parses a command-line number, then checks it.
-fn number<R, T>(text: &str) -> anyhow::Result<T>
-where
-    R: FromStr<Err: std::error::Error + Send + Sync + 'static>,
-    T: TryFrom<R, Error: std::error::Error + Send + Sync + 'static>,
-{
-    Ok(T::try_from(text.parse::<R>()?)?)
 }
 
 #[cfg(test)]

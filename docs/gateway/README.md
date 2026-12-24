@@ -69,9 +69,9 @@ gateway:
 ### Command line
 
 ```sh
-plestev gateway discover                      # broadcast a search
-plestev gateway show --host 192.168.1.200     # identity, settings, counters
-plestev gateway set --host 192.168.1.200 --device-id 28-82-C7-34-23-DE \
+plestev gateway waveshare discover                   # broadcast a search
+plestev gateway waveshare show --host 192.168.1.200  # identity, settings, counters
+plestev gateway waveshare set --host 192.168.1.200 --device-id 28-82-C7-34-23-DE \
     --mode multi-host --multi-host-wait-ms 512 --bus-idle-ms 200 --dry-run
 ```
 
@@ -127,6 +127,7 @@ garbled one. Management searches are not counted.
 
 ```toml
 [gateway]
+model = "waveshare"
 host = "192.168.1.200"
 device_id = "28-82-C7-34-23-DE"
 
@@ -137,7 +138,9 @@ multi_host_wait_ms = 512
 bus_idle_ms = 200
 ```
 
-With a `[gateway]` section, the service brings the gateway to its settings in
+With a `[gateway]` section, whose `model` names the gateway type (`waveshare`,
+or `dr134` for the [USR-DR134](../dr134/README.md)), the service brings the
+gateway to its settings in
 the background as it starts, the same way `set` does. If the gateway cannot be
 set up, the service logs an error and carries on: the control loop does not
 use the gateway yet, and a restart would only try to write again. Loading the
@@ -260,13 +263,13 @@ stopped answering everything for minutes, until it was rebooted.
 - Give requests a timeout of at least 1 s, since each one waits for the bus
   idle time and possibly for other clients' requests.
 - Never send requests a device does not answer.
-- If replies stop, compare `plestev gateway show` before and after a read: a
+- If replies stop, compare `plestev gateway waveshare show` before and after a read: a
   serial count that does not grow means the device did not answer.
 
 To restore the bench settings:
 
 ```sh
-plestev gateway set --host 192.168.1.200 --device-id 28-82-C7-34-23-DE \
+plestev gateway waveshare set --host 192.168.1.200 --device-id 28-82-C7-34-23-DE \
     --mode multi-host --multi-host-wait-ms 512 --bus-idle-ms 200
 ```
 

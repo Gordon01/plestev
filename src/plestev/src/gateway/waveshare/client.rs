@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use plestev_devices::gateway::{Block, DeviceId, MANAGEMENT_PORT, Packet};
+use plestev_devices::gateway::waveshare::{Block, DeviceId, MANAGEMENT_PORT, Packet};
 use thiserror::Error;
 use tokio::{
     net::UdpSocket,
@@ -223,11 +223,11 @@ pub async fn commit(plan: &Plan, timing: Timing) -> Result<Block> {
 
 #[cfg(test)]
 mod tests {
-    use plestev_devices::gateway::Mode;
-    use plestev_sim::gateway::ManagementSimulator;
+    use plestev_devices::gateway::waveshare::Mode;
+    use plestev_sim::gateway::waveshare::ManagementSimulator;
 
     use super::*;
-    use crate::gateway::settings::SettingsError;
+    use crate::gateway::waveshare::SettingsError;
 
     const RESTART: Duration = Duration::from_millis(50);
     const FAST: Timing = Timing {

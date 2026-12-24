@@ -1,0 +1,409 @@
+﻿<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" style="padding:0px;">
+<head>
+<title></title>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+<link rel="stylesheet" type="text/css" href="style2.css" />
+<script type="text/javascript" src="cfg.js"></script>
+<script src="Cn.js"></script>
+<script src="En.js"></script>
+<!--#mdsvars--><script type='text/javascript' language='JavaScript'><!--
+var mdm = 1;
+var mdrm = 0;
+var _mdpt = 200;
+var _mdpi = 100;
+var mde = 0;
+var edgep = 1;
+var edgec = 0;
+var edgei = 0;
+var _edger = 30;
+var edgem = 0;
+var edges = 0;
+var edgev = 0;
+var cmd1 = 0;
+var cmdbuf1 = '';
+var cmd2 = 0;
+var cmdbuf2 = '';
+var cmd3 = 0;
+var cmdbuf3 = '';
+var cmd4 = 0;
+var cmdbuf4 = '';
+var cmd5 = 0;
+var cmdbuf5 = '';
+//--></script>
+
+<script>
+var modbus_cmd_div = 0;
+
+function getValue() {
+document.mds.mdm.value = mdm;
+document.mds.mdrm.value = mdrm;
+document.mds.mdpt.value = _mdpt;
+document.mds.mdpi.value = _mdpi;
+document.mds.mde.value = mde;
+document.mds.edgec.value = edgec;
+check_ui(document.mds.edgec);
+document.mds.edgei.value = edgei;
+check_ui(document.mds.edgei);
+document.mds.edgep.value = edgep;
+check_ui(document.mds.edgep);
+document.mds.edger.value = _edger;
+document.mds.edgem.value = edgem;
+check_ui(document.mds.edgem);
+document.mds.edges.value = edges;
+check_ui(document.mds.edges);
+document.mds.edgev.value = edgev;
+check_ui(document.mds.edgev);
+  for (let i = 1; i < 6; i++) {
+    if ((eval(`cmd${i}`) > 0)&&(document.mds.mdm.value == 3)) {
+      var id = document.getElementById("modbus_cmd" + i);
+      id.style.display = "";
+      modbus_cmd_div++;
+      document.getElementById(`c_cmd${i}`).value = eval(`cmdbuf${i}`);
+    }
+  }
+buttoncheck();
+}
+function check_para(obj) {
+  if (obj.value.length % 2 != 0) {
+    !top.ulange ? window.alert("Error: Input data format error！") : alert("错误：输入数据格式错误！");
+    obj.value = "";
+  }
+}
+function cmd_add_div() {
+  if (modbus_cmd_div > 4) {
+    !top.ulange ? window.alert("Error: The number of preset commands cannot exceed 5！") : alert("错误：预置命令数量不能超过5个！");
+    return;
+  }
+  for (var i = 1; i < 6; i++) {
+    var id = document.getElementById("modbus_cmd" + i);
+    if (id.style.display == "none") {
+      id.style.display = "";
+      modbus_cmd_div++;
+      break;
+    }
+  }
+}
+function cmd_del_div(obj) {
+    var e = document.getElementById("modbus_" + obj.id);
+    e.style.display = "none";
+    e = document.getElementById("c_" + obj.id);
+    e.value = "";
+    modbus_cmd_div--;
+}
+function cmd_clr_div() {
+  for (var i = 1; i < 6; i++) {
+    var e = document.getElementById("modbus_cmd" + i);
+    if (e == null)
+      continue;
+    e.style.display = "none";
+    e = document.getElementById("c_cmd" + i);
+    e.value = "";
+    modbus_cmd_div--;
+  }
+}
+function buttoncheck() {
+var b1 = document.mds.mdm.value;
+if (b1 == 2) {
+document.getElementById("collect").style.display = 'none';
+document.getElementById("query").style.display = 'none';
+document.getElementById("periodic").style.display = 'none';
+document.getElementById("reporting").style.display = 'none';
+document.getElementById("syspoint").style.display = 'none';
+document.getElementById("mac").style.display = 'none';
+document.getElementById("sn").style.display = 'none';
+document.getElementById("ver").style.display = 'none';
+document.getElementById("modprot").style.display = 'none';
+document.getElementById("timeout").style.display = '';
+document.getElementById("interval").style.display = '';
+document.getElementById("response").style.display = '';
+document.getElementById("add").style.display = 'none';
+document.getElementById("clr").style.display = 'none';
+for (let i = 1; i < 6; i++) {
+var id = document.getElementById("modbus_cmd" + i);
+id.style.display = "none";
+modbus_cmd_div--;
+}
+}
+else if(b1 == 3){
+document.getElementById("collect").style.display = 'none';
+document.getElementById("query").style.display = 'none';
+document.getElementById("periodic").style.display = 'none';
+document.getElementById("reporting").style.display = 'none';
+document.getElementById("syspoint").style.display = 'none';
+document.getElementById("mac").style.display = 'none';
+document.getElementById("sn").style.display = 'none';
+document.getElementById("ver").style.display = 'none';
+document.getElementById("modprot").style.display = '';
+document.getElementById("timeout").style.display = '';
+document.getElementById("interval").style.display = '';
+document.getElementById("response").style.display = '';
+document.getElementById("add").style.display = '';
+document.getElementById("clr").style.display = '';
+}
+else if(b1 == 4){
+document.getElementById("collect").style.display = '';
+document.getElementById("query").style.display = '';
+document.getElementById("periodic").style.display = '';
+reporcheck();
+document.getElementById("syspoint").style.display = '';
+document.getElementById("mac").style.display = '';
+document.getElementById("sn").style.display = '';
+document.getElementById("ver").style.display = '';
+document.getElementById("modprot").style.display = 'none';
+document.getElementById("timeout").style.display = '';
+document.getElementById("interval").style.display = '';
+document.getElementById("response").style.display = 'none';
+document.getElementById("add").style.display = 'none';
+document.getElementById("clr").style.display = 'none';
+for (let i = 1; i < 6; i++) {
+var id = document.getElementById("modbus_cmd" + i);
+id.style.display = "none";
+modbus_cmd_div--;
+}
+}
+else {
+document.getElementById("collect").style.display = 'none';
+document.getElementById("query").style.display = 'none';
+document.getElementById("periodic").style.display = 'none';
+document.getElementById("reporting").style.display = 'none';
+document.getElementById("syspoint").style.display = 'none';
+document.getElementById("mac").style.display = 'none';
+document.getElementById("sn").style.display = 'none';
+document.getElementById("ver").style.display = 'none';
+document.getElementById("modprot").style.display = 'none';
+document.getElementById("timeout").style.display = 'none';
+document.getElementById("interval").style.display = 'none';
+document.getElementById("response").style.display = 'none';
+document.getElementById("add").style.display = 'none';
+document.getElementById("clr").style.display = 'none';
+for (let i = 1; i < 6; i++) {
+var id = document.getElementById("modbus_cmd" + i);
+id.style.display = "none";
+modbus_cmd_div--;
+}
+}
+}
+function reporcheck() {
+{
+  if(document.mds.edgep.checked == true)
+  {
+  document.getElementById("reporting").style.display = '';
+  }
+  else
+  {
+  document.getElementById("reporting").style.display = 'none';
+  }
+}
+}
+</script>
+</head>
+<style>
+html { overflow-x:hidden; }
+</style>
+
+<body onload="getValue()">
+<form  name="mds"  action="modbus.cgi" method="get">
+<input name="sspe" value="0" type="hidden">
+<div class="top_content" style="width:auto; height:auto">
+<div class="top">
+<p data-lang="modbus.text1"></p>
+</div>
+<table  id="form_modbus_cmd" width="100%" border="0" cellpadding="2" cellspacing="2">
+<tbody>
+<tr><td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="modbus.text2"></div></td>
+<td><div align="left">
+<select size="1" name="mdm" style="width:160px;" onchange="buttoncheck()">
+<option value="0">Close</option>
+<option value="1" data-lang="modbus.text28"></option>
+<option value="2" data-lang="modbus.text29"></option>
+<option value="3" data-lang="modbus.text3"></option>
+<option value="4" data-lang="modbus.text33"></option>
+</select>
+</div> </td>
+</tr>
+<tr id = modprot><td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="modbus.text4"></div></td>
+<td><div align="left">
+<select size="1" name="mdrm" style="width:160px;">
+<option value="0">JSON</option>
+<option value="1" data-lang="modbus.text5"></option>
+</select>
+</div></td>
+</tr>
+<tr id=timeout>
+<td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="modbus.text6"></div></td>
+<td><div align="left">
+<input maxlength="5" size="6" name="mdpt" onchange="valuecheck(this,_mdpt,50,65535)" type="text" oninput="value=value.replace(/[^\d]/g,'')"/>
+(ms)(50~65535)</div></td>
+</tr>
+<tr id=interval>
+<td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="modbus.text7"></div></td>
+<td><div align="left">
+<input maxlength="5" size="6" name="mdpi" onchange="valuecheck(this,_mdpi,1,65535)" type="text" oninput="value=value.replace(/[^\d]/g,'')"/>
+(ms)(1~65535)</div></td>
+</tr>
+
+<tr id=collect>
+<td bgcolor="#FFFFFF" class="gr">
+<div align="right" data-lang="modbus.text38"></div>
+</td>
+<td>
+<div align="left">
+<input name="edgec" type="checkbox" onclick="check_cb(this)" />
+</div>
+</td>
+</tr>
+
+<tr id=query>
+<td bgcolor="#FFFFFF" class="gr">
+<div align="right" data-lang="modbus.text39"></div>
+</td>
+<td>
+<div align="left">
+<input name="edgei" type="checkbox" onclick="check_cb(this)" />
+</div>
+</td>
+</tr>
+
+<tr id=periodic>
+<td bgcolor="#FFFFFF" class="gr">
+<div align="right" data-lang="modbus.text34"></div>
+</td>
+<td>
+<div align="left">
+<input name="edgep" type="checkbox"  onclick="check_cb(this)" onchange="reporcheck()"/>
+</div>
+</td>
+</tr>
+
+
+<tr id=reporting>
+<td bgcolor="#FFFFFF" class="gr">
+<div align="right" data-lang="modbus.text35"></div>
+</td>
+<td>
+<div align="left">
+<input maxlength="5" size="6" name="edger" onchange="valuecheck(this,_edger,1,65535);buttoncheck()" type="text" oninput="value=value.replace(/[^\d]/g,'')" />
+(s)(1~65535)
+</div>
+</td>
+</tr>
+
+<tr id=syspoint>
+<td bgcolor="#FFFFFF" class="gr">
+<div align="right" data-lang="modbus.text36"></div>
+</td>
+<td>
+<div align="left" data-lang="modbus.text37"></div>
+</td>
+</tr>
+
+<tr id=mac>
+<td bgcolor="#FFFFFF" class="gr">
+<div align="right">MAC：</div>
+</td>
+<td>
+<div align="left">
+<input name="edgem" type="checkbox" onclick="check_cb(this)" />
+</div>
+</td>
+</tr>
+
+<tr id=sn>
+<td bgcolor="#FFFFFF" class="gr">
+<div align="right">SN：</div>
+</td>
+<td>
+<div align="left">
+<input name="edges" type="checkbox" onclick="check_cb(this)" />
+</div>
+</td>
+</tr>
+
+<tr id=ver>
+<td bgcolor="#FFFFFF" class="gr">
+<div align="right">VER：</div>
+</td>
+<td>
+<div align="left">
+<input name="edgev" type="checkbox" onclick="check_cb(this)" />
+</div>
+</td>
+</tr>
+
+<tr id=response ><td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="modbus.text8"></div></td>
+<td><div align="left">
+<select size="1" name="mde" style="width:160px;">
+<option value="0">Close</option>
+<option value="1">Open</option>
+</select>
+</div> </td>
+</tr>
+<tr id="modbus_cmd1" style="display: none;">
+<td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="modbus.text18"></div></td>
+<td><div align="left">
+<input id="c_cmd1" name="s_cmd1" maxlength="32" type="text" onchange="check_para(this)" oninput="value=value.replace(/[^/a-fA-F/0-9]/g, '')"/>
+<button type="button" align="left" id="cmd1" data-lang="modbus.text19" onclick=cmd_del_div(this)></button>
+</div></td>
+</tr>
+<tr id="modbus_cmd2" style="display: none;">
+<td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="modbus.text20"></div></td>
+<td><div align="left">
+<input id="c_cmd2" name="s_cmd2" maxlength="32" type="text" onchange="check_para(this)" oninput="value=value.replace(/[^/a-fA-F/0-9]/g, '')"/>
+<button type="button" align="left" id="cmd2" data-lang="modbus.text21" onclick=cmd_del_div(this)></button>  
+</div></td>
+</tr>
+<tr id="modbus_cmd3" style="display: none;">
+<td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="modbus.text22"></div></td>
+<td><div align="left">
+<input id="c_cmd3" name="s_cmd3" maxlength="32" type="text" onchange="check_para(this)" oninput="value=value.replace(/[^/a-fA-F/0-9]/g, '')"/>
+<button type="button" align="left" id="cmd3" data-lang="modbus.text23" onclick=cmd_del_div(this)></button> 
+</div></td>
+</tr>
+<tr id="modbus_cmd4" style="display: none;">
+<td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="modbus.text24"></div></td>
+<td><div align="left">
+<input id="c_cmd4" name="s_cmd4" maxlength="32" type="text" onchange="check_para(this)" oninput="value=value.replace(/[^/a-fA-F/0-9]/g, '')"/>
+<button type="button" align="left" id="cmd4" data-lang="modbus.text25" onclick=cmd_del_div(this)></button>
+</div></td>
+</tr>
+<tr id="modbus_cmd5" style="display: none;">
+<td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="modbus.text26"></div></td>
+<td><div align="left">
+<input id="c_cmd5" name="s_cmd5" maxlength="32" type="text" onchange="check_para(this)" oninput="value=value.replace(/[^/a-fA-F/0-9]/g, '')"/>
+<button type="button" align="left" id="cmd5" data-lang="modbus.text27" onclick=cmd_del_div(this)></button> 
+</div></td>
+</tr> 
+</tbody>
+</table>
+</div>
+<button class="button" type="submit" onclick="window.location.href='manage.shtml'" data-lang="modbus.text9"></button>
+<button class="button" type="reset"  onclick="window.location.href='modbus.shtml'" data-lang="modbus.text10"></button>
+<button id="add" class="button" type="button" onclick="cmd_add_div()" data-lang="modbus.text16"></button>
+<button id="clr" class="button" type="button" onclick="cmd_clr_div()" data-lang="modbus.text17"></button> 
+</form>
+<div id="sidebar">
+  <ul>
+  <li data-lang="modbus.text11"></li>
+  </ul>
+  <div id="help"><div align="left">
+  <ul>
+  <li id="lia" data-lang="modbus.text31"> </li>
+  <li id="lib" data-lang="modbus.text12"></li>
+  <li id="lib" data-lang="modbus.text13"></li>
+  <li id="lia" data-lang="modbus.text32"></li>
+  <li id="lib" data-lang="modbus.text30"></li>
+  <li id="lia" data-lang="modbus.text14"></li>
+  <li id="lib" data-lang="modbus.text15"></li>
+  <li id="lia" data-lang="modbus.text40"></li>
+  <li id="lib" data-lang="modbus.text41"></li>
+  </ul>
+  </div>
+  </div>
+  </div>
+</div>
+<script>
+  translate(["index","modbus"],top.ulange);
+</script>
+</body>
+</html>

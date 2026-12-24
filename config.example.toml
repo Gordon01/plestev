@@ -21,6 +21,7 @@ capacity_lpm = 16.0
 # Omitted settings are left alone. The bench values below keep a quiet bus between the valve's
 # and the meter's replies; see docs/gateway/README.md.
 # [gateway]
+# model = "waveshare"
 # host = "192.168.1.200"
 # device_id = "28-82-C7-34-23-DE"
 #
@@ -34,6 +35,19 @@ capacity_lpm = 16.0
 # mode = "multi-host"
 # multi_host_wait_ms = 512
 # bus_idle_ms = 200
+#
+# A PUSR USR-DR134 is set up over its web interface instead; see docs/dr134/README.md.
+# [gateway]
+# model = "dr134"
+# host = "192.168.1.112"
+# mac = "d4-ad-20-e2-f8-71"
+# user = "admin"
+# password = "admin"
+#
+# [gateway.settings]
+# mode = "simple"
+# poll_timeout_ms = 200
+# poll_interval_ms = 100
 
 [[outlets]]
 id = "shower"

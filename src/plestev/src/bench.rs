@@ -82,7 +82,7 @@ pub enum Command {
     Valve(ValveCommand),
     /// Measure opening and closing curves for one valve and its branch meter.
     Calibrate(calibrate::Args),
-    /// Find, show and set up serial gateways over their management port.
+    /// Find, show and set up serial gateways through their management interfaces.
     #[command(subcommand)]
     Gateway(gateway::Command),
 }

@@ -23,6 +23,8 @@ share two inlet temperature and two inlet pressure sensors.
   models them
 - [Waveshare gateway](docs/gateway/README.md): configuration, settings and
   observed behaviour
+- [USR-DR134 gateway](docs/dr134/README.md): web interface, settings and
+  observed behaviour
 - [Hardware bench](docs/bench.md): subcommands for inspecting and moving real
   devices and [measuring valve flow curves](docs/bench.md#valve-calibration)
 - [Roadmap](docs/roadmap.md): open work

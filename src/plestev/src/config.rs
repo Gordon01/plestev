@@ -186,13 +186,7 @@ impl ServiceConfig {
             bail!("simulator capacity must be between 0.1 and 100 L/min");
         }
         if let Some(gateway) = &self.gateway {
-            if gateway.host.trim().is_empty() {
-                bail!("gateway host must not be empty");
-            }
-            gateway
-                .settings
-                .check()
-                .context("invalid gateway settings")?;
+            gateway.check()?;
         }
 
         let mut ids = HashSet::with_capacity(self.outlets.len());
@@ -309,7 +303,10 @@ fn default_installation_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plestev_devices::gateway::{Mode, Parity};
+    use plestev_devices::gateway::{
+        dr134::ModbusMode,
+        waveshare::{Mode, Parity},
+    };
 
     fn config() -> ServiceConfig {
         ServiceConfig {
@@ -368,11 +365,9 @@ max_run_seconds = 180
         assert!(validate_id("bad id").is_err());
     }
 
-    #[test]
-    fn gateway_settings_are_checked_when_loading() {
-        let load = |gateway: &str| {
-            ServiceConfig::from_toml(&format!(
-                r#"{gateway}
+    fn with_gateway(gateway: &str) -> Result<ServiceConfig> {
+        ServiceConfig::from_toml(&format!(
+            r#"{gateway}
 
 [[outlets]]
 id = "shower"
@@ -384,11 +379,16 @@ default_flow_lpm = 7.0
 max_flow_lpm = 8.0
 max_run_seconds = 900
 "#
-            ))
-        };
+        ))
+    }
+
+    #[test]
+    fn gateway_settings_are_checked_when_loading() {
+        let load = with_gateway;
         let loaded = load(
             r#"
 [gateway]
+model = "waveshare"
 host = "192.168.1.200"
 device_id = "28-82-C7-34-23-DE"
 
@@ -399,31 +399,84 @@ multi_host_wait_ms = 288
 "#,
         )
         .unwrap();
-        let gateway = loaded.gateway.unwrap();
+        let Some(GatewayConfig::Waveshare(gateway)) = loaded.gateway else {
+            panic!("not a Waveshare gateway");
+        };
         assert_eq!(gateway.device_id.unwrap().to_string(), "28-82-C7-34-23-DE");
         assert_eq!(gateway.settings.parity, Some(Parity::Even));
         assert_eq!(gateway.settings.mode, Some(Mode::MultiHost));
         assert!(load("").unwrap().gateway.is_none());
-        let wait_only =
-            load("[gateway]\nhost = \"gw\"\n[gateway.settings]\nmulti_host_wait_ms = 512")
-                .unwrap()
-                .gateway
-                .unwrap();
-        assert_eq!(wait_only.settings.multi_host_wait_ms.unwrap().ms(), 512);
+        let wait_only = load(
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n\
+             [gateway.settings]\nmulti_host_wait_ms = 512",
+        )
+        .unwrap()
+        .gateway;
+        assert!(matches!(
+            wait_only,
+            Some(GatewayConfig::Waveshare(config))
+                if config.settings.multi_host_wait_ms.unwrap().ms() == 512
+        ));
 
         for bad in [
-            "[gateway]\nhost = \"\"",
-            "[gateway]\nhost = \"gw\"\nport = 1092",
-            "[gateway]\nhost = \"gw\"\ndevice_id = \"28-82\"",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nspeed = 9600",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nparity = \"evn\"",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nbaud = 9601",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nmodbus_port = 0",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nname = \"much too long\"",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nmulti_host_wait_ms = 9000",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nmode = \"simple\"\nmulti_host_wait_ms = 512",
+            "[gateway]\nhost = \"gw\"",
+            "[gateway]\nmodel = \"zlan\"\nhost = \"gw\"",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"\"",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\nport = 1092",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\ndevice_id = \"28-82\"",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nspeed = 9600",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nparity = \"evn\"",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nbaud = 9601",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nmodbus_port = 0",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nname = \"much too long\"",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nmulti_host_wait_ms = 9000",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nmode = \"simple\"\nmulti_host_wait_ms = 512",
         ] {
             assert!(load(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_dr134_gateway_takes_its_own_settings() {
+        let loaded = with_gateway(
+            r#"
+[gateway]
+model = "dr134"
+host = "192.168.1.112"
+mac = "d4-ad-20-e2-f8-71"
+
+[gateway.settings]
+mode = "multi-host"
+poll_timeout_ms = 200
+poll_interval_ms = 200
+abnormal_response = true
+"#,
+        )
+        .unwrap();
+        let Some(GatewayConfig::Dr134(gateway)) = loaded.gateway else {
+            panic!("not a DR134 gateway");
+        };
+        assert_eq!(gateway.mac.unwrap().to_string(), "d4-ad-20-e2-f8-71");
+        assert_eq!(
+            (gateway.user.as_str(), gateway.password.as_str()),
+            ("admin", "admin")
+        );
+        assert_eq!(gateway.settings.mode, Some(ModbusMode::MultiHost));
+        assert_eq!(gateway.settings.poll_timeout_ms.unwrap().ms(), 200);
+        assert_eq!(gateway.settings.abnormal_response, Some(true));
+
+        for bad in [
+            "host = \"\"",
+            "host = \"gw\"\nmac = \"d4-ad\"",
+            "host = \"gw\"\n[gateway.settings]\npoll_timeout_ms = 49",
+            "host = \"gw\"\n[gateway.settings]\npoll_interval_ms = 0",
+            "host = \"gw\"\n[gateway.settings]\nbaud = 599",
+            "host = \"gw\"\n[gateway.settings]\nmode = \"storage\"",
+            "host = \"gw\"\n[gateway.settings]\nname = \"it's\"",
+            "host = \"gw\"\n[gateway.settings]\nmulti_host_wait_ms = 512",
+        ] {
+            let bad = format!("[gateway]\nmodel = \"dr134\"\n{bad}");
+            assert!(with_gateway(&bad).is_err(), "{bad}");
         }
     }
 

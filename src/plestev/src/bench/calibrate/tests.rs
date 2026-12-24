@@ -473,6 +473,97 @@ async fn wait_for_flow(observer: &mut Bus) {
     .unwrap();
 }
 
+async fn wait_for_target(observer: &mut Bus, target: u16) {
+    time::timeout(Duration::from_secs(60), async {
+        while observer.read_valve(129).await.unwrap().target != target {
+            time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn unanswered_meter_reads_do_not_stop_the_sweep_until_a_third_in_a_row() {
+    for (reads, completes) in [(2, true), (3, false)] {
+        let (simulator, mut bus, settings) = bench().await;
+        let mut observer = Bus::new(bus.valve.endpoint(), IO_TIMEOUT);
+        let mut csv = Vec::new();
+        let result = acquire(&mut bus, settings, &mut csv, async {
+            wait_for_flow(&mut observer).await;
+            simulator
+                .leave_flowmeter_reads_unanswered(3, reads)
+                .unwrap();
+            pending().await
+        })
+        .await;
+        let trace = String::from_utf8(csv).unwrap();
+        assert_eq!(
+            trace.matches(",meter_unanswered,").count(),
+            usize::from(reads),
+            "{trace}"
+        );
+        match result {
+            Ok(_) => assert!(completes),
+            Err(error) => {
+                assert!(!completes, "{error:#}");
+                assert_eq!(error.downcast_ref::<NoReply>().map(|m| m.unit), Some(3));
+            }
+        }
+        assert_stopped(&mut bus.valve).await;
+    }
+}
+
+#[tokio::test]
+async fn a_meter_dropout_while_opening_is_measured_again() {
+    let (simulator, mut bus, mut settings) = bench().await;
+    settings.max_percent = 10;
+    let mut observer = Bus::new(bus.valve.endpoint(), IO_TIMEOUT);
+    let mut csv = Vec::new();
+    // Longer than the 7 s window at 8 %, so one window reads no flow at all.
+    let points = acquire(&mut bus, settings, &mut csv, async {
+        wait_for_target(&mut observer, 800).await;
+        simulator.drop_out_flowmeter(3, 9.0).unwrap();
+        pending().await
+    })
+    .await
+    .unwrap();
+    let opening = points.iter().find(|p| p.target_percent == 8).unwrap();
+    assert!((0.6..1.0).contains(&opening.mean_lpm), "{opening:?}");
+    let trace = String::from_utf8(csv).unwrap();
+    assert_eq!(
+        trace
+            .matches(",opening,,8,,,,,,,,remeasure,\"0.00 L/min after ")
+            .count(),
+        1,
+        "{trace}"
+    );
+    assert_stopped(&mut bus.valve).await;
+}
+
+#[tokio::test]
+async fn a_lasting_meter_dropout_stops_after_measuring_again() {
+    let (simulator, mut bus, mut settings) = bench().await;
+    settings.max_percent = 10;
+    let mut observer = Bus::new(bus.valve.endpoint(), IO_TIMEOUT);
+    let mut csv = Vec::new();
+    let error = acquire(&mut bus, settings, &mut csv, async {
+        wait_for_target(&mut observer, 800).await;
+        simulator.drop_out_flowmeter(3, 1000.0).unwrap();
+        pending().await
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<Stop>(),
+        Some(Stop::NoFlow(8))
+    ));
+    let trace = String::from_utf8(csv).unwrap();
+    assert_eq!(trace.matches(",remeasure,").count(), 5, "{trace}");
+    assert!(!trace.contains(",10,1000,"));
+    assert_stopped(&mut bus.valve).await;
+}
+
 #[tokio::test]
 async fn interrupt_while_open_closes_even_with_a_partial_trace() {
     let (_simulator, mut bus, settings) = bench().await;

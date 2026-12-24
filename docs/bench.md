@@ -232,15 +232,26 @@ whichever is larger, plus, for each half, one 3.1 mL pulse and 0.1 s of
 jitter at each of its two replies, which is also the volume flow's resolution. At 0 % the measured value must not rise and the
 instantaneous flow must read 0. An unstable window can be skipped if the
 valve position and meter are trustworthy, but not at preflight, the
-opening proof point, the turn or closure. A lost meter, a falling total or
-measured value, unconfirmed valve position, over-limit flow, Ctrl+C or run
-deadline still stops the sweep.
+opening proof point, the turn or closure. A falling total or measured value,
+unconfirmed valve position, over-limit flow, Ctrl+C or run deadline still
+stops the sweep.
+
+Calibration is best-effort against meter faults, because bench meter 50 has
+both stopped counting under flow and left a read unanswered (see the
+[K24 notes](k24/README.md#bench-behaviour)). From the flow-by opening on, an
+opening point is an outlier when it reads under half the previous point's
+flow or no flow at all. The valve then holds its target and the point is
+measured again, up to 5 times, each recorded as a `remeasure` event. If it
+is still an outlier, the sweep stops: `NoFlow` when it reads no flow, a flow
+drop otherwise. The flow-by proof point with no earlier flow still stops at
+once, since a wrong branch or a closed supply looks the same.
 
 A reading with the target unset means the controller restarted. Its CSV
 phase is `restart`, it never counts as settled, and the target is re-sent
 each time, the closing steps included. Once a target has been sent, a valve
-read that goes unanswered has phase `unanswered` and breaks the settled
-readings, and a third in a row stops the run. In preflight, one stops it.
+read that goes unanswered has phase `unanswered`, a meter read phase
+`meter_unanswered`. Either breaks the settled readings, and a third in a row
+from the same device stops the run. In preflight, one stops it.
 If a zero write acknowledgement is lost or mismatched, calibration
 retries on a fresh connection, then verifies against valve and meter
 readings. A write acknowledgement by itself does not verify closure.

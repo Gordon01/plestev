@@ -31,9 +31,9 @@ use crate::{
 
 mod calibrate;
 
-/// Valve reads in a row that may go unanswered. The bench valve left at most one at a time,
-/// as its controller restarted. More point to a dead valve or bus, and a series of unanswered
-/// requests can stall the gateway.
+/// Reads of one device in a row that may go unanswered. The bench valve left at most one at a
+/// time, as its controller restarted, and meter 50 left one. More point to a dead device or
+/// bus, and a series of unanswered requests can stall the gateway.
 const UNANSWERED_READS: u8 = 2;
 
 #[derive(Debug, Subcommand)]
@@ -506,7 +506,7 @@ impl Resends {
     }
 }
 
-/// Valve reads that went unanswered in a row.
+/// Reads of one device that went unanswered in a row.
 #[derive(Default)]
 struct Unanswered(u8);
 
@@ -524,7 +524,7 @@ impl Unanswered {
                 tracing::warn!(
                     error = format_args!("{error:#}"),
                     in_a_row = self.0,
-                    "valve read went unanswered; reading again"
+                    "read went unanswered; reading again"
                 );
                 Ok(None)
             }

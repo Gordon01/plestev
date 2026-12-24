@@ -27,7 +27,8 @@ matters and what it is waiting for.
 - **Meter 50 dropouts.** Meter 50 [stopped counting](k24/README.md#bench-behaviour)
   while water flowed, and once left a read unanswered. Time it against a
   bucket at several openings to find whether the meter or its wiring is at
-  fault.
+  fault. Calibration now measures such outliers again and tolerates two
+  unanswered meter reads in a row.
 
 ## Bench and calibration
 

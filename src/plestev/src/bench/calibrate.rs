@@ -22,6 +22,7 @@ use tokio::time::{self, Instant};
 
 use super::{Buses, MoveOptions, Resends, Session, Settlement, Unanswered, resolve, ticker};
 use crate::config::{CALIBRATION_STEP as STEP, MIN_CALIBRATION_FLOW_LPM as MIN_FLOW_LPM};
+use crate::modbus::NoReply;
 pub use args::Args;
 use args::{Endpoints, Settings};
 use curve::{Calibration, Point};
@@ -58,6 +59,11 @@ const MOTION: MoveOptions = MoveOptions {
 };
 /// Bounds the whole emergency close, which re-sends a lost target as often as a step does.
 const CLOSE_LIMIT: Duration = Duration::from_secs(60);
+/// While opening, a point below this share of the previous point's flow is an outlier. Bench
+/// meter 50 read 0 while water ran; opening further cannot halve the flow.
+const OUTLIER_SHARE: f64 = 0.5;
+/// How often an outlier is measured again, at the same opening, before the sweep stops.
+const REMEASURES: u8 = 5;
 
 pub(super) async fn run(args: Args, config: Option<&Path>) -> Result<()> {
     run_in(args, config, Path::new("docs/a20/calibrations")).await
@@ -159,6 +165,12 @@ enum Stop {
     FlowLimit(f64),
     #[error("no measurable flow at {0}%")]
     NoFlow(u8),
+    #[error("flow fell from {from_lpm:.2} to {to_lpm:.2} L/min at {percent}% while opening")]
+    FlowDrop {
+        percent: u8,
+        from_lpm: f64,
+        to_lpm: f64,
+    },
     #[error("no stable readings at {0}% before the step deadline")]
     Unsettled(u8),
     #[error("valve position was not stable at {0}% before the step deadline")]
@@ -347,14 +359,10 @@ impl Sweep<'_> {
             } else {
                 Direction::Opening
             };
+            let required = percent == flow_by || percent == cap;
+            let previous_lpm = points.last().map(|p| p.mean_lpm);
             if let Some(point) = self
-                .measure(
-                    percent,
-                    direction,
-                    window,
-                    reason,
-                    percent == flow_by || percent == cap,
-                )
+                .measure_opening(percent, direction, window, reason, required, previous_lpm)
                 .await?
             {
                 ensure!(
@@ -394,6 +402,66 @@ impl Sweep<'_> {
             }
         }
         Ok(points)
+    }
+
+    /// Measures an opening step, and measures it again while it is an outlier: from the flow-by
+    /// opening on, once the previous point had flow, a point below [`OUTLIER_SHARE`] of it or
+    /// without measurable flow. The valve stays put meanwhile, because the meter that enforces
+    /// the flow limit may not be counting.
+    async fn measure_opening(
+        &mut self,
+        percent: u8,
+        direction: Direction,
+        window: Duration,
+        reason: &str,
+        required: bool,
+        previous_lpm: Option<f64>,
+    ) -> Result<Option<Point>> {
+        let mut point = self
+            .measure(percent, direction, window, reason, required)
+            .await?;
+        let Some(from_lpm) = previous_lpm
+            .filter(|&lpm| lpm >= MIN_FLOW_LPM && percent >= self.settings.flow_by_percent)
+        else {
+            return Ok(point);
+        };
+        let outlier = |point: Option<Point>| {
+            point.filter(|p| p.mean_lpm < (from_lpm * OUTLIER_SHARE).max(MIN_FLOW_LPM))
+        };
+        let mut remeasures = 0;
+        while let Some(Point {
+            mean_lpm: to_lpm, ..
+        }) = outlier(point)
+        {
+            if remeasures == REMEASURES {
+                return Err(if to_lpm < MIN_FLOW_LPM {
+                    Stop::NoFlow(percent)
+                } else {
+                    Stop::FlowDrop {
+                        percent,
+                        from_lpm,
+                        to_lpm,
+                    }
+                }
+                .into());
+            }
+            remeasures += 1;
+            self.record_event(
+                Some((direction, percent)),
+                "remeasure",
+                &format!(
+                    "{to_lpm:.2} L/min after {from_lpm:.2} L/min; attempt {remeasures} of {REMEASURES}"
+                ),
+            )?;
+            progress(format_args!(
+                "  Outlier at {percent}%: {to_lpm:.2} L/min after {from_lpm:.2} L/min. Measuring again ({remeasures} of {REMEASURES})."
+            ));
+            self.last_lpm = Some(from_lpm);
+            point = self
+                .measure(percent, direction, window, reason, required)
+                .await?;
+        }
+        Ok(point)
     }
 
     async fn measure(
@@ -489,6 +557,7 @@ impl Sweep<'_> {
         let mut settlement = Settlement::default();
         let mut resends = Resends::default();
         let mut unanswered = Unanswered::default();
+        let mut meter_unanswered = Unanswered::default();
         let mut window: Vec<Sample> = Vec::new();
         let mut position = Vec::with_capacity(POSITION_READS);
         loop {
@@ -540,6 +609,8 @@ impl Sweep<'_> {
                 "unanswered"
             } else if !self.armed {
                 "preflight"
+            } else if meter.as_ref().is_err_and(|error| error.is::<NoReply>()) {
+                "meter_unanswered"
             } else if restarted {
                 "restart"
             } else if percent == 0 {
@@ -584,7 +655,16 @@ impl Sweep<'_> {
                 ).and_then(|()| self.csv.flush());
                 self.record_result(Some(direction), result)?;
             }
-            let meter = meter?;
+            // Before arming nothing was sent, so the meter must answer every read.
+            let meter = if self.armed {
+                meter_unanswered.tolerate(meter)?
+            } else {
+                Some(meter?)
+            };
+            let Some(meter) = meter else {
+                window.clear();
+                continue;
+            };
             self.check(valve, meter, target)?;
             if direction != Direction::Recovery {
                 ensure!(
@@ -850,7 +930,7 @@ fn similar_flow(a: f64, b: f64) -> bool {
 }
 
 fn ambiguous_write(error: &anyhow::Error) -> bool {
-    error.is::<crate::modbus::NoReply>() || error.is::<tokio_modbus::Error>()
+    error.is::<NoReply>() || error.is::<tokio_modbus::Error>()
 }
 
 fn advance(remaining: u8, increment: u8) -> u8 {

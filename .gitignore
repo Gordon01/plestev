@@ -5,3 +5,5 @@ result
 .DS_Store
 *.csv
 /docs/a20/calibrations/sim-valve-*.toml
+/config.mac-debug.toml
+/.env.mac-debug

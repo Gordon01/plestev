@@ -114,6 +114,50 @@ healthy readings, verified stopped flow, an explicit reset and a separate new
 start. Normal stops close the hot valve first, then close cold after hot flow
 is verified stopped. A fault commands both valves closed immediately.
 
+### Debug on Mac with Home Assistant on WSL
+
+With the private WSL broker running and Home Assistant connected, keep this
+SSH tunnel open on the Mac:
+
+```sh
+ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:11883:127.0.0.1:1883 wsl
+```
+
+Copy `config.toml` to `config.mac-debug.toml` in the repository root so its
+relative calibration paths still resolve. Set the top-level
+`installation_id = "mac-dev"` and replace `[mqtt]` with:
+
+```toml
+[mqtt]
+host = "127.0.0.1"
+port = 11883
+client_id = "plestev-mac-dev"
+tls = false
+ha_status_topic = "homeassistant/status"
+allow_retained_presence = false
+username_env = "PL_ESTEV_MQTT_USERNAME"
+password_env = "PL_ESTEV_MQTT_PASSWORD"
+```
+
+The MQTT connection is loopback-only and SSH encrypts traffic to WSL. In VS
+Code, install CodeLLDB, open the workspace with Cargo from `nix develop`
+available on `PATH` (for example, run `code .` from that shell), and select
+**Plestev simulator (Mac, WSL MQTT)**. Create the ignored `.env.mac-debug`
+with mode `0600`, containing `PL_ESTEV_MQTT_USERNAME=plestev` and the
+`PL_ESTEV_MQTT_PASSWORD` assignment using that account's broker password.
+For a terminal run, provide the same two environment variables in your shell
+without putting the password on the command line:
+
+```sh
+nix develop -c env RUST_LOG=plestev=debug cargo run --locked -p plestev -- \
+  --config config.mac-debug.toml --state-dir target/plestev-mac-debug-state
+```
+
+Run only one copy of the debug profile at a time. After it connects, reload
+the Home Assistant MQTT integration if needed to publish a fresh `online`
+status. This profile ignores retained presence, so repeat after reconnects
+if Home Assistant has not announced itself again.
+
 ## NixOS service
 
 Add the Plestev flake as an input in the NixOS configuration and import its

@@ -45,6 +45,7 @@ pub struct MqttConfig {
     pub port: u16,
     pub client_id: String,
     pub tls: bool,
+    pub allow_plaintext_remote: bool,
     pub username_env: Option<String>,
     pub password_env: Option<String>,
     pub ha_status_topic: String,
@@ -58,6 +59,7 @@ impl Default for MqttConfig {
             port: 1883,
             client_id: "plestev-sim".to_owned(),
             tls: false,
+            allow_plaintext_remote: false,
             username_env: None,
             password_env: None,
             ha_status_topic: "homeassistant/status".to_owned(),
@@ -354,8 +356,11 @@ impl ServiceConfig {
                 .host
                 .parse::<IpAddr>()
                 .is_ok_and(|address| address.is_loopback());
-        if !host_is_local && !self.mqtt.tls {
-            bail!("TLS must be enabled for a non-loopback MQTT broker");
+        if !host_is_local && !self.mqtt.tls && !self.mqtt.allow_plaintext_remote {
+            bail!(
+                "TLS must be enabled for a non-loopback MQTT broker unless \
+                 allow_plaintext_remote is set for a trusted, encrypted network"
+            );
         }
         validate_id(&self.mqtt.client_id).context("invalid MQTT client_id")?;
         if self.mqtt.ha_status_topic.trim().is_empty() {
@@ -717,6 +722,19 @@ mod tests {
         let mut invalid_flow = config();
         invalid_flow.outlets[0].default_flow_lpm = f64::NAN;
         assert!(invalid_flow.validate().is_err());
+    }
+
+    #[test]
+    fn non_loopback_mqtt_requires_tls_or_explicit_plaintext_opt_in() {
+        let mut config = config();
+        config.mqtt = toml::from_str(r#"host = "wsl""#).unwrap();
+        assert!(config.validate().is_err());
+
+        config.mqtt.tls = true;
+        config.validate().unwrap();
+
+        config.mqtt = toml::from_str("host = \"wsl\"\nallow_plaintext_remote = true").unwrap();
+        config.validate().unwrap();
     }
 
     #[test]

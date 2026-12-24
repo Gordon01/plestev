@@ -88,10 +88,12 @@ Plestev uses MQTT 5 with retain-as-published subscriptions and a clean session.
 It ignores retained start, target and reset commands, including retained
 commands published while already connected; a retained `OFF` is still honored.
 It never restores an active run or replays a start after reconnect. Discovery
-and state are retained. For a broker outside the local machine, enable TLS.
-Keep credentials out of TOML and the Nix store: configure `username_env` and
-`password_env` to environment variable **names**, then supply their values
-with a protected systemd environment file.
+and state are retained. For a broker outside the local machine, enable TLS
+unless you explicitly opt into `allow_plaintext_remote` on a trusted, encrypted
+network such as your tailnet. This setting does not verify that the connection
+is routed through Tailscale. Keep credentials out of TOML and the Nix store:
+configure `username_env` and `password_env` to environment variable **names**,
+then supply their values with a protected systemd environment file.
 
 ## Run locally
 
@@ -116,12 +118,9 @@ is verified stopped. A fault commands both valves closed immediately.
 
 ### Debug on Mac with Home Assistant on WSL
 
-With the private WSL broker running and Home Assistant connected, keep this
-SSH tunnel open on the Mac:
-
-```sh
-ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:11883:127.0.0.1:1883 wsl
-```
+Connect the Mac to the same tailnet as WSL. WSL must be serving the loopback
+broker over Tailscale at `wsl:1883`, with Home Assistant connected to the
+broker locally.
 
 Copy `config.toml` to `config.mac-debug.toml` in the repository root so its
 relative calibration paths still resolve. Set the top-level
@@ -129,20 +128,21 @@ relative calibration paths still resolve. Set the top-level
 
 ```toml
 [mqtt]
-host = "127.0.0.1"
-port = 11883
+host = "wsl"
+port = 1883
 client_id = "plestev-mac-dev"
 tls = false
+allow_plaintext_remote = true
 ha_status_topic = "homeassistant/status"
 allow_retained_presence = false
 ```
 
 The WSL development broker accepts anonymous MQTT clients. Omit `username_env`
-and `password_env`; no environment file is needed. The MQTT connection is
-loopback-only and SSH encrypts traffic to WSL. In VS Code, install CodeLLDB,
-open the workspace with Cargo from `nix develop` available on `PATH` (for
-example, run `code .` from that shell), and select **Plestev simulator (Mac,
-WSL MQTT)**. Or run from the terminal:
+and `password_env`; no environment file is needed. Tailscale encrypts the
+connection; no SSH tunnel is needed. In VS Code, install CodeLLDB, open the
+workspace with Cargo from `nix develop` available on `PATH` (for example, run
+`code .` from that shell), and select **Plestev simulator (Mac, WSL MQTT)**.
+Or run from the terminal:
 
 ```sh
 nix develop -c env RUST_LOG=plestev=debug cargo run --locked -p plestev -- \

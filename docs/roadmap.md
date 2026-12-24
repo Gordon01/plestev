@@ -22,11 +22,12 @@ matters and what it is waiting for.
   network settings.
 - **USR-DR134 bus.** The [bench measurements](dr134/README.md#observed-behaviour)
   verified multi-host mode with a 200 ms poll interval for valve 70 and meter
-  50\. Valve 70 is plumbed into the hot branch and closed, ready for
-  `calibrate`'s preflight. Check its flow against meter 50, then calibrate it.
-- **Meter 50 failure.** Meter 50 [no longer senses flow](k24/README.md#bench-behaviour):
-  gasket debris jammed its gears. Clean it and fit a new gasket, or replace
-  it, then check it against a bucket before calibrating valve 70. Its
+  50\. The bench is dry again, so re-plumb valve 70 into the hot branch
+  before running `calibrate`'s preflight.
+- **Meter 50 repair.** Gasket debris [jammed meter 50's gears](k24/README.md#bench-behaviour)
+  and it read 0 while water flowed. It has been cleared and counts again.
+  Once the bench is wet, check it against a bucket at about 30 % before
+  calibrating valve 70. Its
   occasional unanswered reads, also seen once
   on meter 51, point separately at the DR134 side of the bus. Calibration
   measures outliers again and tolerates two unanswered meter reads in a row.

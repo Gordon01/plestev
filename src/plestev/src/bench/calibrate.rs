@@ -28,9 +28,12 @@ const WINDOW: Duration = Duration::from_secs(5);
 const LONG_WINDOW: Duration = Duration::from_secs(7);
 /// Feedback reads that must agree before a step timeout counts as unsettled flow.
 const POSITION_READS: usize = 3;
-/// Bounds how far a reply time can be from the moment the meter read its registers. The bench
-/// meter's replies matched its own clock within 0.04 s; the simulator updates every 0.05 s.
-const REPLY_JITTER_S: f64 = 0.05;
+/// Bounds how far a reply time can be from the moment the meter read its registers. On the
+/// bench, reply times strayed up to 0.08 s from a steady rise of the measured value.
+const REPLY_JITTER_S: f64 = 0.1;
+/// How far the meter's flow readings may move between a window's halves for their mean to count
+/// as caught up. Steady bench readings moved at most 0.025 L/min, lagging ones at least 0.066.
+const READING_DRIFT_LPM: f64 = 0.05;
 const FINE: u8 = 3;
 const COARSE: u8 = 8;
 /// The bench valve reached the same flow about 1 % lower in feedback while closing than while
@@ -670,11 +673,12 @@ impl Sweep<'_> {
             if last.at - first.at < seconds {
                 continue;
             }
-            let mean_lpm = rate_lpm(first, last);
+            let flow = WindowFlow::of(&window);
+            let mean_lpm = flow.lpm();
             if direction != Direction::Recovery {
                 ensure!(
-                    mean_lpm < self.settings.max_flow_lpm,
-                    Stop::FlowLimit(mean_lpm)
+                    flow.volume_lpm < self.settings.max_flow_lpm,
+                    Stop::FlowLimit(flow.volume_lpm)
                 );
             }
             if span == SHORT_WINDOW
@@ -688,7 +692,7 @@ impl Sweep<'_> {
                 self.record_event(Some((direction, percent)), "extend_window", "new flow")?;
                 continue;
             }
-            if percent == 0 && mean_lpm != 0.0 {
+            if percent == 0 && flow.volume_lpm != 0.0 {
                 continue;
             }
             let Some((early, late)) = steady_halves(&window) else {
@@ -712,10 +716,13 @@ impl Sweep<'_> {
                 Some((direction, percent)),
                 "accepted",
                 &format!(
-                    "window_s={}; samples={}; feedback_span={}; halves_lpm={early}/{late}; mean_lpm={}",
+                    "window_s={}; samples={}; feedback_span={}; halves_lpm={early}/{late}; volume_lpm={}; reading_lpm={}; reading_drift_lpm={}; mean_lpm={}",
                     last.at - first.at,
                     window.len(),
                     feedback_span(window.iter().map(|s| s.feedback)),
+                    flow.volume_lpm,
+                    flow.reading_lpm,
+                    flow.reading_drift_lpm,
                     point.mean_lpm
                 ),
             )?;
@@ -795,6 +802,46 @@ struct Sample {
 /// The mean flow between two samples, from the measured value.
 fn rate_lpm(from: Sample, to: Sample) -> f64 {
     (to.meter.measured_liters - from.meter.measured_liters) / (to.at - from.at) * 60.0
+}
+
+/// A window's flow, from the measured value's rise and from the meter's flow readings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindowFlow {
+    volume_lpm: f64,
+    reading_lpm: f64,
+    /// The late half's mean reading less the early half's.
+    reading_drift_lpm: f64,
+    seconds: f64,
+}
+
+impl WindowFlow {
+    fn of(window: &[Sample]) -> Self {
+        let (first, last) = (window[0], window[window.len() - 1]);
+        let mean = |samples: &[Sample]| {
+            samples.iter().map(|s| s.meter.flow_lpm).sum::<f64>() / samples.len() as f64
+        };
+        let half = window.len() / 2;
+        Self {
+            volume_lpm: rate_lpm(first, last),
+            reading_lpm: mean(window),
+            reading_drift_lpm: mean(&window[window.len() - half..]) - mean(&window[..half]),
+            seconds: last.at - first.at,
+        }
+    }
+
+    /// The mean reading when it held still and the volume confirms it, because readings scatter
+    /// less than a rise timed by replies; otherwise the volume rate, which stays right while the
+    /// reading lags.
+    fn lpm(self) -> f64 {
+        let resolution = resolution_lpm(self.volume_lpm, self.seconds);
+        if self.reading_drift_lpm.abs() <= READING_DRIFT_LPM
+            && (self.reading_lpm - self.volume_lpm).abs() <= resolution
+        {
+            self.reading_lpm
+        } else {
+            self.volume_lpm
+        }
+    }
 }
 
 /// How far [`rate_lpm`] over `seconds` can be from the real mean flow: one meter pulse at each

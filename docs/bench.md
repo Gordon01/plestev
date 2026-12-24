@@ -169,16 +169,19 @@ This changes targets and dwells, not the valve's drive speed.
 
 Each step has a 20 s deadline, counted from the last time its target was
 sent. Feedback must stay within 1 percentage point of target for 0.5 s.
-A point's flow is the rise of the meter's measured value across a window of
-settled readings, divided by the time between the meter's replies, because
-the instantaneous flow can lag by seconds (see the
+A window's volume flow is the rise of the meter's measured value across
+settled readings, divided by the time between the meter's replies. A point
+takes the window's mean instantaneous flow when that reading moved less than
+0.05 L/min between the window's halves and lies within the volume flow's
+resolution, because it scatters less than reply times, and the volume flow
+otherwise, because the instantaneous flow can lag by seconds (see the
 [K24 notes](k24/README.md#bench-behaviour)). Windows last 4 s for flat or
 stopped flow, 5 s in changing regions and 7 s on steep transitions, and a
 4 s window that finds a new flow grows to 7 s. A window counts when its
 feedback spread is at most 40 raw counts, the K24 clock ticked, and the
 flows over its two halves agree within 5 % of the lower or 0.02 L/min,
-whichever is larger, plus, for each half, one 3.1 mL pulse and 0.05 s of
-jitter at each of its two replies. At 0 % the measured value must not rise and the
+whichever is larger, plus, for each half, one 3.1 mL pulse and 0.1 s of
+jitter at each of its two replies, which is also the volume flow's resolution. At 0 % the measured value must not rise and the
 instantaneous flow must read 0. An unstable window can be skipped if the
 valve position and meter are trustworthy, but not at preflight, the
 opening proof point, the turn or closure. A lost meter, a falling total or

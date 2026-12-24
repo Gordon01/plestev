@@ -70,7 +70,16 @@ standard deviation of 0.18 L/min, against 0.06 L/min for the mean
 instantaneous flow over the same samples; a least-squares slope over each
 window's samples brought it to 0.13 L/min. So at steady high flow the
 instantaneous flow is the quieter reading, and the measured value is the
-unbiased one while flow changes.
+unbiased one while flow changes. Single reply times strayed up to 0.08 s
+from a straight-line fit of the measured value against them. A lagging
+reading is still moving: across the eighth run's windows the late half's
+mean reading differed from the early half's by at most 0.025 L/min where the
+flow was steady, and by 0.066–0.26 L/min where the reading lagged the
+measured value. `calibrate` therefore reports the mean instantaneous flow
+when it moved at most 0.05 L/min between halves and the measured value's
+rate confirms it within one pulse and 0.1 s at each end. Replayed on the
+eighth run, 38 of its 55 windows qualify, the plateau scatter falls to
+0.06 L/min and both passes find a plateau.
 
 The meter does not answer reads of more than 25 registers, so the client reads
 `0x0000-0x0016` and `0x0017-0x0019` separately. An unanswered request can stall

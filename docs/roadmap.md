@@ -44,9 +44,11 @@ matters and what it is waiting for.
    [`valve-71.toml`](a20/calibrations/valve-71.toml), with its largest
    hysteresis, 0.79 L/min, in the steep range. Timing noise of about
    ±0.3 L/min on the plateau kept it from finding a plateau, so its table
-   reaches full open at 100 % demand. Still to do: make the windows or the
-   plateau test tolerate that noise, for example with a least-squares slope
-   or a tolerance from each point's resolution, and re-run. Service loading
+   reaches full open at 100 % demand. Points now take the meter's mean
+   instantaneous flow when it holds still and the measured value confirms
+   it, which finds a
+   plateau on a replay of that run. Still to do: re-run to confirm it on the
+   bench and replace the calibration. Service loading
    of calibration data remains separate work.
 4. **Valve restarts.** The bench valve's controller
    [restarts](a20/README.md#restarts) at more than half of its reversals, but

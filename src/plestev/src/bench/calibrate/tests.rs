@@ -382,13 +382,14 @@ fn feedback_jitter_and_a_lagging_flow_reading_do_not_hide_steady_volume_flow() {
     let (early, late) = steady_halves(&window).unwrap();
     assert!((early - 4.08).abs() < 1e-9 && (late - 4.08).abs() < 1e-9);
     assert!((rate_lpm(window[0], window[5]) - 4.08).abs() < 1e-9);
+    assert!((WindowFlow::of(&window).lpm() - 4.08).abs() < 1e-9);
 
     window[5].feedback = 2050;
     assert_eq!(steady_halves(&window), None);
 
     let mut window = creeping_window();
-    window[5].meter.measured_liters += 0.04;
-    window[4].meter.measured_liters += 0.02;
+    window[5].meter.measured_liters += 0.08;
+    window[4].meter.measured_liters += 0.04;
     assert_eq!(steady_halves(&window), None);
 
     let mut window = creeping_window();
@@ -535,4 +536,23 @@ async fn wrong_branch_aborts_at_proof_point_with_only_raw_data() {
     fs::remove_file(base.with_extension("csv")).unwrap();
     assert!(trace.contains(",opening,settled,5,"));
     assert!(!trace.contains(",10,1000,"));
+}
+
+#[test]
+fn a_window_reports_the_flow_reading_only_once_it_holds_still_and_the_volume_confirms_it() {
+    let mut window = creeping_window();
+    for sample in &mut window {
+        sample.meter.flow_lpm = 4.08;
+    }
+    window[5].at += 0.2;
+    let flow = WindowFlow::of(&window);
+    assert!((flow.volume_lpm - 3.886).abs() < 0.001);
+    assert!((flow.lpm() - 4.08).abs() < 1e-9);
+
+    for (sample, index) in window.iter_mut().zip(0..) {
+        sample.meter.flow_lpm = 4.0 + 0.04 * f64::from(index);
+    }
+    let flow = WindowFlow::of(&window);
+    assert!((flow.reading_lpm - flow.volume_lpm).abs() <= resolution_lpm(3.886, 4.2));
+    assert_eq!(flow.lpm(), flow.volume_lpm);
 }

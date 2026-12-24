@@ -17,9 +17,9 @@ and are never treated as a physical outlet.
 
 ## Documentation
 
-- Workspace crates: [`plestev`](docs/plestev/README.md),
-  [`plestev-devices`](docs/plestev-devices/README.md), and
-  [`plestev-sim`](docs/plestev-sim/README.md)
+- Workspace crates: [`plestev`](src/plestev/README.md),
+  [`plestev-devices`](src/plestev-devices/README.md), and
+  [`plestev-sim`](src/plestev-sim/README.md)
 - [Hardware inventory and logical topology](docs/hardware.md)
 - [K24 flowmeter](docs/k24/README.md) and [A20-485 valve](docs/a20/README.md):
   datasheets, the registers Plestev uses, bench quirks and how the simulator

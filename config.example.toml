@@ -21,6 +21,7 @@ capacity_lpm = 16.0
 # Omitted settings are left alone. The bench values below keep a quiet bus between the valve's
 # and the meter's replies; see docs/gateway/README.md.
 # [gateway]
+# model = "waveshare"
 # host = "192.168.1.200"
 # device_id = "28-82-C7-34-23-DE"
 #

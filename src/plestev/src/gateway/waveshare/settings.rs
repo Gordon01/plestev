@@ -5,13 +5,16 @@ use std::{fmt, net::SocketAddr, num::NonZeroU16, str::FromStr};
 
 use clap::Args;
 use plestev_devices::gateway::{
-    Baud, Block, BusIdleRequired, DataBits, DeviceId, Mode, ModeError, MultiHostWait, Name, Parity,
-    Protocol, StopBits,
+    DataBits, StopBits,
+    waveshare::{
+        Baud, Block, BusIdleRequired, DeviceId, Mode, ModeError, MultiHostWait, Name, Parity,
+        Protocol,
+    },
 };
 use serde::{Deserialize, Deserializer, de};
 use thiserror::Error;
 
-/// A serial gateway to bring to its settings when the service starts.
+/// A Waveshare gateway to bring to its settings when the service starts.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayConfig {

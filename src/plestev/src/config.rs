@@ -186,13 +186,7 @@ impl ServiceConfig {
             bail!("simulator capacity must be between 0.1 and 100 L/min");
         }
         if let Some(gateway) = &self.gateway {
-            if gateway.host.trim().is_empty() {
-                bail!("gateway host must not be empty");
-            }
-            gateway
-                .settings
-                .check()
-                .context("invalid gateway settings")?;
+            gateway.check()?;
         }
 
         let mut ids = HashSet::with_capacity(self.outlets.len());
@@ -309,7 +303,7 @@ fn default_installation_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plestev_devices::gateway::{Mode, Parity};
+    use plestev_devices::gateway::waveshare::{Mode, Parity};
 
     fn config() -> ServiceConfig {
         ServiceConfig {
@@ -389,6 +383,7 @@ max_run_seconds = 900
         let loaded = load(
             r#"
 [gateway]
+model = "waveshare"
 host = "192.168.1.200"
 device_id = "28-82-C7-34-23-DE"
 
@@ -399,29 +394,38 @@ multi_host_wait_ms = 288
 "#,
         )
         .unwrap();
-        let gateway = loaded.gateway.unwrap();
+        let Some(GatewayConfig::Waveshare(gateway)) = loaded.gateway else {
+            panic!("not a Waveshare gateway");
+        };
         assert_eq!(gateway.device_id.unwrap().to_string(), "28-82-C7-34-23-DE");
         assert_eq!(gateway.settings.parity, Some(Parity::Even));
         assert_eq!(gateway.settings.mode, Some(Mode::MultiHost));
         assert!(load("").unwrap().gateway.is_none());
-        let wait_only =
-            load("[gateway]\nhost = \"gw\"\n[gateway.settings]\nmulti_host_wait_ms = 512")
-                .unwrap()
-                .gateway
-                .unwrap();
-        assert_eq!(wait_only.settings.multi_host_wait_ms.unwrap().ms(), 512);
+        let wait_only = load(
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n\
+             [gateway.settings]\nmulti_host_wait_ms = 512",
+        )
+        .unwrap()
+        .gateway;
+        assert!(matches!(
+            wait_only,
+            Some(GatewayConfig::Waveshare(config))
+                if config.settings.multi_host_wait_ms.unwrap().ms() == 512
+        ));
 
         for bad in [
-            "[gateway]\nhost = \"\"",
-            "[gateway]\nhost = \"gw\"\nport = 1092",
-            "[gateway]\nhost = \"gw\"\ndevice_id = \"28-82\"",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nspeed = 9600",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nparity = \"evn\"",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nbaud = 9601",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nmodbus_port = 0",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nname = \"much too long\"",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nmulti_host_wait_ms = 9000",
-            "[gateway]\nhost = \"gw\"\n[gateway.settings]\nmode = \"simple\"\nmulti_host_wait_ms = 512",
+            "[gateway]\nhost = \"gw\"",
+            "[gateway]\nmodel = \"zlan\"\nhost = \"gw\"",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"\"",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\nport = 1092",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\ndevice_id = \"28-82\"",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nspeed = 9600",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nparity = \"evn\"",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nbaud = 9601",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nmodbus_port = 0",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nname = \"much too long\"",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nmulti_host_wait_ms = 9000",
+            "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nmode = \"simple\"\nmulti_host_wait_ms = 512",
         ] {
             assert!(load(bad).is_err(), "{bad}");
         }

@@ -5,12 +5,12 @@ matters and what it is waiting for.
 
 ## Gateway
 
-1. **Configuration tool.** `plestev gateway` and the service's `[gateway]`
+1. **Configuration tool.** `plestev gateway waveshare` and the service's `[gateway]`
    section read and apply the serial and Modbus settings. A reversible name
    change was verified on the bench before writes were confirmed by reading
    the block back; that read-back path has run only against the simulator and
    as `--dry-run` on the bench, so check the next real change with
-   `plestev gateway show`. A [capture of Vircom](gateway/README.md#configuration)
+   `plestev gateway waveshare show`. A [capture of Vircom](gateway/README.md#configuration)
    showed nothing Plestev's packets need to copy. Still to do: decide whether
    to manage network settings.
 

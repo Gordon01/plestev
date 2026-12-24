@@ -35,7 +35,7 @@ it enforces a quiet time on the bus (multi-host mode, 200 ms bus idle time).
 Each request then takes 150–450 ms, so keep the default 1 s `--io-timeout-ms`.
 `plestev probe --valve 71 --flowmeter 51` and
 `plestev valve watch --unit 71 --flowmeter 51` check both units together.
-If replies stop, the gateway's byte counters in `plestev gateway show` tell a
+If replies stop, the gateway's byte counters in `plestev gateway waveshare show` tell a
 silent device from a lost request. See the
 [rules for bench use](gateway/README.md#rules-for-bench-use).
 

@@ -571,44 +571,61 @@ impl ServiceConfig {
         Ok(())
     }
 
-    pub(crate) fn calibration_limits(
-        &self,
-        endpoint: &Endpoint,
-        valve: u8,
-        flowmeter: u8,
-    ) -> Result<CalibrationLimits> {
-        let matching_gateway = |gateway_id: &str| {
-            self.gateways
-                .iter()
-                .find(|gateway| gateway.id == gateway_id && &gateway.modbus_endpoint == endpoint)
-        };
-        for branch in &self.branches {
-            let branch_valve = self
-                .valves
-                .iter()
-                .find(|item| item.id == branch.valve)
-                .context("validated branch valve disappeared")?;
-            let branch_meter = self
-                .flowmeters
-                .iter()
-                .find(|item| item.id == branch.flowmeter)
-                .context("validated branch flowmeter disappeared")?;
-            if matching_gateway(&branch_valve.gateway).is_none()
-                || matching_gateway(&branch_meter.gateway).is_none()
-            {
-                continue;
-            }
-            if branch_valve.unit == valve && branch_meter.unit == flowmeter {
-                return Ok(branch.calibration_limits);
-            }
-            ensure!(
-                ![branch_valve.unit, branch_meter.unit].contains(&valve)
-                    && ![branch_valve.unit, branch_meter.unit].contains(&flowmeter),
-                "valve {valve} and flowmeter {flowmeter} conflict with a configured pair on this endpoint"
-            );
-        }
-        Ok(CalibrationLimits::default())
+    /// The configured valve with this ID, and where to reach it.
+    pub(crate) fn locate_valve(&self, id: &str) -> Result<Located> {
+        let valve = self
+            .valves
+            .iter()
+            .find(|valve| valve.id == id)
+            .with_context(|| format!("no valve {id} in the configuration"))?;
+        self.locate(valve.unit, &valve.gateway)
     }
+
+    /// The configured branch with this ID: where to reach its valve and flowmeter, which may
+    /// sit behind different gateways, and its calibration limits.
+    pub(crate) fn locate_branch(&self, id: &str) -> Result<LocatedBranch> {
+        let branch = self
+            .branches
+            .iter()
+            .find(|branch| branch.id == id)
+            .with_context(|| format!("no branch {id} in the configuration"))?;
+        let meter = self
+            .flowmeters
+            .iter()
+            .find(|meter| meter.id == branch.flowmeter)
+            .context("validated branch flowmeter disappeared")?;
+        Ok(LocatedBranch {
+            valve: self.locate_valve(&branch.valve)?,
+            flowmeter: self.locate(meter.unit, &meter.gateway)?,
+            calibration_limits: branch.calibration_limits,
+        })
+    }
+
+    fn locate(&self, unit: u8, gateway: &str) -> Result<Located> {
+        let gateway = self
+            .gateways
+            .iter()
+            .find(|item| item.id == gateway)
+            .context("validated device gateway disappeared")?;
+        Ok(Located {
+            unit,
+            endpoint: gateway.modbus_endpoint.clone(),
+        })
+    }
+}
+
+/// A configured device's unit ID and its gateway's Modbus endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Located {
+    pub unit: u8,
+    pub endpoint: Endpoint,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LocatedBranch {
+    pub valve: Located,
+    pub flowmeter: Located,
+    pub calibration_limits: CalibrationLimits,
 }
 
 pub fn validate_id(id: &str) -> Result<()> {
@@ -793,73 +810,41 @@ max_run_seconds = 60
         assert_eq!(config.valves.len(), 2);
         assert_eq!(config.flowmeters.len(), 2);
         assert_eq!(config.branches.len(), 2);
-        let hot = config
-            .branches
-            .iter()
-            .find(|branch| branch.id == "shower-hot")
-            .unwrap();
-        let hot_valve = config
-            .valves
-            .iter()
-            .find(|valve| valve.id == hot.valve)
-            .unwrap();
-        let hot_meter = config
-            .flowmeters
-            .iter()
-            .find(|meter| meter.id == hot.flowmeter)
-            .unwrap();
-        assert_eq!(
-            (
-                hot_valve.unit,
-                hot_valve.nominal_diameter_mm,
-                hot_valve.v_port_angle_degrees,
-                hot_meter.unit,
-                hot_valve.gateway.as_str(),
-                hot_meter.gateway.as_str(),
-            ),
-            (70, 20, 30, 50, "dr134", "dr134")
-        );
-        assert_eq!(hot.calibration_limits.max_percent, Some(100));
-        assert_eq!(hot.calibration_limits.max_flow_lpm, Some(15.0));
-        assert_eq!(hot.calibration_limits.max_seconds, Some(900));
-        let cold = config
-            .branches
-            .iter()
-            .find(|branch| branch.id == "shower-cold")
-            .unwrap();
-        let cold_valve = config
-            .valves
-            .iter()
-            .find(|valve| valve.id == cold.valve)
-            .unwrap();
-        let cold_meter = config
-            .flowmeters
-            .iter()
-            .find(|meter| meter.id == cold.flowmeter)
-            .unwrap();
-        assert_eq!(
-            (
-                cold_valve.unit,
-                cold_valve.nominal_diameter_mm,
-                cold_valve.v_port_angle_degrees,
-                cold_meter.unit,
-                cold_valve.gateway.as_str(),
-                cold_meter.gateway.as_str(),
-            ),
-            (71, 25, 30, 51, "waveshare", "waveshare")
-        );
-        assert_eq!(cold.calibration_limits.max_percent, Some(100));
-        assert_eq!(cold.calibration_limits.max_flow_lpm, Some(15.0));
-        assert_eq!(cold.calibration_limits.max_seconds, Some(900));
-        assert_eq!(
-            config
+        let endpoint = |host: &str| net::modbus_endpoint(host).unwrap();
+        let (waveshare, dr134) = (endpoint("192.168.1.200"), endpoint("192.168.1.112"));
+        for (branch, valve, meter) in [("shower-hot", 70, 50), ("shower-cold", 71, 51)] {
+            let located = config.locate_branch(branch).unwrap();
+            assert_eq!(
+                (located.valve, located.flowmeter),
+                (
+                    Located {
+                        unit: valve,
+                        endpoint: waveshare.clone()
+                    },
+                    Located {
+                        unit: meter,
+                        endpoint: dr134.clone()
+                    }
+                ),
+                "{branch}"
+            );
+            let limits = located.calibration_limits;
+            assert_eq!(
+                (limits.max_percent, limits.max_flow_lpm, limits.max_seconds),
+                (Some(100), Some(15.0), Some(900))
+            );
+        }
+        assert!(config.locate_branch("shower").is_err());
+        assert!(config.locate_valve("valve-72").is_err());
+        let geometry = |unit| {
+            let valve = config
                 .valves
                 .iter()
-                .find(|valve| valve.unit == 70)
-                .unwrap()
-                .nominal_diameter_mm,
-            20
-        );
+                .find(|valve| valve.unit == unit)
+                .unwrap();
+            (valve.nominal_diameter_mm, valve.v_port_angle_degrees)
+        };
+        assert_eq!((geometry(70), geometry(71)), ((20, 30), (25, 30)));
         assert_eq!(
             config
                 .valves
@@ -895,7 +880,7 @@ max_run_seconds = 60
         config.branches[0].flowmeter = "missing".to_owned();
         assert!(config.validate().is_err());
         let mut config = ServiceConfig::from_toml(include_str!("../../../config.toml")).unwrap();
-        config.valves[0].unit = config.flowmeters[0].unit;
+        config.valves[1].unit = config.valves[0].unit;
         assert!(config.validate().is_err());
     }
 }

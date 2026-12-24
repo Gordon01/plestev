@@ -16,13 +16,14 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use plestev_devices::{a20, k24};
+use plestev_sim::Simulator;
 use thiserror::Error;
 use tokio::time::{self, Instant};
 
-use super::{Bus, MoveOptions, Resends, Session, Settlement, Unanswered, ticker};
+use super::{Buses, MoveOptions, Resends, Session, Settlement, Unanswered, resolve, ticker};
 use crate::config::{CALIBRATION_STEP as STEP, MIN_CALIBRATION_FLOW_LPM as MIN_FLOW_LPM};
 pub use args::Args;
-use args::Settings;
+use args::{Endpoints, Settings};
 use curve::{Calibration, Point};
 use output::{Output, PublishMode};
 
@@ -62,6 +63,17 @@ pub(super) async fn run(args: Args, config: Option<&Path>) -> Result<()> {
     run_in(args, config, Path::new("docs/a20/calibrations")).await
 }
 
+/// The buses for a live run, or for the simulator, which is kept alive alongside.
+async fn open(endpoints: Option<&Endpoints>) -> Result<(Buses, Option<Simulator>)> {
+    let Some(endpoints) = endpoints else {
+        let Session { bus, _simulator } = Session::simulated(IO_TIMEOUT).await?;
+        return Ok((Buses::shared(bus), _simulator));
+    };
+    let valve = resolve(&endpoints.valve).await?;
+    let flowmeter = resolve(&endpoints.flowmeter).await?;
+    Ok((Buses::new(valve, flowmeter, IO_TIMEOUT), None))
+}
+
 fn progress(message: fmt::Arguments<'_>) {
     if let Err(error) = writeln!(io::stderr().lock(), "{message}") {
         tracing::error!(%error, "could not write calibration progress");
@@ -69,7 +81,7 @@ fn progress(message: fmt::Arguments<'_>) {
 }
 
 async fn run_in(args: Args, config: Option<&Path>, root: &Path) -> Result<()> {
-    let settings = args.settings(config)?;
+    let (settings, endpoints) = args.settings(config)?;
     let publish_mode = if args.replace {
         PublishMode::Replace
     } else {
@@ -91,25 +103,15 @@ async fn run_in(args: Args, config: Option<&Path>, root: &Path) -> Result<()> {
         settings.max_percent, settings.flow_by_percent, settings.max_flow_lpm, settings.max_seconds
     ));
     let started = Instant::now();
-    let opened = match &args.endpoint {
-        Some(endpoint) => Session::live(endpoint, IO_TIMEOUT).await,
-        None => Session::simulated(IO_TIMEOUT).await,
-    };
-    let mut session = match opened {
-        Ok(session) => session,
+    let mut rig = match open(endpoints.as_ref()).await {
+        Ok(rig) => rig,
         Err(error) => {
             writeln!(file, "{CSV_HEADER}")?;
             event_on_failure(&mut file, settings, started, "connect_failed", &error);
             return Err(error);
         }
     };
-    let points = acquire(
-        &mut session.bus,
-        settings,
-        &mut file,
-        tokio::signal::ctrl_c(),
-    )
-    .await?;
+    let points = acquire(&mut rig.0, settings, &mut file, tokio::signal::ctrl_c()).await?;
     progress(format_args!(
         "Valve closed and flow stopped. Fitting the opening and closing measurements."
     ));
@@ -166,7 +168,7 @@ enum Stop {
 }
 
 struct Sweep<'a> {
-    bus: &'a mut Bus,
+    buses: &'a mut Buses,
     settings: Settings,
     csv: &'a mut dyn Write,
     started: Instant,
@@ -232,14 +234,14 @@ fn event_on_failure(
 }
 
 async fn acquire(
-    bus: &mut Bus,
+    buses: &mut Buses,
     settings: Settings,
     csv: &mut dyn Write,
     interrupt: impl Future<Output = std::io::Result<()>>,
 ) -> Result<Vec<Point>> {
     writeln!(csv, "{CSV_HEADER}")?;
     let mut sweep = Sweep {
-        bus,
+        buses,
         settings,
         csv,
         started: Instant::now(),
@@ -274,7 +276,7 @@ async fn acquire(
         ));
         // Cancellation may have left a request half-read. Never depend on its connection,
         // the original deadline or a functioning CSV writer to send the emergency close.
-        *sweep.bus = Bus::new(sweep.bus.endpoint(), IO_TIMEOUT);
+        sweep.buses.reconnect(IO_TIMEOUT);
         sweep.previous = None;
         let close = time::timeout(
             CLOSE_LIMIT,
@@ -433,7 +435,11 @@ impl Sweep<'_> {
     async fn send_target(&mut self, percent: u8, direction: Direction, target: u16) -> Result<()> {
         let step = Some((direction, percent));
         self.record_event(step, "write_target", &target.to_string())?;
-        let result = self.bus.set_valve_target(self.settings.valve, target).await;
+        let result = self
+            .buses
+            .valve
+            .set_valve_target(self.settings.valve, target)
+            .await;
         if target == 0
             && let Err(error) = &result
             && ambiguous_write(error)
@@ -443,7 +449,12 @@ impl Sweep<'_> {
                 error = format_args!("{error:#}"),
                 "zero write acknowledgement failed; retrying on a new connection"
             );
-            if let Err(error) = self.bus.set_valve_target(self.settings.valve, 0).await {
+            if let Err(error) = self
+                .buses
+                .valve
+                .set_valve_target(self.settings.valve, 0)
+                .await
+            {
                 if !ambiguous_write(&error) {
                     return Err(error);
                 }
@@ -497,7 +508,7 @@ impl Sweep<'_> {
                 )?;
                 return Err(error.into());
             }
-            let read = self.bus.read_valve(self.settings.valve).await;
+            let read = self.buses.valve.read_valve(self.settings.valve).await;
             if let Err(error) = &read {
                 self.record_event(
                     Some((direction, percent)),
@@ -512,7 +523,11 @@ impl Sweep<'_> {
                 Some(read?)
             };
             let valve_s = self.started.elapsed().as_secs_f64();
-            let meter = self.bus.read_flowmeter(self.settings.flowmeter).await;
+            let meter = self
+                .buses
+                .meter()
+                .read_flowmeter(self.settings.flowmeter)
+                .await;
             let flow_s = self.started.elapsed().as_secs_f64();
             let restarted = self.armed && valve.is_some_and(|v| v.target == a20::UNSET_TARGET);
             let settled = !restarted
@@ -582,7 +597,7 @@ impl Sweep<'_> {
                 deadline = Instant::now() + MOTION.timeout;
                 self.record_event(Some((direction, percent)), "resend", &target.to_string())?;
                 resends
-                    .resend(self.bus, self.settings.valve, target)
+                    .resend(&mut self.buses.valve, self.settings.valve, target)
                     .await?;
             }
             let Some(valve) = valve.filter(|_| settled) else {

@@ -1,20 +1,30 @@
 # Hardware bench
 
-The `plestev` subcommands talk to real A20-485 valves and K24 meters through a
-Modbus TCP gateway, outside the control loop. Use `--endpoint HOST[:PORT]` or
-`PLESTEV_ENDPOINT`; the port defaults to 502, and an IPv6 address with a port
-needs brackets (`[::1]:502`). To try them without hardware, use `--simulate`
-instead.
+The `plestev` subcommands talk to real A20-485 valves and K24 meters through
+Modbus TCP gateways, outside the control loop. To try them without hardware,
+use `--simulate` instead.
+
+The raw commands `probe`, `read` and `write` address one bus. Use
+`--endpoint HOST[:PORT]` or `PLESTEV_ENDPOINT`; the port defaults to 502, and
+an IPv6 address with a port needs brackets (`[::1]:502`). The bench valves
+are on the Waveshare and the meters on the DR134:
 
 ```sh
-export PLESTEV_ENDPOINT=192.168.1.200
-plestev probe --valve 71                       # decode every known register
-plestev probe --flowmeter 51
-plestev read --unit 51 --address 0x17 --count 3
-plestev valve watch --unit 71 --samples 10     # sample without writing
-plestev valve move --unit 71 --to 25 --csv move.csv
+export PLESTEV_ENDPOINT=192.168.1.200          # Waveshare: valves
+plestev probe --valve 70 --valve 71            # decode every known register
 plestev write --unit 71 --address 0x10 --multiple 0
+plestev --config ./config.toml valve watch --valve valve-71 --samples 10
+plestev --config ./config.toml valve move --branch shower-cold --to 25 --csv move.csv
+export PLESTEV_ENDPOINT=192.168.1.112          # DR134: meters
+plestev probe --flowmeter 50 --flowmeter 51
+plestev read --unit 51 --address 0x17 --count 3
 ```
+
+`valve move` and `valve watch` take their devices from the
+[configuration](../config.toml), which is `/etc/plestev/config.toml` unless
+`--config` selects another file. `--branch` picks a branch's valve, and
+samples its meter through the meter's own gateway. `--valve` picks a valve
+alone. A valve and meter behind the same gateway share one connection.
 
 The `gateway waveshare` and `gateway dr134` subcommands show and set up the
 serial gateways; see the [Waveshare](gateway/README.md#configuration) and
@@ -28,15 +38,15 @@ again; its last line says how many re-sends it took. `--timeout` counts from
 the last send. A valve read that goes unanswered is skipped, without a CSV
 row, and read again; a third in a row stops the move. In its CSV,
 `elapsed_s` counts from sending the target to the valve reading; the flow is
-read straight after it. `write` uses function 06 for a single value unless
+read straight after it, from the branch's meter. `write` uses function 06 for a single value unless
 `--multiple` is given, and the A20-485 needs `--multiple`.
 
-The bench gateway serves alternating requests to the valve and the meter once
-it enforces a quiet time on the bus (multi-host mode, 200 ms bus idle time).
-Each request then takes 150–450 ms, so keep the default 1 s `--io-timeout-ms`.
-`plestev probe --valve 71 --flowmeter 51` and
-`plestev valve watch --unit 71 --flowmeter 51` check both units together.
-If replies stop, the gateway's byte counters in `plestev gateway waveshare show` tell a
+When a valve and a meter shared the Waveshare's bus, the gateway served
+alternating requests to them once it enforced a quiet time on the bus
+(multi-host mode, 200 ms bus idle time). Each request then took 150–450 ms,
+so keep the default 1 s `--io-timeout-ms`.
+`plestev --config ./config.toml valve watch --branch shower-cold` checks a
+branch's valve and meter together. If replies stop, the gateway's byte counters in `plestev gateway waveshare show` tell a
 silent device from a lost request. See the
 [rules for bench use](gateway/README.md#rules-for-bench-use).
 
@@ -47,7 +57,7 @@ It does not check the meter's absolute accuracy or configure the service.
 Try the simulated cold branch first:
 
 ```sh
-plestev calibrate --simulate --valve 129 --flowmeter 3
+plestev calibrate --simulate
 ```
 
 The simulator sweeps from 0 to 100 % and back, visiting the turn once and
@@ -143,19 +153,17 @@ away from 58–65 % scattered with a standard deviation of 0.03 L/min, against
 commands 6797 counts, about 68 %. Its largest hysteresis, 0.66 L/min, again
 sits at 23 %.
 
-Unlike other bench commands, calibration ignores `PLESTEV_ENDPOINT`. A live
-run requires `--live` to confirm these conditions, an explicit `--endpoint`,
-and both unit IDs. With a matching physical branch in the installation
-[configuration](../config.toml), the command is:
+Calibration ignores `PLESTEV_ENDPOINT`. A live run requires `--live` to
+confirm these conditions and a `--branch` from the installation
+[configuration](../config.toml). The branch's valve and meter are reached
+through their own gateways, and the branch's limits apply:
 
 ```sh
-plestev --config ./config.toml calibrate --live --endpoint 192.168.1.200:502 \
-  --valve 71 --flowmeter 51
+plestev --config ./config.toml calibrate --live --branch shower-cold
 ```
 
-The endpoint, valve and meter must all match to use the branch's limits.
-The usual `/etc/plestev/config.toml` is used when present unless `--config`
-selects another file. Supply any missing limits explicitly. Flags may
+The usual `/etc/plestev/config.toml` is used unless `--config` selects
+another file. Supply any limits the branch lacks explicitly. Flags may
 tighten configured limits but cannot raise them.
 
 - `--max-percent` caps the requested opening. `--flow-by` is the opening
@@ -278,11 +286,11 @@ success. A run that fails before publication leaves the old TOML in place.
 Use separate working directories for benches that reuse valve IDs on
 different Modbus endpoints: the live filename is keyed by valve ID alone.
 
-Without a configured branch, pass the opening cap, flow trip and runtime
-cutoff yourself:
+For a branch without configured limits, pass the opening cap, flow trip and
+runtime cutoff yourself:
 
 ```sh
-plestev calibrate --live --endpoint 192.168.1.200:502 --valve 71 --flowmeter 51 \
+plestev --config ./config.toml calibrate --live --branch shower-cold \
   --max-percent 100 --max-flow-lpm 15 --max-seconds 900
 ```
 

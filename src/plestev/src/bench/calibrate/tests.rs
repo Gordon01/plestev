@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{self, Instant};
 
+use crate::bench::Buses;
 use crate::modbus::{Bus, DeviceException, NoReply};
 
 use super::args::{Args, Settings};
@@ -24,11 +25,7 @@ use super::{
 };
 
 fn parse(options: &[&str]) -> Result<Args, clap::Error> {
-    Args::try_parse_from(
-        ["calibrate", "--valve", "129", "--flowmeter", "3"]
-            .into_iter()
-            .chain(options.iter().copied()),
-    )
+    Args::try_parse_from(std::iter::once("calibrate").chain(options.iter().copied()))
 }
 
 struct TestDir(PathBuf);
@@ -67,13 +64,20 @@ max_flow_lpm = 6.0
 max_run_seconds = 180
 "#;
 
-fn configured_pair(endpoint: &str, valve: u8, meter: u8, limits: &str) -> String {
+/// A branch whose valve and flowmeter sit behind gateways at these endpoints.
+fn configured_pair(
+    (valve_endpoint, meter_endpoint): (&str, &str),
+    valve: u8,
+    meter: u8,
+    limits: &str,
+) -> String {
     format!(
         "{TEST_CONFIG}\n\
-        [[gateways]]\nid = \"bench\"\nmodbus_endpoint = \"{endpoint}\"\nmanage = false\n\
-        [[valves]]\nid = \"valve-{valve}\"\ngateway = \"bench\"\nunit = {valve}\n\
+        [[gateways]]\nid = \"valves\"\nmodbus_endpoint = \"{valve_endpoint}\"\nmanage = false\n\
+        [[gateways]]\nid = \"meters\"\nmodbus_endpoint = \"{meter_endpoint}\"\nmanage = false\n\
+        [[valves]]\nid = \"valve-{valve}\"\ngateway = \"valves\"\nunit = {valve}\n\
         nominal_diameter_mm = 20\nv_port_angle_degrees = 30\n\
-        [[flowmeters]]\nid = \"flowmeter-{meter}\"\ngateway = \"bench\"\nunit = {meter}\n\
+        [[flowmeters]]\nid = \"flowmeter-{meter}\"\ngateway = \"meters\"\nunit = {meter}\n\
         [[branches]]\nid = \"bench-branch\"\nvalve = \"valve-{valve}\"\nflowmeter = \"flowmeter-{meter}\"\n\
         [branches.calibration_limits]\n{limits}"
     )
@@ -83,9 +87,13 @@ fn configured_pair(endpoint: &str, valve: u8, meter: u8, limits: &str) -> String
 fn live_requires_explicit_authorization_and_bounded_limits() {
     let dir = TestDir::new("limits");
     let config = dir.0.join("config.toml");
-    fs::write(&config, TEST_CONFIG).unwrap();
-    let settings = |flags: &[&str]| parse(flags).unwrap().settings(Some(&config));
-    let live = ["--live", "--endpoint", "127.0.0.1"];
+    let bench = ("127.0.0.1", "127.0.0.1");
+    fs::write(&config, configured_pair(bench, 129, 3, "")).unwrap();
+    let settings = |flags: &[&str]| {
+        let (settings, _) = parse(flags).unwrap().settings(Some(&config))?;
+        anyhow::Ok(settings)
+    };
+    let live = ["--live", "--branch", "bench-branch"];
     assert!(parse(&[]).is_err());
     assert!(parse(&live[1..]).is_err());
     assert!(settings(&live).is_err());
@@ -100,7 +108,7 @@ fn live_requires_explicit_authorization_and_bounded_limits() {
         .is_err()
     );
     assert!(parse(&["--simulate", "--live"]).is_err());
-    assert!(parse(&["--simulate", "--endpoint", "127.0.0.1"]).is_err());
+    assert!(parse(&["--simulate", "--branch", "bench-branch"]).is_err());
     assert!(parse(&["--simulate", "--flow-by", "20"]).is_err());
     for (opening, flow_by, flow_limit, seconds, expected_flow_by) in [
         ("15", "10", "3", "60", Some(10)),
@@ -132,22 +140,10 @@ fn live_requires_explicit_authorization_and_bounded_limits() {
 }
 
 #[test]
-fn live_uses_limits_only_for_the_configured_pair() {
+fn live_takes_the_branch_limits_and_each_device_gateway() {
     let dir = TestDir::new("configured-limits");
     let config = dir.0.join("config.toml");
-    let write = || {
-        fs::write(
-            &config,
-            configured_pair(
-                "bench.local:502",
-                129,
-                3,
-                "max_percent = 15\nmax_flow_lpm = 8.0\nmax_seconds = 60\n",
-            ),
-        )
-        .unwrap();
-    };
-    let flags = ["--live", "--endpoint", "BENCH.LOCAL:502"];
+    let flags = ["--live", "--branch", "bench-branch"];
     let settings = |options: &[&str]| parse(options).unwrap().settings(Some(&config));
     assert_eq!(
         settings(&flags)
@@ -157,41 +153,42 @@ fn live_uses_limits_only_for_the_configured_pair() {
             .kind(),
         io::ErrorKind::NotFound
     );
-    write();
-    let selected = settings(&flags).unwrap();
+    fs::write(
+        &config,
+        configured_pair(
+            ("VALVES.LOCAL", "meters.local:503"),
+            70,
+            50,
+            "max_percent = 15\nmax_flow_lpm = 8.0\nmax_seconds = 60\n",
+        ),
+    )
+    .unwrap();
+    let (selected, endpoints) = settings(&flags).unwrap();
     assert_eq!(
         (
+            selected.valve,
+            selected.flowmeter,
             selected.max_percent,
             selected.flow_by_percent,
             selected.max_flow_lpm,
             selected.max_seconds
         ),
-        (15, 15, 8.0, 60)
+        (70, 50, 15, 15, 8.0, 60)
+    );
+    let endpoints = endpoints.unwrap();
+    assert_eq!(
+        (endpoints.valve.to_string(), endpoints.flowmeter.to_string()),
+        ("valves.local:502".to_owned(), "meters.local:503".to_owned())
     );
     let mut tightened = flags.to_vec();
     tightened.extend(["--max-flow-lpm", "6", "--flow-by", "10"]);
-    let selected = settings(&tightened).unwrap();
+    let (selected, _) = settings(&tightened).unwrap();
     assert_eq!((selected.max_flow_lpm, selected.flow_by_percent), (6.0, 10));
-    let explicit = [
-        "--max-percent",
-        "25",
-        "--max-flow-lpm",
-        "9",
-        "--max-seconds",
-        "90",
-    ];
-    let other_endpoint = ["--live", "--endpoint", "bench.local:503"];
-    let selected = settings(&[other_endpoint.as_slice(), &explicit].concat()).unwrap();
-    assert_eq!((selected.max_percent, selected.flow_by_percent), (25, 20));
-    assert!(settings(&["--live", "--endpoint", "bench.local", "--max-seconds", "61"]).is_err());
-    let mut mismatched = parse(&[flags.as_slice(), &explicit].concat()).unwrap();
-    mismatched.flowmeter = 2;
-    assert!(mismatched.settings(Some(&config)).is_err());
-    mismatched.flowmeter = 129;
-    assert!(mismatched.settings(Some(&config)).is_err());
+    assert!(settings(&[flags.as_slice(), &["--max-seconds", "61"]].concat()).is_err());
+    assert!(settings(&["--live", "--branch", "other-branch"]).is_err());
 }
 
-async fn bench() -> (Simulator, Bus, Settings) {
+async fn bench() -> (Simulator, Buses, Settings) {
     let simulator = Simulator::start_with_valve_speed(
         PlantOptions {
             channels: 1,
@@ -202,8 +199,10 @@ async fn bench() -> (Simulator, Bus, Settings) {
     )
     .await
     .unwrap();
-    let bus = Bus::new(simulator.address(), IO_TIMEOUT);
-    let mut settings = parse(&["--simulate"]).unwrap().settings(None).unwrap();
+    let bus = Buses::shared(Bus::new(simulator.address(), IO_TIMEOUT));
+    let (mut settings, endpoints) = parse(&["--simulate"]).unwrap().settings(None).unwrap();
+    assert!(endpoints.is_none());
+    assert_eq!((settings.valve, settings.flowmeter), (129, 3));
     settings.max_percent = STEP;
     (simulator, bus, settings)
 }
@@ -217,7 +216,7 @@ async fn assert_stopped(bus: &mut Bus) {
 #[tokio::test]
 async fn a_zero_meter_is_not_proof_of_a_closed_valve() {
     let (_simulator, mut bus, mut settings) = bench().await;
-    bus.set_valve_target(129, 467).await.unwrap();
+    bus.valve.set_valve_target(129, 467).await.unwrap();
     settings.flowmeter = 2;
     let error = acquire(&mut bus, settings, &mut Vec::new(), pending())
         .await
@@ -226,7 +225,7 @@ async fn a_zero_meter_is_not_proof_of_a_closed_valve() {
         error.downcast_ref::<Stop>(),
         Some(Stop::NotClosed)
     ));
-    assert_eq!(bus.read_valve(129).await.unwrap().target, 467);
+    assert_eq!(bus.valve.read_valve(129).await.unwrap().target, 467);
 }
 
 #[tokio::test]
@@ -237,36 +236,36 @@ async fn missing_meter_leaves_the_target_unset() {
         .await
         .unwrap_err();
     assert_eq!(error.downcast_ref::<DeviceException>().unwrap().unit, 4);
-    assert_eq!(bus.read_valve(129).await.unwrap().target, a20::UNSET_TARGET);
+    assert_eq!(
+        bus.valve.read_valve(129).await.unwrap().target,
+        a20::UNSET_TARGET
+    );
 }
 
 #[tokio::test]
 async fn minimal_configured_live_command_reaches_read_only_preflight() {
-    let (simulator, mut observer, _) = bench().await;
+    let (
+        simulator,
+        Buses {
+            valve: mut observer,
+            ..
+        },
+        _,
+    ) = bench().await;
     let endpoint = simulator.address().to_string();
     let dir = TestDir::new("live-preflight");
     let config = dir.0.join("bench.toml");
     fs::write(
         &config,
         configured_pair(
-            &endpoint,
+            (&endpoint, &endpoint),
             129,
             4,
             "max_percent = 50\nmax_flow_lpm = 8.0\nmax_seconds = 60\n",
         ),
     )
     .unwrap();
-    let args = Args::try_parse_from([
-        "calibrate",
-        "--live",
-        "--endpoint",
-        &endpoint,
-        "--valve",
-        "129",
-        "--flowmeter",
-        "4",
-    ])
-    .unwrap();
+    let args = parse(&["--live", "--branch", "bench-branch"]).unwrap();
     let root = dir.0.join("docs/a20/calibrations");
     let error = run_in(args, Some(&config), &root).await.unwrap_err();
     assert_eq!(error.downcast_ref::<DeviceException>().unwrap().unit, 4);
@@ -286,10 +285,10 @@ async fn minimal_configured_live_command_reaches_read_only_preflight() {
 #[tokio::test]
 async fn preflight_rejects_stale_zero_and_unset_but_open_feedback() {
     let (_simulator, mut bus, settings) = bench().await;
-    let meter = bus.read_flowmeter(3).await.unwrap();
-    let valve = bus.read_valve(129).await.unwrap();
+    let meter = bus.valve.read_flowmeter(3).await.unwrap();
+    let valve = bus.valve.read_valve(129).await.unwrap();
     let mut sweep = Sweep {
-        bus: &mut bus,
+        buses: &mut bus,
         settings,
         csv: &mut Vec::new(),
         started: Instant::now(),
@@ -340,7 +339,7 @@ async fn capped_sweep_returns_to_zero_and_keeps_the_turn_only_once() {
         .map(|rest| rest.split(';').next().unwrap().parse::<f64>().unwrap());
     assert_eq!(windows.clone().count(), points.len());
     assert!(windows.into_iter().all(|s| s >= SHORT_WINDOW.as_secs_f64()));
-    assert_stopped(&mut bus).await;
+    assert_stopped(&mut bus.valve).await;
 
     let fit = Calibration::fit(settings, &points).unwrap();
     let dir = TestDir::new("capped");
@@ -394,7 +393,7 @@ async fn restarts_and_an_unanswered_read_do_not_stop_the_sweep() {
     let (simulator, mut bus, settings) = bench().await;
     // More restarts in a row at the first opening than the bench valve ever showed.
     simulator.restart_valve_on_reversals(129, 6).unwrap();
-    let mut observer = Bus::new(bus.endpoint(), IO_TIMEOUT);
+    let mut observer = Bus::new(bus.valve.endpoint(), IO_TIMEOUT);
     let mut csv = Vec::new();
     let points = acquire(&mut bus, settings, &mut csv, async {
         wait_for_flow(&mut observer).await;
@@ -416,7 +415,7 @@ async fn restarts_and_an_unanswered_read_do_not_stop_the_sweep() {
     ] {
         assert_eq!(trace.matches(row).count(), count, "{row} in {trace}");
     }
-    assert_stopped(&mut bus).await;
+    assert_stopped(&mut bus.valve).await;
 }
 
 #[tokio::test]
@@ -430,7 +429,10 @@ async fn an_unanswered_read_before_arming_stops_without_a_write() {
         error.downcast_ref::<NoReply>().map(|missing| missing.unit),
         Some(129)
     );
-    assert_eq!(bus.read_valve(129).await.unwrap().target, a20::UNSET_TARGET);
+    assert_eq!(
+        bus.valve.read_valve(129).await.unwrap().target,
+        a20::UNSET_TARGET
+    );
 }
 
 #[tokio::test]
@@ -444,7 +446,7 @@ async fn a_flow_limit_during_motion_forces_a_verified_close() {
         error.downcast_ref::<Stop>(),
         Some(Stop::FlowLimit(_))
     ));
-    assert_stopped(&mut bus).await;
+    assert_stopped(&mut bus.valve).await;
 }
 
 #[tokio::test]
@@ -457,8 +459,8 @@ async fn expired_run_deadline_does_not_cancel_closure() {
         .await
         .unwrap_err();
     assert!(matches!(error.downcast_ref::<Stop>(), Some(Stop::Deadline)));
-    assert!(bus.read_flowmeter(3).await.unwrap().total_liters > 0.0);
-    assert_stopped(&mut bus).await;
+    assert!(bus.valve.read_flowmeter(3).await.unwrap().total_liters > 0.0);
+    assert_stopped(&mut bus.valve).await;
 }
 
 async fn wait_for_flow(observer: &mut Bus) {
@@ -474,7 +476,7 @@ async fn wait_for_flow(observer: &mut Bus) {
 #[tokio::test]
 async fn interrupt_while_open_closes_even_with_a_partial_trace() {
     let (_simulator, mut bus, settings) = bench().await;
-    let mut observer = Bus::new(bus.endpoint(), IO_TIMEOUT);
+    let mut observer = Bus::new(bus.valve.endpoint(), IO_TIMEOUT);
     let mut trace = Vec::new();
     let error = acquire(&mut bus, settings, &mut trace, async {
         wait_for_flow(&mut observer).await;
@@ -492,9 +494,16 @@ async fn interrupt_while_open_closes_even_with_a_partial_trace() {
 
 #[tokio::test]
 async fn mismatched_close_reply_reconnects_and_verifies_stopped() {
-    let (simulator, mut observer, settings) = bench().await;
+    let (
+        simulator,
+        Buses {
+            valve: mut observer,
+            ..
+        },
+        settings,
+    ) = bench().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut bus = Bus::new(listener.local_addr().unwrap(), IO_TIMEOUT);
+    let mut bus = Buses::shared(Bus::new(listener.local_addr().unwrap(), IO_TIMEOUT));
     let endpoint = simulator.address();
     let relay = async move {
         let mut inject = true;
@@ -537,9 +546,16 @@ async fn mismatched_close_reply_reconnects_and_verifies_stopped() {
 
 #[tokio::test]
 async fn a_rising_total_prevents_verified_emergency_closure() {
-    let (simulator, mut observer, settings) = bench().await;
+    let (
+        simulator,
+        Buses {
+            valve: mut observer,
+            ..
+        },
+        settings,
+    ) = bench().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut bus = Bus::new(listener.local_addr().unwrap(), IO_TIMEOUT);
+    let mut bus = Buses::shared(Bus::new(listener.local_addr().unwrap(), IO_TIMEOUT));
     let relay = async {
         let mut closing = false;
         let mut total = 100_u32;
@@ -726,7 +742,7 @@ fn closing_steps_do_not_skip_a_change_on_the_opening_curve() {
 #[tokio::test]
 async fn a_stalled_valve_reports_unverified_closure_after_attempting_zero() {
     let (_simulator, mut bus, settings) = bench().await;
-    let mut observer = Bus::new(bus.endpoint(), IO_TIMEOUT);
+    let mut observer = Bus::new(bus.valve.endpoint(), IO_TIMEOUT);
     let error = acquire(&mut bus, settings, &mut Vec::new(), async {
         wait_for_flow(&mut observer).await;
         observer
@@ -769,17 +785,38 @@ async fn recording_failure_cannot_prevent_closing() {
         error.downcast_ref::<io::Error>().unwrap().kind(),
         io::ErrorKind::StorageFull
     );
-    assert_stopped(&mut bus).await;
+    assert_stopped(&mut bus.valve).await;
 }
 
 #[tokio::test]
 async fn wrong_branch_aborts_at_flow_by_without_replacing_calibration() {
-    let mut args = parse(&["--simulate", "--replace"]).unwrap();
-    args.flowmeter = 2;
+    let (simulator, _, _) = bench().await;
+    let endpoint = simulator.address().to_string();
     let dir = TestDir::new("wrong-branch");
-    let output = dir.0.join("sim-valve-129.toml");
+    let config = dir.0.join("bench.toml");
+    // Valve 129 is the simulator's cold valve; meter 2 measures the hot branch.
+    fs::write(
+        &config,
+        configured_pair(
+            (&endpoint, &endpoint),
+            129,
+            2,
+            "max_percent = 10\nmax_flow_lpm = 8.0\nmax_seconds = 120\n",
+        ),
+    )
+    .unwrap();
+    let args = parse(&[
+        "--live",
+        "--branch",
+        "bench-branch",
+        "--flow-by",
+        "5",
+        "--replace",
+    ])
+    .unwrap();
+    let output = dir.0.join("valve-129.toml");
     fs::write(&output, "previous calibration").unwrap();
-    let error = run_in(args, None, &dir.0).await.unwrap_err();
+    let error = run_in(args, Some(&config), &dir.0).await.unwrap_err();
     assert!(matches!(
         error.downcast_ref::<Stop>(),
         Some(Stop::NoFlow(5))

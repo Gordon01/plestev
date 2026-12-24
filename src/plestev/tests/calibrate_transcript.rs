@@ -21,11 +21,6 @@ impl Bench {
         let root =
             std::env::temp_dir().join(format!("plestev-transcript-{name}-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        fs::write(
-            root.join("config.toml"),
-            include_str!("../../../config.toml"),
-        )
-        .unwrap();
         let calibration_dir = root.join("docs/a20/calibrations");
         fs::create_dir_all(&calibration_dir).unwrap();
         fs::write(
@@ -46,19 +41,29 @@ impl Bench {
         Self { simulator, root }
     }
 
-    async fn calibrate(&self, flowmeter: &str, flow_limit: &str, log: Option<&str>) -> Output {
+    async fn calibrate(&self, flowmeter: u8, flow_limit: &str, log: Option<&str>) -> Output {
+        let address = self.simulator.address();
+        fs::write(
+            self.root.join("config.toml"),
+            format!(
+                "{}\n\
+                [[gateways]]\nid = \"sim\"\nmodbus_endpoint = \"{address}\"\nmanage = false\n\
+                [[valves]]\nid = \"valve-129\"\ngateway = \"sim\"\nunit = 129\n\
+                nominal_diameter_mm = 20\nv_port_angle_degrees = 30\n\
+                [[flowmeters]]\nid = \"flowmeter-sim\"\ngateway = \"sim\"\nunit = {flowmeter}\n\
+                [[branches]]\nid = \"sim-cold\"\nvalve = \"valve-129\"\nflowmeter = \"flowmeter-sim\"\n",
+                include_str!("../../../config.toml"),
+            ),
+        )
+        .unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_plestev"));
         command.current_dir(&self.root).args([
             "calibrate",
             "--live",
-            "--endpoint",
-            &self.simulator.address().to_string(),
             "--config",
             "config.toml",
-            "--valve",
-            "129",
-            "--flowmeter",
-            flowmeter,
+            "--branch",
+            "sim-cold",
             "--max-percent",
             "5",
             "--flow-by",
@@ -103,7 +108,7 @@ impl Drop for Bench {
 async fn success_narrates_the_sweep_and_keeps_recovered_retries_in_the_trace() {
     let bench = Bench::new("success").await;
     bench.simulator.restart_valve_on_reversals(129, 1).unwrap();
-    let output = bench.calibrate("3", "2", None).await;
+    let output = bench.calibrate(3, "2", None).await;
     let transcript = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{transcript}");
     assert!(output.stdout.is_empty());
@@ -150,9 +155,7 @@ async fn success_narrates_the_sweep_and_keeps_recovered_retries_in_the_trace() {
 async fn diagnostics_are_opt_in_and_an_armed_abort_reports_verified_closure() {
     let bench = Bench::new("armed-abort").await;
     bench.simulator.restart_valve_on_reversals(129, 1).unwrap();
-    let output = bench
-        .calibrate("3", "0.4", Some("plestev::bench=info"))
-        .await;
+    let output = bench.calibrate(3, "0.4", Some("plestev::bench=info")).await;
     let transcript = String::from_utf8(output.stderr).unwrap();
     let logs = String::from_utf8(output.stdout).unwrap();
     assert!(!output.status.success());
@@ -172,7 +175,7 @@ async fn diagnostics_are_opt_in_and_an_armed_abort_reports_verified_closure() {
 #[tokio::test]
 async fn preflight_failure_does_not_announce_motion_or_claim_closure() {
     let bench = Bench::new("preflight").await;
-    let output = bench.calibrate("4", "2", None).await;
+    let output = bench.calibrate(4, "2", None).await;
     let transcript = String::from_utf8(output.stderr).unwrap();
     assert!(!output.status.success());
     assert!(transcript.contains("Preflight: "));
@@ -199,7 +202,7 @@ async fn unverified_closure_puts_the_manual_action_first() {
         .await
         .unwrap();
     };
-    let (output, ()) = tokio::join!(bench.calibrate("3", "2", None), fail_valve);
+    let (output, ()) = tokio::join!(bench.calibrate(3, "2", None), fail_valve);
     let transcript = String::from_utf8(output.stderr).unwrap();
     assert!(!output.status.success());
     let (progress, outcome) = transcript.split_once("Error: ").unwrap();

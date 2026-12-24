@@ -546,14 +546,25 @@ mod tests {
             (cli.config, cli.state_dir, cli.command.is_none()),
             (Some(PathBuf::from("/c.toml")), PathBuf::from("/s"), true)
         );
-        let move_to = |target: &[&str]| {
-            let base = ["plestev", "valve", "move", "--simulate", "--unit", "128"];
-            Cli::try_parse_from(base.iter().chain(target))
-        };
-        assert!(move_to(&["--to", "25"]).is_ok());
-        assert!(move_to(&["--raw", "2500"]).is_ok());
-        assert!(move_to(&[]).is_err());
-        assert!(move_to(&["--to", "25", "--raw", "2500"]).is_err());
+        let move_to =
+            |args: &[&str]| Cli::try_parse_from(["plestev", "valve", "move"].iter().chain(args));
+        assert!(move_to(&["--simulate", "--to", "25"]).is_ok());
+        assert!(move_to(&["--branch", "shower-cold", "--raw", "2500"]).is_ok());
+        assert!(move_to(&["--valve", "valve-71", "--to", "25"]).is_ok());
+        assert!(move_to(&["--simulate"]).is_err());
+        assert!(move_to(&["--to", "25"]).is_err());
+        assert!(move_to(&["--simulate", "--to", "25", "--raw", "2500"]).is_err());
+        assert!(
+            move_to(&[
+                "--branch",
+                "shower-cold",
+                "--valve",
+                "valve-71",
+                "--to",
+                "25"
+            ])
+            .is_err()
+        );
 
         let set = |args: &[&str]| {
             let base = ["plestev", "gateway", "waveshare", "set", "--simulate"];
@@ -585,12 +596,8 @@ mod tests {
             "plestev",
             "calibrate",
             "--live",
-            "--endpoint",
-            "bench.local",
-            "--valve",
-            "71",
-            "--flowmeter",
-            "51",
+            "--branch",
+            "shower-cold",
             "--config",
             "bench.toml",
         ])

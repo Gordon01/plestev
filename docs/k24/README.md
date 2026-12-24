@@ -36,7 +36,9 @@ meters accept writes on the R/W registers.
 ## Bench behaviour
 
 The bench meter is unit 51 at 9600 baud, set to litres (unit code 3),
-coefficient 1000 and correction pulse 10000.
+coefficient 1000 and correction pulse 10000. It shared the Waveshare's bus
+with valve 71 for these measurements. Meters 50 and 51 are moving to the
+DR134 behind an [isolated hub](../e810/README.md).
 
 Three registers and a bucket agree on the scales above. During a 172 s hold at
 30 % valve opening, the instantaneous flow read 9.45–9.57 L/min, the measured

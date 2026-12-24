@@ -13,6 +13,8 @@ relative to the configuration file.
   bench reads and writes.
 - [USR-DR134 serial gateway](dr134/README.md): web management and observed
   behaviour.
+- [E810-R18 RS-485 hub](e810/README.md): the isolated hub between the DR134
+  and the meters and probes.
 - [A20-485 valves](a20/README.md): register map, bench quirks, calibration and
   simulator behaviour.
 - [K24 flowmeters](k24/README.md): register map, bench quirks and simulator
@@ -56,6 +58,12 @@ Read the relevant device notes and follow the [bench guide](bench.md) before
 working with hardware.
 
 ## Bench gateway behaviour
+
+The bench is being rewired so that the valves have the Waveshare bus to
+themselves. The meters, and later the probes, go on the DR134 behind the
+isolated hub. Each branch then spans both gateways, and the bench commands
+reach each device through its own gateway. The notes below come from the
+earlier layout, with a valve and a meter on each bus.
 
 A device on the Waveshare bench bus ignores a request that arrives within
 about 150 ms of the other device's reply. Its multi-host mode with a 200 ms

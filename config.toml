@@ -82,9 +82,11 @@ id = "dr134"
 modbus_endpoint = "192.168.1.112:502"
 manage = false
 
+# The valves have the Waveshare bus to themselves. The meters, and later the probes, are on the
+# DR134 behind an isolated hub; see docs/e810/README.md.
 [[valves]]
 id = "valve-70"
-gateway = "dr134"
+gateway = "waveshare"
 unit = 70
 nominal_diameter_mm = 20
 v_port_angle_degrees = 30
@@ -104,7 +106,7 @@ unit = 50
 
 [[flowmeters]]
 id = "flowmeter-51"
-gateway = "waveshare"
+gateway = "dr134"
 unit = 51
 
 [[branches]]

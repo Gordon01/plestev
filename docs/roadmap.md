@@ -15,10 +15,10 @@ matters and what it is waiting for.
    to manage network settings.
 1. **USR-DR134 bus.** `plestev gateway dr134` and `model = "dr134"` read and
    set the [USR-DR134](dr134/README.md) over its web interface; a reversible
-   poll interval change ran on the bench unit, through its restart. Still to
-   do: identify units 50 and 70 on its bus, and decide whether the bus needs
-   multi-host polling and a poll interval, as the Waveshare bus needs a quiet
-   time.
+   poll interval change ran on the bench unit, through its restart. Valve 70
+   and meter 50 are identified on its bus, which, like the Waveshare's, needs
+   a quiet time: multi-host mode with a 200 ms poll interval. Still to do:
+   check valve 70's travel and flow before calibrating it.
 
 ## Bench and calibration
 

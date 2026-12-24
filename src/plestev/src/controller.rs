@@ -472,6 +472,7 @@ mod tests {
             default_flow_lpm: 7.0,
             max_flow_lpm: 8.0,
             max_run_seconds: 900,
+            hardware: None,
         }
     }
 

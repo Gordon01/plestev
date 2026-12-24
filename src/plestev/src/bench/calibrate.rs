@@ -1,27 +1,25 @@
 //! Attended calibration of one valve and the meter downstream of it.
 
+mod args;
 mod curve;
+mod output;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    fs::File,
-    future::Future,
-    io::Write,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{future::Future, io::Write, path::Path, time::Duration};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use plestev_devices::{a20, k24};
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::time::{self, Instant};
 
-use super::{Bus, Connection, MoveOptions, Resends, Settlement, Unanswered, ticker};
+use super::{Bus, MoveOptions, Resends, Session, Settlement, Unanswered, ticker};
+use crate::config::{CALIBRATION_STEP as STEP, MIN_CALIBRATION_FLOW_LPM as MIN_FLOW_LPM};
+pub use args::Args;
+use args::Settings;
 use curve::{Calibration, Point};
+use output::{Output, PublishMode};
 
-const STEP: u8 = 5;
 /// How long a window must last for plateaus and for no flow, where flow repeats.
 const SHORT_WINDOW: Duration = Duration::from_secs(4);
 const WINDOW: Duration = Duration::from_secs(5);
@@ -42,7 +40,6 @@ const DIRECTION_SHIFT: u8 = 2;
 const STEEP_LPM_PER_PERCENT: f64 = 0.15;
 const FEEDBACK_SPREAD: u16 = 40;
 const CSV_HEADER: &str = "simulated,valve,flowmeter,valve_s,flow_s,direction,phase,target_percent,target,feedback,error,flow_lpm,total_liters,measured_liters,meter_timestamp,event,detail";
-const MIN_FLOW_LPM: f64 = 0.1;
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
 /// `timeout` bounds each step from the last time its target was sent.
 const MOTION: MoveOptions = MoveOptions {
@@ -54,139 +51,36 @@ const MOTION: MoveOptions = MoveOptions {
 /// Bounds the whole emergency close, which re-sends a lost target as often as a step does.
 const CLOSE_LIMIT: Duration = Duration::from_secs(60);
 
-#[derive(Debug, clap::Parser)]
-pub struct Args {
-    /// Run on the loopback simulator (cold pair: --valve 129 --flowmeter 3).
-    #[arg(long, conflicts_with = "live", required_unless_present = "live")]
-    simulate: bool,
-    /// Authorize motion. Confirm the pair, meter response and an attended independent shutoff.
-    #[arg(long, requires_all = ["endpoint", "max_percent", "prove_by_percent", "max_flow_lpm", "max_seconds"])]
-    live: bool,
-    /// Explicit Modbus HOST[:PORT] for live runs. PLESTEV_ENDPOINT is not used.
-    #[arg(long, requires = "live")]
-    endpoint: Option<String>,
-    /// A20-485 unit ID.
-    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=254))]
-    valve: u8,
-    /// K24 unit ID on the same branch.
-    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=254))]
-    flowmeter: u8,
-    /// Maximum live target in percent, a multiple of 5.
-    #[arg(long, requires = "live")]
-    max_percent: Option<u8>,
-    /// Require measurable flow by this live opening in percent, a multiple of 5.
-    #[arg(long, requires = "live")]
-    prove_by_percent: Option<u8>,
-    /// Abort at this indicated flow in L/min (above 0.1, at most 50).
-    #[arg(long, requires = "live")]
-    max_flow_lpm: Option<f64>,
-    /// Live run deadline in seconds, excluding emergency closure.
-    #[arg(long, requires = "live")]
-    max_seconds: Option<u32>,
-    /// New file for raw samples, retained on failure.
-    #[arg(long)]
-    csv: PathBuf,
-    /// TOML calibration, published only on success.
-    #[arg(long)]
-    output: PathBuf,
+pub(super) async fn run(args: Args, config: Option<&Path>) -> Result<()> {
+    run_in(args, config, Path::new("docs/a20/calibrations")).await
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
-struct Settings {
-    simulated: bool,
-    valve: u8,
-    flowmeter: u8,
-    max_percent: u8,
-    prove_by_percent: u8,
-    max_flow_lpm: f64,
-    max_seconds: u32,
-}
-
-impl Settings {
-    fn validate(self) -> Result<()> {
-        ensure!(
-            (1..=254).contains(&self.valve)
-                && (1..=254).contains(&self.flowmeter)
-                && self.valve != self.flowmeter,
-            "expected distinct valve and meter IDs in 1..=254"
-        );
-        ensure!(
-            (STEP..=100).contains(&self.max_percent)
-                && self.max_percent.is_multiple_of(STEP)
-                && (STEP..=self.max_percent).contains(&self.prove_by_percent)
-                && self.prove_by_percent.is_multiple_of(STEP),
-            "expected multiples of {STEP} with {STEP} <= prove-by-percent <= max-percent <= 100"
-        );
-        ensure!(
-            self.max_flow_lpm > MIN_FLOW_LPM && self.max_flow_lpm <= 50.0 && self.max_seconds > 0,
-            "expected 0.1 < max-flow-lpm <= 50 and max-seconds > 0"
-        );
-        Ok(())
-    }
-}
-
-impl Args {
-    fn settings(&self) -> Result<Settings> {
-        let (max_percent, prove_by_percent, max_flow_lpm, max_seconds) = if self.simulate {
-            (100, STEP, 50.0, 600)
-        } else {
-            ensure!(
-                self.live && self.endpoint.is_some(),
-                "explicit live authorization and endpoint required"
-            );
-            (
-                self.max_percent.context("missing maximum opening")?,
-                self.prove_by_percent
-                    .context("missing flow proof position")?,
-                self.max_flow_lpm.context("missing flow limit")?,
-                self.max_seconds.context("missing run deadline")?,
-            )
-        };
-        let settings = Settings {
-            simulated: self.simulate,
-            valve: self.valve,
-            flowmeter: self.flowmeter,
-            max_percent,
-            prove_by_percent,
-            max_flow_lpm,
-            max_seconds,
-        };
-        settings.validate()?;
-        Ok(settings)
-    }
-}
-
-fn destination(path: &Path) -> Result<PathBuf> {
-    let name = path.file_name().context("expected a file name")?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let path = parent
-        .canonicalize()
-        .with_context(|| format!("resolve {}", parent.display()))?
-        .join(name);
-    ensure!(!path.try_exists()?, "{} already exists", path.display());
-    Ok(path)
-}
-
-pub(super) async fn run(args: Args) -> Result<()> {
-    let settings = args.settings()?;
-    let csv = destination(&args.csv)?;
-    let output = destination(&args.output)?;
-    let temporary = destination(&output.with_added_extension("tmp"))?;
-    ensure!(
-        csv != output && csv != temporary,
-        "CSV, TOML and temporary TOML paths must differ"
-    );
-    let connection = Connection {
-        simulate: settings.simulated,
-        endpoint: args.endpoint,
-        io_timeout_ms: IO_TIMEOUT.as_millis() as u64,
+async fn run_in(args: Args, config: Option<&Path>, root: &Path) -> Result<()> {
+    let settings = args.settings(config)?;
+    let publish_mode = if args.replace {
+        PublishMode::Replace
+    } else {
+        PublishMode::CreateNew
     };
-    let mut file = File::create_new(&csv).with_context(|| format!("create {}", csv.display()))?;
+    let (output, mut file) = Output::prepare(root, settings, publish_mode)?;
+    eprintln!("Recording calibration trace to {}", output.csv.display());
+    if !settings.simulated {
+        eprintln!(
+            "Valve {} with flowmeter {}: opening cap {}%, flow required by {}%, abort at {} L/min or after {} s",
+            settings.valve,
+            settings.flowmeter,
+            settings.max_percent,
+            settings.flow_by_percent,
+            settings.max_flow_lpm,
+            settings.max_seconds
+        );
+    }
     let started = Instant::now();
-    let mut session = match connection.open().await {
+    let opened = match &args.endpoint {
+        Some(endpoint) => Session::live(endpoint, IO_TIMEOUT).await,
+        None => Session::simulated(IO_TIMEOUT).await,
+    };
+    let mut session = match opened {
         Ok(session) => session,
         Err(error) => {
             writeln!(file, "{CSV_HEADER}")?;
@@ -203,7 +97,7 @@ pub(super) async fn run(args: Args) -> Result<()> {
     .await?;
     let result = Calibration::fit(settings, &points).and_then(|calibration| {
         event(&mut file, settings, started, None, "fit_accepted", "")?;
-        calibration.publish(&temporary, &output)
+        output.publish(&calibration)
     });
     if let Err(error) = result {
         event_on_failure(&mut file, settings, started, "output_failed", &error);
@@ -215,13 +109,18 @@ pub(super) async fn run(args: Args) -> Result<()> {
         started,
         None,
         "published",
-        &output.display().to_string(),
+        &output.toml.display().to_string(),
     )
-    .context("calibration TOML was published, but its final trace row could not be written")?;
+    .with_context(|| {
+        format!(
+            "{} was published, but the final trace row could not be written",
+            output.toml.display()
+        )
+    })?;
     println!(
         "Verified stopped. Saved {} and {}",
-        csv.display(),
-        output.display()
+        output.csv.display(),
+        output.toml.display()
     );
     Ok(())
 }
@@ -402,14 +301,14 @@ impl Sweep<'_> {
     async fn collect(&mut self) -> Result<Vec<Point>> {
         let mut points = vec![self.step(0, Direction::Opening, SHORT_WINDOW).await?];
         let cap = self.settings.max_percent;
-        let proof = self.settings.prove_by_percent;
+        let flow_by = self.settings.flow_by_percent;
         // A failed write can still have reached the valve.
         self.armed = true;
         let mut percent = 0;
         let mut recent = &points[..];
         while percent < cap {
             let (increment, window, reason) = sampling(recent);
-            let boundary = if percent < proof { proof } else { cap };
+            let boundary = if percent < flow_by { flow_by } else { cap };
             percent += advance(boundary - percent, increment);
             let direction = if percent == cap {
                 Direction::Turn
@@ -422,12 +321,12 @@ impl Sweep<'_> {
                     direction,
                     window,
                     reason,
-                    percent == proof || percent == cap,
+                    percent == flow_by || percent == cap,
                 )
                 .await?
             {
                 ensure!(
-                    percent < proof || point.mean_lpm >= MIN_FLOW_LPM,
+                    percent < flow_by || point.mean_lpm >= MIN_FLOW_LPM,
                     Stop::NoFlow(percent)
                 );
                 points.push(point);
@@ -692,7 +591,9 @@ impl Sweep<'_> {
                 self.record_event(Some((direction, percent)), "extend_window", "new flow")?;
                 continue;
             }
-            if percent == 0 && flow.volume_lpm != 0.0 {
+            if percent == 0
+                && (flow.volume_lpm != 0.0 || first.meter.total_liters != last.meter.total_liters)
+            {
                 continue;
             }
             let Some((early, late)) = steady_halves(&window) else {

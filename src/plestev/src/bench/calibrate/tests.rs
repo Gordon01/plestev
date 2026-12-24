@@ -1,59 +1,165 @@
-use std::{fs, future::pending, io, num::NonZeroU8};
+use std::fs;
+use std::future::pending;
+use std::io::{self, Write};
+use std::num::NonZeroU8;
+use std::path::PathBuf;
+use std::time::Duration;
 
+use anyhow::Result;
 use clap::Parser;
+use plestev_devices::{a20, k24};
 use plestev_sim::{PlantOptions, Simulator};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::{self, Instant};
 
-use super::*;
+use crate::modbus::{Bus, DeviceException, NoReply};
+
+use super::args::{Args, Settings};
+use super::curve::{Calibration, Point};
+use super::output::{Output, PublishMode};
+use super::{
+    COARSE, IO_TIMEOUT, SHORT_WINDOW, STEP, Sample, Stop, Sweep, WindowFlow, acquire, rate_lpm,
+    resolution_lpm, run_in, sampling, skips_opening_change, steady_halves,
+};
 
 fn parse(options: &[&str]) -> Result<Args, clap::Error> {
     Args::try_parse_from(
-        [
-            "calibrate",
-            "--valve",
-            "129",
-            "--flowmeter",
-            "3",
-            "--csv",
-            "data.csv",
-            "--output",
-            "result.toml",
-        ]
-        .into_iter()
-        .chain(options.iter().copied()),
+        ["calibrate", "--valve", "129", "--flowmeter", "3"]
+            .into_iter()
+            .chain(options.iter().copied()),
     )
 }
 
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("plestev-{name}-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            eprintln!("could not clean up {}: {error}", self.0.display());
+        }
+    }
+}
+
+const EXAMPLE_CONFIG: &str = include_str!("../../../../../config.example.toml");
+
 #[test]
 fn live_requires_explicit_authorization_and_bounded_limits() {
-    let mut flags = [
-        "--live",
-        "--endpoint",
-        "127.0.0.1",
-        "--max-percent",
-        "15",
-        "--prove-by-percent",
-        "10",
-        "--max-flow-lpm",
-        "3",
-        "--max-seconds",
-        "60",
-    ];
+    let dir = TestDir::new("limits");
+    let config = dir.0.join("config.toml");
+    fs::write(&config, EXAMPLE_CONFIG).unwrap();
+    let settings = |flags: &[&str]| parse(flags).unwrap().settings(Some(&config));
+    let live = ["--live", "--endpoint", "127.0.0.1"];
     assert!(parse(&[]).is_err());
-    assert!(parse(&flags[1..]).is_err());
-    assert!(parse(&flags[..9]).is_err());
+    assert!(parse(&live[1..]).is_err());
+    assert!(settings(&live).is_err());
+    assert!(
+        settings(
+            &[
+                live.as_slice(),
+                &["--max-percent", "15", "--max-flow-lpm", "3"]
+            ]
+            .concat()
+        )
+        .is_err()
+    );
     assert!(parse(&["--simulate", "--live"]).is_err());
     assert!(parse(&["--simulate", "--endpoint", "127.0.0.1"]).is_err());
-    assert!(!parse(&flags).unwrap().settings().unwrap().simulated);
-    for (index, invalid) in [(4, "12"), (4, "105"), (6, "20"), (8, "NaN"), (10, "0")] {
-        let saved = flags[index];
-        flags[index] = invalid;
-        assert!(parse(&flags).unwrap().settings().is_err());
-        flags[index] = saved;
+    assert!(parse(&["--simulate", "--flow-by", "20"]).is_err());
+    for (opening, flow_by, flow_limit, seconds, expected_flow_by) in [
+        ("15", "10", "3", "60", Some(10)),
+        ("12", "10", "3", "60", None),
+        ("105", "10", "3", "60", None),
+        ("15", "20", "3", "60", None),
+        ("15", "10", "NaN", "60", None),
+        ("15", "10", "3", "0", None),
+    ] {
+        let flags = [
+            live.as_slice(),
+            &[
+                "--max-percent",
+                opening,
+                "--flow-by",
+                flow_by,
+                "--max-flow-lpm",
+                flow_limit,
+                "--max-seconds",
+                seconds,
+            ],
+        ]
+        .concat();
+        let actual = settings(&flags)
+            .ok()
+            .map(|settings| settings.flow_by_percent);
+        assert_eq!(actual, expected_flow_by, "unexpected result for {flags:?}");
     }
+}
+
+#[test]
+fn live_uses_limits_only_for_the_configured_pair() {
+    let dir = TestDir::new("configured-limits");
+    let config = dir.0.join("config.toml");
+    let write = |extra: &str| {
+        fs::write(
+            &config,
+            format!(
+                "{EXAMPLE_CONFIG}\n\
+                [outlets.hardware.cold]\nendpoint = \"bench.local\"\nvalve = 129\nflowmeter = 3\n\
+                [outlets.hardware.cold.calibration]\nmax_percent = 15\nmax_flow_lpm = 8.0\nmax_seconds = 60\n{extra}"
+            ),
+        )
+        .unwrap();
+    };
+    let flags = ["--live", "--endpoint", "BENCH.LOCAL:502"];
+    let settings = |options: &[&str]| parse(options).unwrap().settings(Some(&config));
+    assert_eq!(
+        settings(&flags)
+            .unwrap_err()
+            .downcast_ref::<io::Error>()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    write("");
+    let selected = settings(&flags).unwrap();
+    assert_eq!(
+        (
+            selected.max_percent,
+            selected.flow_by_percent,
+            selected.max_flow_lpm,
+            selected.max_seconds
+        ),
+        (15, 15, 8.0, 60)
+    );
+    let mut tightened = flags.to_vec();
+    tightened.extend(["--max-flow-lpm", "6", "--flow-by", "10"]);
+    let selected = settings(&tightened).unwrap();
+    assert_eq!((selected.max_flow_lpm, selected.flow_by_percent), (6.0, 10));
+    let explicit = [
+        "--max-percent",
+        "25",
+        "--max-flow-lpm",
+        "9",
+        "--max-seconds",
+        "90",
+    ];
+    let other_endpoint = ["--live", "--endpoint", "bench.local:503"];
+    let selected = settings(&[other_endpoint.as_slice(), &explicit].concat()).unwrap();
+    assert_eq!((selected.max_percent, selected.flow_by_percent), (25, 20));
+    assert!(settings(&["--live", "--endpoint", "bench.local", "--max-seconds", "61"]).is_err());
+    let mut mismatched = parse(&[flags.as_slice(), &explicit].concat()).unwrap();
+    mismatched.flowmeter = 2;
+    assert!(mismatched.settings(Some(&config)).is_err());
+    write("[outlets.hardware.hot]\nendpoint = \"BENCH.LOCAL:502\"\nvalve = 128\nflowmeter = 3");
+    assert!(settings(&flags).is_err());
 }
 
 async fn bench() -> (Simulator, Bus, Settings) {
@@ -67,7 +173,7 @@ async fn bench() -> (Simulator, Bus, Settings) {
     .await
     .unwrap();
     let bus = Bus::new(simulator.address(), IO_TIMEOUT);
-    let mut settings = parse(&["--simulate"]).unwrap().settings().unwrap();
+    let mut settings = parse(&["--simulate"]).unwrap().settings(None).unwrap();
     settings.max_percent = STEP;
     (simulator, bus, settings)
 }
@@ -100,14 +206,50 @@ async fn missing_meter_leaves_the_target_unset() {
     let error = acquire(&mut bus, settings, &mut Vec::new(), pending())
         .await
         .unwrap_err();
-    assert_eq!(
-        error
-            .downcast_ref::<crate::modbus::DeviceException>()
-            .unwrap()
-            .unit,
-        4
-    );
+    assert_eq!(error.downcast_ref::<DeviceException>().unwrap().unit, 4);
     assert_eq!(bus.read_valve(129).await.unwrap().target, a20::UNSET_TARGET);
+}
+
+#[tokio::test]
+async fn minimal_configured_live_command_reaches_read_only_preflight() {
+    let (simulator, mut observer, _) = bench().await;
+    let endpoint = simulator.address().to_string();
+    let dir = TestDir::new("live-preflight");
+    let config = dir.0.join("bench.toml");
+    fs::write(
+        &config,
+        format!(
+            "{EXAMPLE_CONFIG}\n\
+            [outlets.hardware.cold]\nendpoint = \"{endpoint}\"\nvalve = 129\nflowmeter = 4\n\
+            [outlets.hardware.cold.calibration]\nmax_percent = 50\nmax_flow_lpm = 8.0\nmax_seconds = 60"
+        ),
+    )
+    .unwrap();
+    let args = Args::try_parse_from([
+        "calibrate",
+        "--live",
+        "--endpoint",
+        &endpoint,
+        "--valve",
+        "129",
+        "--flowmeter",
+        "4",
+    ])
+    .unwrap();
+    let root = dir.0.join("docs/a20/calibrations");
+    let error = run_in(args, Some(&config), &root).await.unwrap_err();
+    assert_eq!(error.downcast_ref::<DeviceException>().unwrap().unit, 4);
+    assert_eq!(
+        observer.read_valve(129).await.unwrap().target,
+        a20::UNSET_TARGET
+    );
+    assert!(!root.join("valve-129.toml").exists());
+    let trace = fs::read_dir(&root).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(trace.extension().unwrap(), "csv");
+    let trace = fs::read_to_string(trace).unwrap();
+    assert!(
+        trace.contains("max_percent: 50, flow_by_percent: 20, max_flow_lpm: 8.0, max_seconds: 60")
+    );
 }
 
 #[tokio::test]
@@ -170,13 +312,50 @@ async fn capped_sweep_returns_to_zero_and_keeps_the_turn_only_once() {
     assert_stopped(&mut bus).await;
 
     let fit = Calibration::fit(settings, &points).unwrap();
-    let output = std::env::temp_dir().join(format!("plestev-capped-{}.toml", std::process::id()));
-    let temporary = output.with_added_extension("tmp");
-    fit.publish(&temporary, &output).unwrap();
-    let saved = fs::read_to_string(&output).unwrap();
-    fs::remove_file(output).unwrap();
-    assert!(!temporary.exists());
-    assert_eq!(toml::from_str::<Calibration>(&saved).unwrap(), fit);
+    let dir = TestDir::new("capped");
+    let root = dir.0.join("docs/a20/calibrations");
+    let (output, _) = Output::prepare(&root, settings, PublishMode::CreateNew).unwrap();
+    assert_eq!(output.toml, root.join("sim-valve-129.toml"));
+    let (live, _) = Output::prepare(
+        &root,
+        Settings {
+            simulated: false,
+            ..settings
+        },
+        PublishMode::CreateNew,
+    )
+    .unwrap();
+    assert_eq!(live.toml, root.join("valve-129.toml"));
+    fs::write(&output.toml, "existing calibration").unwrap();
+    assert_eq!(
+        output
+            .publish(&fit)
+            .unwrap_err()
+            .downcast_ref::<io::Error>()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        fs::read_to_string(&output.toml).unwrap(),
+        "existing calibration"
+    );
+    assert!(Output::prepare(&root, settings, PublishMode::CreateNew).is_err());
+    let (replacement, _) = Output::prepare(&root, settings, PublishMode::Replace).unwrap();
+    assert_ne!(replacement.csv, output.csv);
+    replacement.publish(&fit).unwrap();
+    let saved = fs::read_to_string(&output.toml).unwrap();
+    assert!(!output.csv.with_extension("toml.tmp").exists());
+    assert!(!replacement.csv.with_extension("toml.tmp").exists());
+    let saved: toml::Table = toml::from_str(&saved).expect("published calibration is valid TOML");
+    assert!(!saved.contains_key("version"));
+    assert_eq!(saved["settings"]["flow_by_percent"].as_integer(), Some(5));
+    let targets = saved["linear_flow"]["target_counts_by_percent"]
+        .as_array()
+        .expect("published calibration contains the percent-to-target table");
+    assert_eq!(targets.len(), 101);
+    assert_eq!(targets[0].as_integer(), Some(0));
+    assert_eq!(targets[100].as_integer(), Some(1000));
 }
 
 #[tokio::test]
@@ -217,9 +396,7 @@ async fn an_unanswered_read_before_arming_stops_without_a_write() {
         .await
         .unwrap_err();
     assert_eq!(
-        error
-            .downcast_ref::<crate::modbus::NoReply>()
-            .map(|missing| missing.unit),
+        error.downcast_ref::<NoReply>().map(|missing| missing.unit),
         Some(129)
     );
     assert_eq!(bus.read_valve(129).await.unwrap().target, a20::UNSET_TARGET);
@@ -324,6 +501,51 @@ async fn mismatched_close_reply_reconnects_and_verifies_stopped() {
     let trace = String::from_utf8(trace).unwrap();
     assert!(trace.contains(",close_retry,\"write registers"));
     assert!(trace.contains(",recovery,,0,,,,,,,,accepted,"));
+    assert_stopped(&mut observer).await;
+}
+
+#[tokio::test]
+async fn a_rising_total_prevents_verified_emergency_closure() {
+    let (simulator, mut observer, settings) = bench().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut bus = Bus::new(listener.local_addr().unwrap(), IO_TIMEOUT);
+    let relay = async {
+        let mut closing = false;
+        let mut total = 100_u32;
+        loop {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut device = TcpStream::connect(simulator.address()).await.unwrap();
+            while let Some(request) = read_frame(&mut client).await {
+                device.write_all(&request).await.unwrap();
+                let mut reply = read_frame(&mut device).await.unwrap();
+                closing |= request[7] == 16 && request[8..10] == [0, 1] && request[13..] == [0, 0];
+                if closing && request[6] == settings.flowmeter && request[8..10] == [0, 0] {
+                    total += 1;
+                    let offset = 9 + k24::reg::TOTAL * 2;
+                    reply[offset..offset + 4].copy_from_slice(&total.to_be_bytes());
+                }
+                if client.write_all(&reply).await.is_err() {
+                    break;
+                }
+            }
+        }
+    };
+    let mut trace = Vec::new();
+    let calibration = acquire(&mut bus, settings, &mut trace, async {
+        wait_for_flow(&mut observer).await;
+        Ok(())
+    });
+    let error = tokio::select! {
+        () = relay => unreachable!(),
+        result = calibration => result.unwrap_err(),
+    };
+    let Some(Stop::Unverified(close)) = error.downcast_ref::<Stop>() else {
+        panic!("expected unverified closure, got {error:#}");
+    };
+    assert!(matches!(
+        close.downcast_ref::<Stop>(),
+        Some(Stop::Unsettled(0))
+    ));
     assert_stopped(&mut observer).await;
 }
 
@@ -520,20 +742,24 @@ async fn recording_failure_cannot_prevent_closing() {
 }
 
 #[tokio::test]
-async fn wrong_branch_aborts_at_proof_point_with_only_raw_data() {
-    let mut args = parse(&["--simulate"]).unwrap();
+async fn wrong_branch_aborts_at_flow_by_without_replacing_calibration() {
+    let mut args = parse(&["--simulate", "--replace"]).unwrap();
     args.flowmeter = 2;
-    let base = std::env::temp_dir().join(format!("plestev-wrong-branch-{}", std::process::id()));
-    args.csv = base.with_extension("csv");
-    args.output = base.with_extension("toml");
-    let error = run(args).await.unwrap_err();
+    let dir = TestDir::new("wrong-branch");
+    let output = dir.0.join("sim-valve-129.toml");
+    fs::write(&output, "previous calibration").unwrap();
+    let error = run_in(args, None, &dir.0).await.unwrap_err();
     assert!(matches!(
         error.downcast_ref::<Stop>(),
         Some(Stop::NoFlow(5))
     ));
-    assert!(!base.with_extension("toml").exists());
-    let trace = fs::read_to_string(base.with_extension("csv")).unwrap();
-    fs::remove_file(base.with_extension("csv")).unwrap();
+    assert_eq!(fs::read_to_string(output).unwrap(), "previous calibration");
+    let trace = fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "csv"))
+        .unwrap();
+    let trace = fs::read_to_string(trace).unwrap();
     assert!(trace.contains(",opening,settled,5,"));
     assert!(!trace.contains(",10,1000,"));
 }

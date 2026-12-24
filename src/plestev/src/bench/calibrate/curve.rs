@@ -1,31 +1,25 @@
-use std::{
-    fs::{self, File},
-    io::Write,
-    path::Path,
-};
-
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use plestev_devices::a20;
 
 use super::{COARSE, MIN_FLOW_LPM, STEP, Settings, similar_flow};
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub(super) struct Point {
     pub target_percent: u8,
     pub feedback_percent: f64,
     pub mean_lpm: f64,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 struct Knot {
     #[serde(flatten)]
     measured: Point,
     fitted_lpm: f64,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 struct Curve {
     last_below_threshold_percent: f64,
     first_flow_percent: f64,
@@ -123,9 +117,8 @@ fn isotonic(points: &mut [Knot]) {
     }
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub(super) struct Calibration {
-    version: u8,
     settings: Settings,
     threshold_lpm: f64,
     max_observed_lpm: f64,
@@ -135,7 +128,7 @@ pub(super) struct Calibration {
     linear_flow: LinearFlow,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 struct LinearFlow {
     full_scale_lpm: f64,
     plateau_limited: bool,
@@ -155,7 +148,6 @@ fn plateau_start(mut points: impl DoubleEndedIterator<Item = Point>) -> Option<P
 
 impl Calibration {
     pub(super) fn fit(settings: Settings, points: &[Point]) -> Result<Self> {
-        settings.validate()?;
         let turn = points
             .iter()
             .position(|p| p.target_percent == settings.max_percent)
@@ -184,7 +176,6 @@ impl Calibration {
             .map(|(a, b)| a.feedback_percent.max(b.feedback_percent));
         let linear_flow = LinearFlow::fit(settings, &shared, plateau)?;
         Ok(Self {
-            version: 2,
             settings,
             threshold_lpm: MIN_FLOW_LPM,
             max_observed_lpm: points.iter().map(|p| p.mean_lpm).fold(0.0, f64::max),
@@ -248,25 +239,6 @@ impl LinearFlow {
     }
 }
 
-impl Calibration {
-    pub(super) fn publish(&self, temporary: &Path, output: &Path) -> Result<()> {
-        let text = toml::to_string_pretty(self).context("serialize calibration")?;
-        let decoded: Self = toml::from_str(&text).context("read back calibration TOML")?;
-        ensure!(
-            decoded == *self,
-            "calibration changed during TOML round trip"
-        );
-        let mut file = File::create_new(temporary)
-            .with_context(|| format!("create {}", temporary.display()))?;
-        let result = file
-            .write_all(text.as_bytes())
-            .and_then(|()| file.sync_all())
-            .and_then(|()| fs::hard_link(temporary, output));
-        fs::remove_file(temporary).with_context(|| format!("remove {}", temporary.display()))?;
-        result.with_context(|| format!("publish {}", output.display()))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,7 +250,7 @@ mod tests {
             valve: 129,
             flowmeter: 3,
             max_percent: 50,
-            prove_by_percent: 15,
+            flow_by_percent: 15,
             max_flow_lpm: 20.0,
             max_seconds: 120,
         };
@@ -340,7 +312,7 @@ mod tests {
             valve: 129,
             flowmeter: 3,
             max_percent: 20,
-            prove_by_percent: 5,
+            flow_by_percent: 5,
             max_flow_lpm: 20.0,
             max_seconds: 120,
         };

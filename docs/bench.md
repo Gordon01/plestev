@@ -43,11 +43,10 @@ silent device from a lost request. See the
 
 `calibrate` measures indicated flow versus **actual feedback** on one branch.
 It does not check the meter's absolute accuracy or configure the service.
-Try the simulated cold branch first, using new file names for each run:
+Try the simulated cold branch first:
 
 ```sh
-plestev calibrate --simulate --valve 129 --flowmeter 3 \
-  --csv cold.csv --output cold.toml
+plestev calibrate --simulate --valve 129 --flowmeter 3
 ```
 
 The simulator sweeps from 0 to 100 % and back, visiting the turn once and
@@ -119,8 +118,8 @@ the valve's target was unset and its feedback read 70.5 %. The eighth, with
 the volume windows and the finer closing pass, completed in 483 s with 70 L
 to the drain, 51 accepted points, no skipped step or unanswered read, and a
 verified close, and wrote
-[`valve-71.toml`](a20/calibrations/valve-71.toml). The controller again
-restarted at both double reversals and nowhere else. Its largest
+[the archived calibration](https://github.com/Gordon01/plestev/blob/9a3c0f481e23906f171cffaf9523cf682863cf1e/docs/a20/calibrations/valve-71.toml).
+The controller again restarted at both double reversals and nowhere else. Its largest
 hysteresis, 0.79 L/min, now sits in the steep range at 23 %, where the
 valve's 1 % direction shift meets a slope of 0.7 L/min per 1 %. On the
 plateau, though, its points scatter by about ±0.3 L/min, from timing the
@@ -132,12 +131,24 @@ measured value with reply times (see the
 
 Unlike other bench commands, calibration ignores `PLESTEV_ENDPOINT`. A live
 run requires `--live` to confirm these conditions, an explicit `--endpoint`,
-both unit IDs, both output paths and all four limits. No live limits are
-chosen by the tool:
+and both unit IDs. With a matching physical branch in the
+[configuration](../config.example.toml), the command is:
 
-- `--max-percent` caps the requested position. `--prove-by-percent` must
-  be at or below this cap. Both are positive multiples of 5 up to 100.
-  From the proof point up, every opening step must show at least 0.1 L/min.
+```sh
+plestev --config bench.toml calibrate --live --endpoint 192.168.1.200:502 \
+  --valve 71 --flowmeter 51
+```
+
+The endpoint, valve and meter must all match to use the branch's limits.
+The usual `/etc/plestev/config.toml` is used when present unless `--config`
+selects another file. Supply any missing limits explicitly. Flags may
+tighten configured limits but cannot raise them.
+
+- `--max-percent` caps the requested opening. `--flow-by` is the opening
+  at which the meter must show at least 0.1 L/min. It defaults to 20 % or
+  the opening cap, whichever is lower. Both values are positive multiples
+  of 5, and `--flow-by` cannot exceed the cap. Accepted opening readings
+  beyond that point must also show at least 0.1 L/min.
 - `--max-flow-lpm` (above 0.1, at most 50) trips when either the
   instantaneous flow or a window's measured flow reaches it.
   `--max-seconds` bounds the entire run, including preflight but not
@@ -197,7 +208,7 @@ If a zero write acknowledgement is lost or mismatched, calibration
 retries on a fresh connection, then verifies against valve and meter
 readings. A write acknowledgement by itself does not verify closure.
 
-- `--csv` records each pair of readings, flushed per row, including transit
+- The CSV records each pair of readings, flushed per row, including transit
   readings and the normal close. It identifies the simulation flag, units,
   direction, phase, requested percent, raw valve target, signed feedback,
   status, instantaneous L/min, total litres, measured litres
@@ -210,8 +221,8 @@ readings. A write acknowledgement by itself does not verify closure.
   records its window length, sample count, feedback span, half flows and
   mean flow. On abort
   the trace remains; emergency closure does not depend on recording.
-- `--output` receives version 2 TOML only after verified closure and
-  sufficient measured coverage. It retains directional `opening` and
+- The TOML is published only after verified closure and sufficient measured
+  coverage. It retains directional `opening` and
   `closing` points, their requested targets, mean feedback, mean flow,
   nondecreasing fits and 0.1 L/min onset brackets. Maximum hysteresis
   compares the linearly interpolated fits over their shared measured range.
@@ -226,17 +237,22 @@ readings. A write acknowledgement by itself does not verify closure.
   or under changed supply conditions. The service and MQTT do not use it
   yet. If coverage is inadequate, retain the CSV but do not publish TOML.
 
-Keep a bench valve's calibration in the repository as
-`docs/a20/calibrations/valve-<id>.toml`. CSV traces stay local; Git ignores
-`*.csv`. `calibrate` overwrites neither file, so remove a valve's old
-calibration before re-running it (Git keeps its history), and the directory
-must exist:
+`calibrate` creates `docs/a20/calibrations` under the working directory,
+writes a new CSV for each run, and saves the live calibration as
+`valve-<id>.toml`. Run from the repository root to keep live calibrations
+with the bench docs. Simulation uses `sim-valve-<id>.toml` and separate
+traces in the same directory. Git ignores CSVs and simulated calibrations.
+If a TOML already exists, pass `--replace` to replace it atomically on
+success. A run that fails before publication leaves the old TOML in place.
+Use separate working directories for benches that reuse valve IDs on
+different Modbus endpoints: the live filename is keyed by valve ID alone.
+
+Without a configured branch, pass the opening cap, flow trip and runtime
+cutoff yourself:
 
 ```sh
-mkdir -p docs/a20/calibrations
 plestev calibrate --live --endpoint 192.168.1.200:502 --valve 71 --flowmeter 51 \
-  --max-percent 100 --prove-by-percent 20 --max-flow-lpm 15 --max-seconds 900 \
-  --csv wet-cold-7.csv --output docs/a20/calibrations/valve-71.toml
+  --max-percent 100 --max-flow-lpm 15 --max-seconds 900
 ```
 
 With the volume windows and the finer closing pass, the eighth run took

@@ -5,12 +5,12 @@ use std::{
     fmt::{self, Write as _},
     fs::File,
     io::{BufWriter, Write as _},
-    net::SocketAddr,
     num::ParseIntError,
     path::{Path, PathBuf},
     time::Duration,
 };
 
+use crate::net::{self, Endpoint};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use plestev_devices::{
@@ -24,12 +24,10 @@ use tokio::time::{self, Instant, Interval, MissedTickBehavior};
 use crate::{
     gateway,
     modbus::{Bus, NoReply},
-    net,
 };
 
 mod calibrate;
 
-const DEFAULT_PORT: u16 = 502;
 /// Valve reads in a row that may go unanswered. The bench valve left at most one at a time,
 /// as its controller restarted. More point to a dead valve or bus, and a series of unanswered
 /// requests can stall the gateway.
@@ -130,64 +128,72 @@ pub enum ValveCommand {
 pub struct Connection {
     /// Modbus TCP endpoint as HOST or HOST:PORT; the port defaults to 502.
     #[arg(long, env = "PLESTEV_ENDPOINT")]
-    pub endpoint: Option<String>,
+    endpoint: Option<String>,
     /// Use an in-process simulator instead of --endpoint.
     #[arg(long)]
-    pub simulate: bool,
+    simulate: bool,
     /// Per-request timeout in milliseconds.
     #[arg(long, default_value_t = 1000)]
-    pub io_timeout_ms: u64,
+    io_timeout_ms: u64,
 }
 
 /// An open bus; keeps the simulator alive when `--simulate` is used.
-pub struct Session {
-    pub bus: Bus,
+struct Session {
+    bus: Bus,
     _simulator: Option<Simulator>,
 }
 
 impl Connection {
-    pub async fn open(&self) -> Result<Session> {
+    async fn open(&self) -> Result<Session> {
         let io_timeout = Duration::from_millis(self.io_timeout_ms);
         if self.simulate {
-            let simulator = Simulator::start(PlantOptions {
-                channels: 1,
-                capacity_lpm: 20.0,
-            })
-            .await?;
-            let unit = |branch| {
-                let valve = default_valve_unit(0, branch).expect("channel 0 has valves");
-                let meter = FlowmeterId::new(0, branch).expect("channel 0 has meters");
-                (valve, meter.unit_id())
-            };
-            let ((hot_valve, hot_meter), (cold_valve, cold_meter)) =
-                (unit(Branch::Hot), unit(Branch::Cold));
-            eprintln!(
-                "simulator on {}: valves {hot_valve} (hot) and {cold_valve} (cold), \
-                 flowmeters {hot_meter} (hot) and {cold_meter} (cold)",
-                simulator.address()
-            );
-            return Ok(Session {
-                bus: Bus::new(simulator.address(), io_timeout),
-                _simulator: Some(simulator),
-            });
+            return Session::simulated(io_timeout).await;
         }
         let endpoint = self
             .endpoint
             .as_deref()
             .context("pass --endpoint HOST:PORT (or set PLESTEV_ENDPOINT), or --simulate")?;
-        Ok(Session {
-            bus: Bus::new(resolve(endpoint).await?, io_timeout),
-            _simulator: None,
-        })
+        Session::live(&net::modbus_endpoint(endpoint)?, io_timeout).await
     }
 }
 
-async fn resolve(endpoint: &str) -> Result<SocketAddr> {
-    net::resolve(endpoint, DEFAULT_PORT)
-        .await?
-        .into_iter()
-        .next()
-        .with_context(|| format!("Modbus endpoint {endpoint} has no address"))
+impl Session {
+    async fn live(endpoint: &Endpoint, io_timeout: Duration) -> Result<Self> {
+        let address = endpoint
+            .resolve()
+            .await?
+            .into_iter()
+            .next()
+            .with_context(|| format!("Modbus endpoint {endpoint} has no address"))?;
+        Ok(Self {
+            bus: Bus::new(address, io_timeout),
+            _simulator: None,
+        })
+    }
+
+    async fn simulated(io_timeout: Duration) -> Result<Self> {
+        let simulator = Simulator::start(PlantOptions {
+            channels: 1,
+            capacity_lpm: 20.0,
+        })
+        .await?;
+        let unit = |branch| {
+            let valve = default_valve_unit(0, branch).expect("channel 0 has valves");
+            let meter = FlowmeterId::new(0, branch).expect("channel 0 has meters");
+            (valve, meter.unit_id())
+        };
+        let ((hot_valve, hot_meter), (cold_valve, cold_meter)) =
+            (unit(Branch::Hot), unit(Branch::Cold));
+        eprintln!(
+            "simulator on {}: valves {hot_valve} (hot) and {cold_valve} (cold), \
+             flowmeters {hot_meter} (hot) and {cold_meter} (cold)",
+            simulator.address()
+        );
+        Ok(Self {
+            bus: Bus::new(simulator.address(), io_timeout),
+            _simulator: Some(simulator),
+        })
+    }
 }
 
 /// The valve to drive or watch, and the flowmeter sampled with it.
@@ -665,7 +671,7 @@ fn seconds(value: f64, flag: &str) -> Result<Duration> {
         .with_context(|| format!("{flag} must be a non-negative number of seconds"))
 }
 
-pub async fn run(command: Command) -> Result<()> {
+pub async fn run(command: Command, config: Option<&Path>) -> Result<()> {
     match command {
         Command::Probe {
             connection,
@@ -761,7 +767,7 @@ pub async fn run(command: Command) -> Result<()> {
             )
             .await
         }
-        Command::Calibrate(args) => calibrate::run(args).await,
+        Command::Calibrate(args) => calibrate::run(args, config).await,
         Command::Gateway(command) => gateway::run(command).await,
     }
 }

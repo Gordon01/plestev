@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use plestev::{
     bench,
-    config::ServiceConfig,
+    config::{DEFAULT_CONFIG, ServiceConfig},
     controller::{
         OutletController, OutletReading, OutletState, SupplyReading, ValveDemand,
         validate_fault_store,
@@ -40,9 +40,9 @@ struct RuntimeSample {
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Cli {
-    /// Service configuration file.
-    #[arg(long, default_value = "/etc/plestev/config.toml")]
-    config: PathBuf,
+    /// Service or live calibration config [default: /etc/plestev/config.toml].
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
     /// Directory for persisted service state.
     #[arg(long, default_value = "/var/lib/plestev")]
     state_dir: PathBuf,
@@ -62,12 +62,13 @@ async fn main() -> Result<()> {
         .init();
     let cli = Cli::parse();
     if let Some(command) = cli.command {
-        return bench::run(command).await;
+        return bench::run(command, cli.config.as_deref()).await;
     }
-    let config_text = fs::read_to_string(&cli.config)
-        .with_context(|| format!("read configuration {}", cli.config.display()))?;
-    let config = ServiceConfig::from_toml(&config_text)?;
-    run(config, cli.state_dir).await
+    let path = cli
+        .config
+        .as_deref()
+        .unwrap_or_else(|| Path::new(DEFAULT_CONFIG));
+    run(ServiceConfig::load(path)?, cli.state_dir).await
 }
 
 async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
@@ -535,7 +536,7 @@ mod tests {
             Cli::try_parse_from(["plestev", "--config", "/c.toml", "--state-dir", "/s"]).unwrap();
         assert_eq!(
             (cli.config, cli.state_dir, cli.command.is_none()),
-            (PathBuf::from("/c.toml"), PathBuf::from("/s"), true)
+            (Some(PathBuf::from("/c.toml")), PathBuf::from("/s"), true)
         );
         let move_to = |target: &[&str]| {
             let base = ["plestev", "valve", "move", "--simulate", "--unit", "128"];
@@ -558,5 +559,25 @@ mod tests {
         assert!(set(&["--baud", "9601"]).is_err());
         assert!(set(&["--multi-host-wait-ms", "9000"]).is_err());
         assert!(set(&["--modbus-port", "0"]).is_err());
+    }
+
+    #[test]
+    fn calibration_accepts_the_global_config_after_the_subcommand() {
+        let cli = Cli::try_parse_from([
+            "plestev",
+            "calibrate",
+            "--live",
+            "--endpoint",
+            "bench.local",
+            "--valve",
+            "71",
+            "--flowmeter",
+            "51",
+            "--config",
+            "bench.toml",
+        ])
+        .unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("bench.toml")));
+        assert!(matches!(cli.command, Some(bench::Command::Calibrate(_))));
     }
 }

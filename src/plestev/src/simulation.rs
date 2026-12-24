@@ -21,6 +21,7 @@ fn outlet(id: &str, target: f64, flow: f64) -> OutletConfig {
         default_flow_lpm: flow,
         max_flow_lpm: flow + 1.0,
         max_run_seconds: 900,
+        hardware: None,
     }
 }
 

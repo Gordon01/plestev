@@ -45,6 +45,19 @@ default_flow_lpm = 7.0
 max_flow_lpm = 8.0
 max_run_seconds = 900
 
+# Optional physical branch assignments for live calibration. Repeat with
+# outlets.hardware.hot for the hot branch when it is wired and verified.
+# These do not change the service's simulator.
+# [outlets.hardware.cold]
+# endpoint = "192.168.1.200:502"
+# valve = 71
+# flowmeter = 51
+#
+# [outlets.hardware.cold.calibration]
+# max_percent = 100
+# max_flow_lpm = 15.0
+# max_seconds = 900
+
 [[outlets]]
 id = "bathroom-hand-faucet"
 name = "Bathroom hand faucet"

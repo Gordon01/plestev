@@ -1,11 +1,17 @@
-use std::collections::HashSet;
 use std::net::IpAddr;
+use std::{collections::HashSet, fs, path::Path};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use plestev_devices::bus::MAX_CHANNELS;
 use serde::Deserialize;
 
 use crate::gateway::GatewayConfig;
+use crate::net::{self, Endpoint};
+
+/// The service and live calibration's default configuration file.
+pub const DEFAULT_CONFIG: &str = "/etc/plestev/config.toml";
+pub(crate) const CALIBRATION_STEP: u8 = 5;
+pub(crate) const MIN_CALIBRATION_FLOW_LPM: f64 = 0.1;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ServiceConfig {
@@ -70,9 +76,83 @@ pub struct OutletConfig {
     pub default_flow_lpm: f64,
     pub max_flow_lpm: f64,
     pub max_run_seconds: u64,
+    /// Physical device assignments, used by bench calibration only.
+    pub hardware: Option<OutletHardware>,
+}
+
+/// Optional physical unit assignments per outlet; the service still uses simulated devices.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutletHardware {
+    hot: Option<PhysicalBranch>,
+    cold: Option<PhysicalBranch>,
+}
+
+impl OutletHardware {
+    fn branches(&self) -> impl Iterator<Item = (&'static str, &PhysicalBranch)> {
+        [("hot", &self.hot), ("cold", &self.cold)]
+            .into_iter()
+            .filter_map(|(side, branch)| Some((side, branch.as_ref()?)))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhysicalBranch {
+    #[serde(deserialize_with = "physical_endpoint")]
+    endpoint: Endpoint,
+    valve: u8,
+    flowmeter: u8,
+    #[serde(default)]
+    calibration: CalibrationLimits,
+}
+
+fn physical_endpoint<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Endpoint, D::Error> {
+    let endpoint = String::deserialize(input)?;
+    net::modbus_endpoint(&endpoint)
+        .map_err(|error| serde::de::Error::custom(format_args!("{error:#}")))
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CalibrationLimits {
+    pub max_percent: Option<u8>,
+    pub max_flow_lpm: Option<f64>,
+    pub max_seconds: Option<u32>,
+}
+
+impl CalibrationLimits {
+    pub fn validate(self) -> Result<()> {
+        if let Some(percent) = self.max_percent {
+            ensure!(
+                (CALIBRATION_STEP..=100).contains(&percent)
+                    && percent.is_multiple_of(CALIBRATION_STEP),
+                "max-percent must be a positive multiple of {CALIBRATION_STEP}, at most 100"
+            );
+        }
+        if let Some(flow) = self.max_flow_lpm {
+            ensure!(
+                flow > MIN_CALIBRATION_FLOW_LPM && flow <= 50.0,
+                "max-flow-lpm must be above {MIN_CALIBRATION_FLOW_LPM} and at most 50"
+            );
+        }
+        ensure!(self.max_seconds != Some(0), "max-seconds must be positive");
+        Ok(())
+    }
 }
 
 impl ServiceConfig {
+    /// Reads and validates a service configuration file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be read, parsed, or validated.
+    pub fn load(path: &Path) -> Result<Self> {
+        let contents = fs::read_to_string(path)
+            .with_context(|| format!("read configuration {}", path.display()))?;
+        Self::from_toml(&contents).with_context(|| format!("load configuration {}", path.display()))
+    }
+
     pub fn from_toml(contents: &str) -> Result<Self> {
         let config: Self = toml::from_str(contents).context("parse TOML configuration")?;
         config.validate()?;
@@ -116,6 +196,7 @@ impl ServiceConfig {
         }
 
         let mut ids = HashSet::with_capacity(self.outlets.len());
+        let mut units = HashSet::new();
         for outlet in &self.outlets {
             validate_id(&outlet.id).with_context(|| format!("invalid outlet id: {}", outlet.id))?;
             if !ids.insert(&outlet.id) {
@@ -160,8 +241,49 @@ impl ServiceConfig {
                     outlet.id
                 );
             }
+            if let Some(hardware) = &outlet.hardware {
+                for (side, branch) in hardware.branches() {
+                    for unit in [branch.valve, branch.flowmeter] {
+                        ensure!(
+                            (1..=254).contains(&unit) && units.insert((&branch.endpoint, unit)),
+                            "outlet {} {side} branch has an invalid or already assigned Modbus unit {unit}",
+                            outlet.id
+                        );
+                    }
+                    branch.calibration.validate().with_context(|| {
+                        format!(
+                            "invalid calibration limits for outlet {} {side} branch",
+                            outlet.id
+                        )
+                    })?;
+                }
+            }
         }
         Ok(())
+    }
+
+    pub(crate) fn calibration_limits(
+        &self,
+        endpoint: &Endpoint,
+        valve: u8,
+        flowmeter: u8,
+    ) -> Result<CalibrationLimits> {
+        let branches = self
+            .outlets
+            .iter()
+            .filter_map(|outlet| outlet.hardware.as_ref())
+            .flat_map(OutletHardware::branches);
+        for (_, branch) in branches.filter(|(_, branch)| &branch.endpoint == endpoint) {
+            if branch.valve == valve && branch.flowmeter == flowmeter {
+                return Ok(branch.calibration);
+            }
+            ensure!(
+                ![branch.valve, branch.flowmeter].contains(&valve)
+                    && ![branch.valve, branch.flowmeter].contains(&flowmeter),
+                "valve {valve} and flowmeter {flowmeter} conflict with a configured pair on this endpoint"
+            );
+        }
+        Ok(CalibrationLimits::default())
     }
 }
 
@@ -204,6 +326,7 @@ mod tests {
                 default_flow_lpm: 7.0,
                 max_flow_lpm: 8.0,
                 max_run_seconds: 900,
+                hardware: None,
             }],
         }
     }

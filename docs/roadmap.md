@@ -26,13 +26,10 @@ matters and what it is waiting for.
 
 ## Hardware and control
 
-- **Sensor inventory.** Identify the pressure transmitters, inlet temperature
-  probes and a mixed-water probe before any physical mixing outlet can be
-  configured. One [SBWR](sbwr/README.md) temperature probe is modelled,
-  decoded by `probe` and in the inventory, with no role assigned yet. Known
-  device geometry and branch assignments are recorded in
-  [config.toml](../config.toml); no physical mixed-water probe has been
-  identified.
+- **Inlet sensor inventory.** Identify the hot and cold inlet pressure and
+  temperature probes. Confirm their models, interfaces and measurement scales
+  before adding them to the
+  [installation inventory](../config.toml).
 - **Bus timing.** Use an oscilloscope or bus sniffer to find why the
   [DR134 in simple mode](dr134/README.md#dry-bench-multi-unit-timing)
   lost replies when switching from probe 30 to meter 50 or 51, and why

@@ -82,7 +82,7 @@ id = "dr134"
 modbus_endpoint = "192.168.1.112:502"
 manage = false
 
-# The valves have the Waveshare bus to themselves. The meters, and later the probes, are on the
+# The valves have the Waveshare bus to themselves. The meters and the SBWR probe are on the
 # DR134 behind an isolated hub; see docs/e810/README.md.
 [[valves]]
 id = "valve-70"
@@ -109,9 +109,9 @@ id = "flowmeter-51"
 gateway = "dr134"
 unit = 51
 
-# An SBWR temperature probe, with no role assigned yet; see docs/sbwr/README.md.
+# SBWR mixed-water temperature probe for the shower; physical inventory only.
 [[probes]]
-id = "probe-30"
+id = "shower-mixed-temperature"
 gateway = "dr134"
 unit = 30
 

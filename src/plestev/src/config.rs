@@ -858,7 +858,7 @@ max_run_seconds = 60
                 .iter()
                 .map(|probe| (probe.id.as_str(), probe.gateway.as_str(), probe.unit.get()))
                 .collect::<Vec<_>>(),
-            [("probe-30", "dr134", 30)]
+            [("shower-mixed-temperature", "dr134", 30)]
         );
         let endpoint = |host: &str| net::modbus_endpoint(host).unwrap();
         let (waveshare, dr134) = (endpoint("192.168.1.200"), endpoint("192.168.1.112"));

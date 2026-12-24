@@ -1,10 +1,10 @@
 # Hardware notes
 
-The installed gateways, physical device IDs, valve geometry, branch
-assignments and available calibration data live in the single-installation
-[config.toml](../config.toml). Keep that file as the source of truth instead
-of duplicating inventory tables here. The selected calibration path is
-relative to the configuration file.
+The installed gateways, physical device IDs, valve geometry, branch and
+probe assignments, and available calibration data live in the
+single-installation [config.toml](../config.toml). Keep that file as the
+source of truth instead of duplicating inventory tables here. The selected
+calibration path is relative to the configuration file.
 
 ## Device notes
 
@@ -24,12 +24,10 @@ relative to the configuration file.
 - [Pressure transmitter protocol reference](pressure/Pressure-level-sensor.pdf):
   a protocol document only; a matching installed model has not been identified.
 
-No physical mixed-water temperature probe has been identified. A mixing outlet
-requires one, so the recorded physical branches remain inventory-only. One
-SBWR temperature probe is on the bench and in the inventory, with no role
-assigned yet. Inlet
-pressure sensors remain unidentified. Do not invent addresses, probe
-protocols or sensor behavior.
+The [SBWR temperature probe](sbwr/README.md) is assigned to the shower's
+mixed-water outlet. The hot and cold inlet pressure and temperature probes
+still need to be identified. The physical branches and probe remain
+inventory-only; the service gets its temperature readings from the simulator.
 
 ## Communication topology
 
@@ -46,7 +44,7 @@ flowchart LR
     bus["RS-485 / Modbus RTU"]
     valves["A20-485 valves"]
     flow["K24 flowmeters"]
-    sensors["SBWR temperature probes"]
+    sensors["SBWR mixed-water probe"]
 
     app -->|"simulation only"| simulator
     bench -->|"manual, explicit endpoint"| gateways

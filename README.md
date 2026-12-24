@@ -8,12 +8,12 @@ independent hardware protections and a separate safety review are required
 before that boundary changes. Separate [bench subcommands](docs/bench.md) can
 inspect and move real devices by hand, outside the control loop.
 
-`config.toml` is the single-installation configuration and physical inventory.
-It records the two known A20-485 / K24 branches and declares three loopback
-simulation outlets. A mixing outlet requires a mixed-water probe; a clean-water
-outlet has one valve and flowmeter and no temperature controls. The physical
-branches do not yet have a known mixed-water probe, so they are inventory-only
-and are never treated as a physical outlet.
+[config.toml](config.toml) is the single-installation configuration and
+physical inventory. It records the two A20-485 / K24 branches and the
+shower's SBWR mixed-water temperature probe, and declares three loopback
+simulation outlets. The physical devices are inventory-only: the shower
+simulation uses its own mixed-water temperature reading.
+A clean-water outlet has one valve and flowmeter and no temperature controls.
 
 ## Documentation
 

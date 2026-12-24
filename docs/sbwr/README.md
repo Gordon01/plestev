@@ -72,8 +72,10 @@ It was checked dry, in air, on 24 December 2026:
 probe serves it, a decoder that reads the temperature only under one decimal
 place, and a simulated probe with the bench probe's exceptions. The simulator
 does not serve it yet. `plestev probe --temperature 30` decodes every
-register, naming the known ones and printing the rest raw. The configuration
-lists probes under `[[probes]]`, with units 1–247; unit 30 has no role yet.
+register, naming the known ones and printing the rest raw. The
+[installation inventory](../../config.toml) records unit 30 as
+`shower-mixed-temperature`, the shower's mixed-water probe. The service
+still reads mixed-water temperature from the loopback simulator.
 
 The model accepts the sheet's address and baud writes through function 06,
 but they have not been tried on the probe. Treat it as read-only.

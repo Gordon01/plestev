@@ -25,8 +25,9 @@ matters and what it is waiting for.
   50\. Valve 70 is plumbed into the hot branch and closed, ready for
   `calibrate`'s preflight. Check its flow against meter 50, then calibrate it.
 - **Meter 50 failure.** Meter 50 [no longer senses flow](k24/README.md#bench-behaviour):
-  at 30 % it read 0 on its own display while water ran. Inspect or replace it
-  before calibrating valve 70. Its occasional unanswered reads, also seen once
+  gasket debris jammed its gears. Clean it and fit a new gasket, or replace
+  it, then check it against a bucket before calibrating valve 70. Its
+  occasional unanswered reads, also seen once
   on meter 51, point separately at the DR134 side of the bus. Calibration
   measures outliers again and tolerates two unanswered meter reads in a row.
   If the meter stays unreliable, the emergency close reports the flow as

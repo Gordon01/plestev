@@ -288,10 +288,10 @@ back with Vircom fixed it. Plestev does not implement that download.
 
 1. Extract the package. The `2043_waveshare_web_zx` folder holds
    `index.html`, `ip.html`, `ip_en.html`, `ok.html` and `logo.png`.
-2. In Vircom, search for the gateway and open its device settings.
-3. Open the web page and code download tool, choose a web page download,
+1. In Vircom, search for the gateway and open its device settings.
+1. Open the web page and code download tool, choose a web page download,
    select the extracted folder, and download it to the gateway.
-4. Check that `curl http://192.168.1.200/` returns the login page.
+1. Check that `curl http://192.168.1.200/` returns the login page.
 
 The capability byte (`0x68` = `0xBE`) does not advertise web download (bit 0
 is clear), yet the bench gateway accepted it.

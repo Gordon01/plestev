@@ -13,7 +13,7 @@ matters and what it is waiting for.
    `plestev gateway waveshare show`. A [capture of Vircom](gateway/README.md#configuration)
    showed nothing Plestev's packets need to copy. Still to do: decide whether
    to manage network settings.
-2. **USR-DR134 bus.** `plestev gateway dr134` and `model = "dr134"` read and
+1. **USR-DR134 bus.** `plestev gateway dr134` and `model = "dr134"` read and
    set the [USR-DR134](dr134/README.md) over its web interface; a reversible
    poll interval change ran on the bench unit, through its restart. Still to
    do: identify units 50 and 70 on its bus, and decide whether the bus needs
@@ -56,7 +56,7 @@ matters and what it is waiting for.
    Still to do: find out why both passes of the ninth run read about
    0.35 L/min above the plateau near 60 %. Service loading of calibration
    data remains separate work.
-4. **Valve restarts.** The bench valve's controller
+1. **Valve restarts.** The bench valve's controller
    [restarts](a20/README.md#restarts) at more than half of its reversals, but
    never did in dry tests before water was connected. Its own 24 V supply, a
    440 µF capacitor and moving the meter ahead of it did not help, no
@@ -65,7 +65,7 @@ matters and what it is waiting for.
    operator can fit later: if it does not restart, this valve is faulty.
    Draining the bench valve and letting it dry out before testing it again
    would show whether moisture causes the restarts.
-5. **Hardware-in-the-loop tests.** Run the bench tests against real devices
+1. **Hardware-in-the-loop tests.** Run the bench tests against real devices
    when `PLESTEV_HIL_ENDPOINT`, `PLESTEV_HIL_VALVE` and
    `PLESTEV_HIL_FLOWMETER` are set, and skip them otherwise: decode a probe,
    move the valve to 30 % and see the feedback follow, then close it.
@@ -75,18 +75,18 @@ matters and what it is waiting for.
 6. **Inventory.** Identify the pressure transmitters and the temperature
    probes, and the installed device counts (the **TBD** entries in the
    [hardware inventory](hardware.md)).
-7. **Bus timing.** Find out why a device ignores requests that follow the
+1. **Bus timing.** Find out why a device ignores requests that follow the
    other device's reply too closely, and why Modbus Poll lost more meter
    replies than valve replies, with an oscilloscope or a bus sniffer. Check the
    RS-485 termination too; Waveshare's FAQ recommends removing the 120 Ω
    resistors on short buses. A shorter quiet time would speed up every poll.
-8. **Client-side quiet time.** Research whether Plestev's Modbus client should
+1. **Client-side quiet time.** Research whether Plestev's Modbus client should
    enforce a delay between requests to different unit IDs, rather than relying
    only on gateway conflict detection. Compare reliability and latency against
    the gateway's 200 ms bus-idle setting, including concurrent clients and
    gateways that do not provide bus-idle enforcement; use the results to decide
    whether and how to implement it.
-9. **Hardware control.** The service is simulation-only. Driving plumbing
+1. **Hardware control.** The service is simulation-only. Driving plumbing
    needs hardware register maps, independent hardware protections and a
    separate safety review. Its 400 ms Modbus timeout suits the simulator only;
    through the bench gateway a request can take 450 ms, or about 700 ms with

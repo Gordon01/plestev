@@ -242,9 +242,15 @@ both stopped counting under flow and left a read unanswered (see the
 opening point is an outlier when it reads under half the previous point's
 flow or no flow at all. The valve then holds its target and the point is
 measured again, up to 5 times, each recorded as a `remeasure` event. If it
-is still an outlier, the sweep stops: `NoFlow` when it reads no flow, a flow
-drop otherwise. The flow-by proof point with no earlier flow still stops at
-once, since a wrong branch or a closed supply looks the same.
+is still an outlier, the sweep stops with a flow drop. The flow-by proof
+point with no earlier flow still stops at once as `NoFlow`, since a wrong
+branch or a closed supply looks the same.
+
+A stuck meter reads 0 just like stopped water. So when the run stops for a
+flow drop, a stale clock, a falling count or the meter's third unanswered
+read in a row, the emergency close confirms only the valve's position. It
+then reports `FlowUnverified`, with a `closure_flow_unverified` event in the
+CSV, instead of a verified stop. Check the drain yourself.
 
 A reading with the target unset means the controller restarted. Its CSV
 phase is `restart`, it never counts as settled, and the target is re-sent

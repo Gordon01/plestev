@@ -28,7 +28,8 @@ matters and what it is waiting for.
   while water flowed, and once left a read unanswered. Time it against a
   bucket at several openings to find whether the meter or its wiring is at
   fault. Calibration now measures such outliers again and tolerates two
-  unanswered meter reads in a row.
+  unanswered meter reads in a row. If the meter stays unreliable, the
+  emergency close reports the flow as unverified.
 
 ## Bench and calibration
 

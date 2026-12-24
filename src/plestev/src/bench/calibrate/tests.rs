@@ -507,7 +507,12 @@ async fn unanswered_meter_reads_do_not_stop_the_sweep_until_a_third_in_a_row() {
             Ok(_) => assert!(completes),
             Err(error) => {
                 assert!(!completes, "{error:#}");
+                assert!(matches!(
+                    error.downcast_ref::<Stop>(),
+                    Some(Stop::FlowUnverified(3))
+                ));
                 assert_eq!(error.downcast_ref::<NoReply>().map(|m| m.unit), Some(3));
+                assert!(trace.contains(",closure_flow_unverified,"), "{trace}");
             }
         }
         assert_stopped(&mut bus.valve).await;
@@ -554,12 +559,18 @@ async fn a_lasting_meter_dropout_stops_after_measuring_again() {
     })
     .await
     .unwrap_err();
+    // A dead meter reads 0 like stopped water, so the close cannot prove the flow stopped.
     assert!(matches!(
         error.downcast_ref::<Stop>(),
-        Some(Stop::NoFlow(8))
+        Some(Stop::FlowUnverified(3))
+    ));
+    assert!(matches!(
+        error.root_cause().downcast_ref::<Stop>(),
+        Some(Stop::FlowDrop { percent: 8, .. })
     ));
     let trace = String::from_utf8(csv).unwrap();
     assert_eq!(trace.matches(",remeasure,").count(), 5, "{trace}");
+    assert!(trace.contains(",closure_flow_unverified,"), "{trace}");
     assert!(!trace.contains(",10,1000,"));
     assert_stopped(&mut bus.valve).await;
 }

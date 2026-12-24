@@ -177,6 +177,22 @@ enum Stop {
     Position(u8),
     #[error("CLOSURE UNVERIFIED: isolate the supply manually NOW; close failed: {0:#}")]
     Unverified(anyhow::Error),
+    #[error(
+        "valve closed, but flow is unverified because K24 unit {0} was unreliable; check that the water has stopped"
+    )]
+    FlowUnverified(u8),
+}
+
+impl Stop {
+    /// Whether `error` came from a meter whose zero cannot be told apart from stopped water.
+    fn meter_unreliable(error: &anyhow::Error, flowmeter: u8) -> bool {
+        matches!(
+            error.downcast_ref::<Self>(),
+            Some(Self::FlowDrop { .. } | Self::Stale | Self::Meter)
+        ) || error
+            .downcast_ref::<NoReply>()
+            .is_some_and(|reply| reply.unit == flowmeter)
+    }
 }
 
 struct Sweep<'a> {
@@ -283,9 +299,16 @@ async fn acquire(
         } else {
             "Calibration aborted."
         };
-        progress(format_args!(
-            "{reason} Closing the valve and checking that flow stops..."
-        ));
+        let meter_unreliable = Stop::meter_unreliable(error, settings.flowmeter);
+        if meter_unreliable {
+            progress(format_args!(
+                "{reason} Closing the valve. The meter was unreliable, so its zero will not prove that the flow stopped..."
+            ));
+        } else {
+            progress(format_args!(
+                "{reason} Closing the valve and checking that flow stops..."
+            ));
+        }
         // Cancellation may have left a request half-read. Never depend on its connection,
         // the original deadline or a functioning CSV writer to send the emergency close.
         sweep.buses.reconnect(IO_TIMEOUT);
@@ -305,6 +328,17 @@ async fn acquire(
                 &close,
             );
             return result.context(Stop::Unverified(close));
+        }
+        if meter_unreliable {
+            let unverified = Stop::FlowUnverified(settings.flowmeter);
+            event_on_failure(
+                sweep.csv,
+                settings,
+                sweep.started,
+                "closure_flow_unverified",
+                &anyhow!("{unverified}"),
+            );
+            return result.context(unverified);
         }
         return result.context("calibration aborted; valve closed and flow verified stopped");
     }
@@ -434,14 +468,10 @@ impl Sweep<'_> {
         }) = outlier(point)
         {
             if remeasures == REMEASURES {
-                return Err(if to_lpm < MIN_FLOW_LPM {
-                    Stop::NoFlow(percent)
-                } else {
-                    Stop::FlowDrop {
-                        percent,
-                        from_lpm,
-                        to_lpm,
-                    }
+                return Err(Stop::FlowDrop {
+                    percent,
+                    from_lpm,
+                    to_lpm,
                 }
                 .into());
             }

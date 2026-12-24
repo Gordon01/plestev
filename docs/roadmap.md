@@ -48,6 +48,8 @@ matters and what it is waiting for.
    it, which finds a
    plateau on a replay of that run. The command now picks up limits from
    a configured physical branch and saves traces and calibrations automatically.
+   It reports calibration stages and settled measurements directly, with
+   recovered retries kept in the trace by default.
    Still to do: re-run to confirm the plateau on the bench and save a new
    calibration. Service loading of calibration data remains separate work.
 4. **Valve restarts.** The bench valve's controller

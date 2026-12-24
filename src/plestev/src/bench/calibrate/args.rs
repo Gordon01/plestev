@@ -9,8 +9,11 @@ use crate::net::{self, Endpoint};
 
 #[derive(Debug, clap::Parser)]
 #[command(
-    after_help = "Writes a unique CSV trace and, on success, a TOML calibration in \
-    docs/a20/calibrations under the working directory."
+    after_help = "Reports each stage and settled measurement, for example:\n  \
+    Opening | target  15% | measured  15.04% | 0.76 L/min\n\n\
+    Writes a unique CSV trace and, on success, a TOML calibration in \
+    docs/a20/calibrations under the working directory. Recovered retries are \
+    recorded in the trace; set RUST_LOG=plestev::bench=info to see diagnostic logs."
 )]
 pub struct Args {
     /// Run on the loopback simulator (cold pair: --valve 129 --flowmeter 3).

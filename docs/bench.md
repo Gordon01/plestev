@@ -172,6 +172,19 @@ kill or power loss can prevent any close attempt. Check the drain yourself.
 
 ### Measurements and files
 
+The terminal explains preflight, opening, closing, and closure verification as
+they happen. During the sweep, it reports each settled measurement, for example:
+
+```text
+  Opening | target  15% | measured  15.04% | 0.76 L/min
+```
+
+A skipped point is shown because it reduces coverage. Recovered retries stay
+in the CSV rather than interrupting the transcript. Set
+`RUST_LOG=plestev::bench=info` to also see diagnostic logs, including retry
+details and unrounded settled readings. On an abort after motion was
+attempted, watch for the closure outcome; do not assume flow has stopped.
+
 The sweep uses fewer stops and shorter dwells in the no-flow and sustained
 plateau regions, and measures more densely where flow is changing. On the
 way back it takes 3 % steps wherever the opening pass saw the flow change

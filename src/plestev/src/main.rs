@@ -52,15 +52,20 @@ struct Cli {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let default_level = if matches!(&cli.command, Some(bench::Command::Calibrate(_))) {
+        tracing::Level::ERROR
+    } else {
+        tracing::Level::INFO
+    };
     tracing_subscriber::registry()
         .with(
             EnvFilter::builder()
-                .with_default_directive(tracing::Level::INFO.into())
+                .with_default_directive(default_level.into())
                 .from_env_lossy(),
         )
         .with(tracing_subscriber::fmt::layer())
         .init();
-    let cli = Cli::parse();
     if let Some(command) = cli.command {
         return bench::run(command, cli.config.as_deref()).await;
     }

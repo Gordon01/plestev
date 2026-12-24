@@ -262,6 +262,17 @@ Devices never answer some requests: function 06 to the A20-485, and K24
 reads of more than 25 registers. After a series of those, the gateway
 stopped answering everything for minutes, until it was rebooted.
 
+### Clients that disconnect mid-request
+
+If a client closes its connection while a request is on the bus, the gateway
+can send that reply to the next connection. On 24 December 2026, `valve move`
+was killed about 2 s into each of five moves. Each time, the next command's
+close write got the killed client's read reply (transaction 9 or 10 instead
+of 0) as its acknowledgement, and the command stopped on the mismatch. The
+write still landed: the valve was closing when the next move started.
+This may explain the mismatched reply to an emergency close in the
+[fourth wet run](../bench.md#before-a-live-run).
+
 ### Rules for bench use
 
 - Keep the gateway in multi-host mode with a bus idle time of at least 200 ms.

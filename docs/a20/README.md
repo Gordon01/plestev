@@ -170,6 +170,16 @@ run's emergency close. None of the other 146 moves restarted it. One
 re-send recovered each lost target, except at the ninth run's turn, where
 the target still read unset 1 s after the first re-send and a second held.
 
+On 24 December 2026, the valve was taken off the plumbing and tested dry on
+a table, with meter 51 still polled. It read target 100 %,
+normal status and feedback 100.2–100.36 %. It then made 31 `valve move`
+steps of 5–100 %, each one reversing the last, so all were double reversals,
+with 3 s rests. Then came five mid-stroke reversals at 9–14 % opening, made
+by stopping `valve move` about 2 s into each move. None restarted the
+controller, lost its target or left a read unanswered. Reversals paused
+0.75–1.25 s, and full strokes took 9.09 s, as before. Off the plumbing, the
+restarts have stopped, which fits a fault from the water.
+
 The cause is not known, but the supply is unlikely: the same cable ran
 cleanly before the valve met water, and neither the 24 V supply nor the
 capacitor helped. The restarts go on with the water shut and standing in the

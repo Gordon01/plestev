@@ -33,11 +33,11 @@ matters and what it is waiting for.
   from about 68 %, with 0.66 L/min maximum hysteresis, but both passes read
   about 0.35 L/min above the plateau near 60 %. Investigate that difference
   before using another calibration as a physical-control model.
-- **Valve restarts.** The bench valve's controller
-  [restarts](a20/README.md#restarts) at more than half of its reversals.
-  A spare A20 on the same wiring and supply would distinguish a faulty valve
-  from a broader issue. Draining and drying the bench valve may also reveal
-  whether moisture causes the restarts.
+- **Valve restarts.** Valve 71's controller
+  [restarts](a20/README.md#restarts) at most double reversals while
+  plumbed. Taken off the plumbing on 24 December 2026, it made 36 dry
+  reversals without one, which points to moisture. Plumb it again and see
+  whether the restarts return.
 - **Hardware-in-the-loop tests.** When
   `PLESTEV_HIL_ENDPOINT`, `PLESTEV_HIL_VALVE` and `PLESTEV_HIL_FLOWMETER` are
   set, test a read, a move to 30 % and verified closure. Skip these tests when

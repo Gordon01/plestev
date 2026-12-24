@@ -191,11 +191,20 @@ the gateway and their shared isolated supply. Moisture inside the sealed
 actuator is less likely, because the valve ran cleanly on the table straight
 after coming off the plumbing. Other candidates are a transient as the motor
 driver reverses, the shock as the drive takes up its slack, and a firmware
-fault on the reversal path. To test the ground path, the bench is being
-rewired so that the valves have the Waveshare bus to themselves, while the
-meters move to the DR134 behind an [isolated hub](../e810/README.md). The
+fault on the reversal path. The
 datasheet asks for 12–24 V DC, gives a 500 mA locked-rotor current and
 forbids hot-plugging, so change supplies with the power off.
+
+To test the ground path, the bench was rewired that evening: the valves
+have the Waveshare bus to themselves, and the meters and probe sit on the
+DR134 behind an [isolated hub](../e810/README.md). With both valves plumbed
+and the water shut, each made 10 `valve move` steps between 0 and 100 %,
+every one a double reversal, with 3 s rests. Valve 70 lost its target at 7
+of 10 and valve 71 at all 10; re-sends lost it again 2 and 6 times. The
+first unset read came 0.43–1.62 s after the write, and no read went
+unanswered. Isolating the meters did not help, and valve 70, clean in 106
+dry moves before it was plumbed, now restarts like valve 71. The plumbing
+itself, rather than the meters' bus, is now the suspect.
 
 ### Valve 70
 
@@ -225,6 +234,9 @@ Its flow has not been measured. A dry `calibrate` rehearsal with the hot
 branch's limits from [config.toml](../../config.toml) passed preflight and settled at 5–20 %,
 including 14.25 % for 15 %. It then stopped at the 20 % proof point for lack of
 flow and verified the close. It had no restart or unanswered read.
+
+Once plumbed into the hot branch, on the Waveshare bus, it
+[restarts](#restarts) at most double reversals, as valve 71 does.
 
 ### Flow
 

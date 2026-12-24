@@ -37,7 +37,9 @@ carries only the valves.
 ## Bench use
 
 The hub puts an isolation barrier between the DR134 and its devices, which
-the valve bus lacks. This is part of the test of whether valve 71's
-[restarts](../a20/README.md#restarts) come through the water. Record which
+the valve bus lacks. It was fitted to test whether the valves'
+[restarts](../a20/README.md#restarts) come through the meters' wiring; with
+it in place both plumbed valves still restart at most double reversals.
+Record which
 device is on which channel, and how the hub is powered, once the bench is
 rewired.

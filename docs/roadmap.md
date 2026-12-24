@@ -22,9 +22,8 @@ matters and what it is waiting for.
   network settings.
 - **USR-DR134 bus.** The [bench measurements](dr134/README.md#observed-behaviour)
   verified multi-host mode with a 200 ms poll interval for valve 70 and meter
-  50\. Valve 70's [dry travel](a20/README.md#valve-70) showed no restarts in
-  106 moves. Plumb its hot branch, check its flow against meter 50, then
-  calibrate it.
+  50\. Valve 70 is plumbed into the hot branch and closed, ready for
+  `calibrate`'s preflight. Check its flow against meter 50, then calibrate it.
 
 ## Bench and calibration
 
@@ -33,13 +32,12 @@ matters and what it is waiting for.
   from about 68 %, with 0.66 L/min maximum hysteresis, but both passes read
   about 0.35 L/min above the plateau near 60 %. Investigate that difference
   before using another calibration as a physical-control model.
-- **Valve restarts.** Valve 71's controller
-  [restarts](a20/README.md#restarts) at most double reversals while
-  plumbed. Taken off the plumbing on 24 December 2026, it made 36 dry
-  reversals without one, which points to a ground or leakage path through the
-  water. With the valves alone on the Waveshare and the meters behind the
-  [isolated hub](e810/README.md) on the DR134, plumb it again and see whether
-  the restarts return.
+- **Valve restarts.** Both valves' controllers
+  [restart](a20/README.md#restarts) at most double reversals while plumbed,
+  and neither did off the plumbing. Isolating the meters behind the
+  [isolated hub](e810/README.md) did not help. Find the path through the
+  pipework, for example by isolating a valve's body from the pipes or
+  measuring between the pipes and the valves' supply ground.
 - **Hardware-in-the-loop tests.** When
   `PLESTEV_HIL_ENDPOINT`, `PLESTEV_HIL_VALVE` and `PLESTEV_HIL_FLOWMETER` are
   set, test a read, a move to 30 % and verified closure. Skip these tests when

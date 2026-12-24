@@ -59,18 +59,17 @@ impl Bus {
         self.endpoint
     }
 
-    async fn context(&mut self) -> Result<&mut ModbusContext> {
-        let context = match self.context.take() {
-            Some(context) => context,
+    async fn context(&mut self) -> Result<ModbusContext> {
+        match self.context.take() {
+            Some(context) => Ok(context),
             None => {
                 let endpoint = self.endpoint;
                 timeout(self.timeout, tcp::connect(endpoint))
                     .await
                     .with_context(|| format!("timed out connecting to Modbus endpoint {endpoint}"))?
-                    .with_context(|| format!("connect to Modbus endpoint {endpoint}"))?
+                    .with_context(|| format!("connect to Modbus endpoint {endpoint}"))
             }
-        };
-        Ok(self.context.insert(context))
+        }
     }
 
     async fn transact<T>(
@@ -79,34 +78,34 @@ impl Bus {
         what: &str,
         request: impl AsyncFnOnce(&mut ModbusContext) -> tokio_modbus::Result<T>,
     ) -> Result<T> {
-        let io_timeout = self.timeout;
-        let result = async {
-            let context = self.context().await?;
-            context.set_slave(Slave(unit));
-            match timeout(io_timeout, request(context)).await {
-                Err(_) => Err(NoReply {
+        let mut context = self.context().await?;
+        context.set_slave(Slave(unit));
+        let response = match timeout(self.timeout, request(&mut context)).await {
+            Err(_) => {
+                return Err(NoReply {
                     unit,
                     what: what.to_owned(),
                 }
-                .into()),
-                Ok(Err(error)) => {
-                    Err(anyhow::Error::new(error).context(format!("{what} on unit {unit}")))
+                .into());
+            }
+            Ok(Err(error)) => {
+                return Err(anyhow::Error::new(error).context(format!("{what} on unit {unit}")));
+            }
+            Ok(Ok(response)) => response,
+        };
+        match response {
+            Ok(value) => {
+                self.context = Some(context);
+                Ok(value)
+            }
+            Err(code) => {
+                self.context = Some(context);
+                Err(DeviceException {
+                    unit,
+                    code,
+                    what: what.to_owned(),
                 }
-                Ok(Ok(result)) => Ok(result),
-            }
-        }
-        .await;
-        match result {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(code)) => Err(DeviceException {
-                unit,
-                code,
-                what: what.to_owned(),
-            }
-            .into()),
-            Err(error) => {
-                self.context = None;
-                Err(error)
+                .into())
             }
         }
     }
@@ -330,6 +329,12 @@ fn signed_tenths(register: u16) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+        sync::oneshot,
+    };
+
     use super::*;
     use plestev_devices::curve::ValveFlowModel;
     use plestev_sim::{ChannelModel, PlantOptions, Simulator};
@@ -338,6 +343,43 @@ mod tests {
     #[test]
     fn decodes_twos_complement_temperature_registers() {
         assert_eq!(signed_tenths((-12_i16) as u16), -1.2);
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_read_discards_its_connection_before_the_next_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let (request_seen, seen) = oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let (mut abandoned, _) = listener.accept().await.unwrap();
+            let mut first_request = [0; 12];
+            abandoned.read_exact(&mut first_request).await.unwrap();
+            request_seen.send(()).unwrap();
+
+            let (mut reconnected, _) = listener.accept().await.unwrap();
+            let mut second_request = [0; 12];
+            reconnected.read_exact(&mut second_request).await.unwrap();
+            assert_eq!(second_request[6..8], [50, 3]);
+
+            let mut response = [0; 11];
+            response[..2].copy_from_slice(&second_request[..2]);
+            response[5] = 5;
+            response[6..11].copy_from_slice(&[50, 3, 2, 0x12, 0x34]);
+            reconnected.write_all(&response).await.unwrap();
+        });
+
+        let mut bus = Bus::new(endpoint, Duration::from_secs(5));
+        {
+            let request = bus.read_holding(50, 0, 1);
+            tokio::pin!(request);
+            tokio::select! {
+                result = &mut request => panic!("read unexpectedly completed: {result:?}"),
+                result = seen => result.unwrap(),
+            }
+        }
+
+        assert_eq!(bus.read_holding(50, 0, 1).await.unwrap(), [0x1234]);
+        peer.await.unwrap();
     }
 
     #[tokio::test]

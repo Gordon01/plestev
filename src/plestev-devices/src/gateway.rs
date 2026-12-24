@@ -1,5 +1,7 @@
 //! Serial gateways between Plestev's Modbus TCP client and the RS-485 field bus, and how each
-//! model is set up. The types here are shared by the models.
+//! model is set up: the Waveshare over its UDP management port (see `docs/gateway/`), the
+//! USR-DR134 over its web interface (see `docs/dr134/`). The types here are shared by the
+//! models.
 
 use std::fmt;
 
@@ -128,4 +130,20 @@ impl fmt::Display for StopBits {
     }
 }
 
+/// Six bytes written as twelve hex digits, optionally separated by `-` or `:`, as device IDs
+/// and MAC addresses are.
+fn six_bytes(text: &str) -> Option<[u8; 6]> {
+    let digits: Vec<u8> = text
+        .chars()
+        .filter(|c| !matches!(c, '-' | ':'))
+        .map(|c| c.to_digit(16).map(|digit| digit as u8))
+        .collect::<Option<_>>()?;
+    let (pairs, []) = digits.as_chunks::<2>() else {
+        return None;
+    };
+    let pairs: &[[u8; 2]; 6] = pairs.try_into().ok()?;
+    Some(pairs.map(|[high, low]| high << 4 | low))
+}
+
+pub mod dr134;
 pub mod waveshare;

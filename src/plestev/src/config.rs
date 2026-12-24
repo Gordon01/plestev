@@ -303,7 +303,10 @@ fn default_installation_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plestev_devices::gateway::waveshare::{Mode, Parity};
+    use plestev_devices::gateway::{
+        dr134::ModbusMode,
+        waveshare::{Mode, Parity},
+    };
 
     fn config() -> ServiceConfig {
         ServiceConfig {
@@ -362,11 +365,9 @@ max_run_seconds = 180
         assert!(validate_id("bad id").is_err());
     }
 
-    #[test]
-    fn gateway_settings_are_checked_when_loading() {
-        let load = |gateway: &str| {
-            ServiceConfig::from_toml(&format!(
-                r#"{gateway}
+    fn with_gateway(gateway: &str) -> Result<ServiceConfig> {
+        ServiceConfig::from_toml(&format!(
+            r#"{gateway}
 
 [[outlets]]
 id = "shower"
@@ -378,8 +379,12 @@ default_flow_lpm = 7.0
 max_flow_lpm = 8.0
 max_run_seconds = 900
 "#
-            ))
-        };
+        ))
+    }
+
+    #[test]
+    fn gateway_settings_are_checked_when_loading() {
+        let load = with_gateway;
         let loaded = load(
             r#"
 [gateway]
@@ -428,6 +433,50 @@ multi_host_wait_ms = 288
             "[gateway]\nmodel = \"waveshare\"\nhost = \"gw\"\n[gateway.settings]\nmode = \"simple\"\nmulti_host_wait_ms = 512",
         ] {
             assert!(load(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_dr134_gateway_takes_its_own_settings() {
+        let loaded = with_gateway(
+            r#"
+[gateway]
+model = "dr134"
+host = "192.168.1.112"
+mac = "d4-ad-20-e2-f8-71"
+
+[gateway.settings]
+mode = "multi-host"
+poll_timeout_ms = 200
+poll_interval_ms = 200
+abnormal_response = true
+"#,
+        )
+        .unwrap();
+        let Some(GatewayConfig::Dr134(gateway)) = loaded.gateway else {
+            panic!("not a DR134 gateway");
+        };
+        assert_eq!(gateway.mac.unwrap().to_string(), "d4-ad-20-e2-f8-71");
+        assert_eq!(
+            (gateway.user.as_str(), gateway.password.as_str()),
+            ("admin", "admin")
+        );
+        assert_eq!(gateway.settings.mode, Some(ModbusMode::MultiHost));
+        assert_eq!(gateway.settings.poll_timeout_ms.unwrap().ms(), 200);
+        assert_eq!(gateway.settings.abnormal_response, Some(true));
+
+        for bad in [
+            "host = \"\"",
+            "host = \"gw\"\nmac = \"d4-ad\"",
+            "host = \"gw\"\n[gateway.settings]\npoll_timeout_ms = 49",
+            "host = \"gw\"\n[gateway.settings]\npoll_interval_ms = 0",
+            "host = \"gw\"\n[gateway.settings]\nbaud = 599",
+            "host = \"gw\"\n[gateway.settings]\nmode = \"storage\"",
+            "host = \"gw\"\n[gateway.settings]\nname = \"it's\"",
+            "host = \"gw\"\n[gateway.settings]\nmulti_host_wait_ms = 512",
+        ] {
+            let bad = format!("[gateway]\nmodel = \"dr134\"\n{bad}");
+            assert!(with_gateway(&bad).is_err(), "{bad}");
         }
     }
 

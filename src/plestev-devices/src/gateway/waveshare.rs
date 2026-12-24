@@ -147,18 +147,9 @@ impl FromStr for DeviceId {
 
     /// Twelve hex digits, optionally separated by `-` or `:`.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let invalid = || InvalidDeviceId(text.to_owned());
-        let digits: Vec<u8> = text
-            .chars()
-            .filter(|c| !matches!(c, '-' | ':'))
-            .map(|c| c.to_digit(16).map(|digit| digit as u8))
-            .collect::<Option<_>>()
-            .ok_or_else(invalid)?;
-        let (pairs, []) = digits.as_chunks::<2>() else {
-            return Err(invalid());
-        };
-        let pairs: &[[u8; 2]; 6] = pairs.try_into().map_err(|_| invalid())?;
-        Ok(Self(pairs.map(|[high, low]| high << 4 | low)))
+        super::six_bytes(text)
+            .map(Self)
+            .ok_or_else(|| InvalidDeviceId(text.to_owned()))
     }
 }
 

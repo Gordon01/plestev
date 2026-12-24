@@ -538,6 +538,16 @@ mod tests {
         assert!(set(&["--baud", "9601"]).is_err());
         assert!(set(&["--multi-host-wait-ms", "9000"]).is_err());
         assert!(set(&["--modbus-port", "0"]).is_err());
+
+        let dr134 = |args: &[&str]| {
+            let base = ["plestev", "gateway", "dr134", "set", "--simulate"];
+            Cli::try_parse_from(base.iter().chain(args))
+        };
+        assert!(dr134(&["--mode", "multi-host", "--poll-interval-ms", "200"]).is_ok());
+        assert!(dr134(&["--mac", "d4-ad-20-e2-f8-71", "--abnormal-response", "true"]).is_ok());
+        assert!(dr134(&["--mode", "storage"]).is_err());
+        assert!(dr134(&["--poll-timeout-ms", "49"]).is_err());
+        assert!(dr134(&["--multi-host-wait-ms", "512"]).is_err());
     }
 
     #[test]

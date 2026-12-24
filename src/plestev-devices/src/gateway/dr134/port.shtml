@@ -1,0 +1,611 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" style="padding:0px;">
+<head>
+<title></title>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+<link rel="stylesheet" type="text/css" href="style2.css" />
+<script type="text/javascript" src="cfg.js"></script>
+<script src="Cn.js"></script>
+<script src="En.js"></script>
+</head>
+<script type="text/javascript">
+function SetFormDefaults(){
+document.config.br.value=_br;
+FindAndSelect(document.config.stop,sb);
+FindAndSelect(document.config.bc,bc);
+FindAndSelect(document.config.parity,par);
+document.config.tlp.value=_tlp;
+document.config.trp.value=_trp;
+document.config.tnm.value=tnm;
+document.config.mult.value=mult;
+document.config.rip.value=rip;
+document.config.cmode.value=cmode;
+document.config.cnum.value=_cnum;
+document.config.umode.value=umode;
+document.config.shortc.value=shortc;
+document.config.shortct.value=_shortct;
+document.config.htpch.value=htpch;
+document.config.htpot.value=_htpot;
+document.config.htpcoh.value=htpcoh;
+ui_switch();
+}
+function ui_switch(){
+var tnmode=document.config.tnm.value;
+if(tnmode == 1){
+  document.config.trp.disabled=true;
+  document.config.rip.disabled=true;
+}else{
+  document.config.trp.disabled=false;
+  document.config.rip.disabled=false;
+}
+if(tnmode==2)
+{
+  document.config.mult.value=mult;
+}
+else
+{
+  document.config.mult.value=0;
+}
+if(tnmode==4)
+{
+document.getElementById("lport").style.display = '';
+document.getElementById("rport").style.display = '';
+document.getElementById("mult1").style.display= "none";
+document.getElementById("rip1").style.display='';
+document.getElementById("unode1").style.display= "none";
+document.getElementById("shortc1").style.display= "none";
+document.getElementById("shortct1").style.display= "none";
+document.getElementById("cmode1").style.display= "none";
+document.getElementById("cnum1").style.display= "none";
+document.getElementById("htp1").style.display='';
+document.getElementById("htp2").style.display='';
+document.getElementById("htp3").style.display='';
+document.getElementById("htp4").style.display='';
+document.getElementById("htp5").style.display='';
+}else if(tnmode==5)
+{
+document.getElementById("lport").style.display = "none";
+document.getElementById("rport").style.display = "none";
+document.getElementById("mult1").style.display= "none";
+document.getElementById("rip1").style.display="none";
+document.getElementById("unode1").style.display="none";
+document.getElementById("shortc1").style.display="none";
+document.getElementById("shortct1").style.display="none";
+document.getElementById("cmode1").style.display="none";
+document.getElementById("cnum1").style.display="none";
+document.getElementById("htp1").style.display="none";
+document.getElementById("htp2").style.display="none";
+document.getElementById("htp3").style.display="none";
+document.getElementById("htp4").style.display="none";
+document.getElementById("htp5").style.display="none";
+}else if(tnmode==2)
+{
+document.getElementById("lport").style.display = '';
+document.getElementById("rport").style.display = '';
+document.getElementById("mult1").style.display='';
+document.getElementById("rip1").style.display='';
+document.getElementById("unode1").style.display='';
+document.getElementById("shortc1").style.display= "none";
+document.getElementById("shortct1").style.display= "none";
+document.getElementById("cmode1").style.display= "none";
+document.getElementById("cnum1").style.display= "none";
+document.getElementById("htp1").style.display="none";
+document.getElementById("htp2").style.display="none";
+document.getElementById("htp3").style.display="none";
+document.getElementById("htp4").style.display="none";
+document.getElementById("htp5").style.display="none";
+}
+else if (tnmode == 1) {
+  document.getElementById("lport").style.display = '';
+  document.getElementById("rport").style.display = '';
+  document.getElementById("mult1").style.display = "none";
+  document.getElementById("rip1").style.display = '';
+  document.getElementById("unode1").style.display = "none";
+  document.getElementById("shortc1").style.display = "none";
+  document.getElementById("shortct1").style.display = "none";
+  document.getElementById("cmode1").style.display = '';
+  document.getElementById("cnum1").style.display = '';
+  document.getElementById("htp1").style.display = "none";
+  document.getElementById("htp2").style.display = "none";
+  document.getElementById("htp3").style.display = "none";
+  document.getElementById("htp4").style.display = "none";
+  document.getElementById("htp5").style.display = "none";
+} 
+else if (tnmode == 3) {
+  document.getElementById("lport").style.display = '';
+  document.getElementById("rport").style.display = '';
+  document.getElementById("mult1").style.display = "none";
+  document.getElementById("rip1").style.display = '';
+  document.getElementById("unode1").style.display = "none";
+  document.getElementById("shortc1").style.display = "none";
+  document.getElementById("shortct1").style.display = "none";
+  document.getElementById("cmode1").style.display = "none";
+  document.getElementById("cnum1").style.display = "none";
+  document.getElementById("htp1").style.display = "none";
+  document.getElementById("htp2").style.display = "none";
+  document.getElementById("htp3").style.display = "none";
+  document.getElementById("htp4").style.display = "none";
+  document.getElementById("htp5").style.display = "none";
+} else
+{
+document.getElementById("lport").style.display = '';
+document.getElementById("rport").style.display = '';
+document.getElementById("mult1").style.display= "none";
+document.getElementById("rip1").style.display='';
+document.getElementById("unode1").style.display= "none";
+document.getElementById("shortc1").style.display='';
+document.getElementById("shortct1").style.display='';
+document.getElementById("cmode1").style.display= "none";
+document.getElementById("cnum1").style.display= "none";
+document.getElementById("htp1").style.display="none";
+document.getElementById("htp2").style.display="none";
+document.getElementById("htp3").style.display="none";
+document.getElementById("htp4").style.display="none";
+document.getElementById("htp5").style.display="none";
+}
+multi_func();
+}
+function multicase_func(name)
+{
+var value = name.value;
+var str = '';
+var tnm = document.config.tnm.value;;
+var result = 1, j = 0, i = 0;
+var a = 0, b = 0, c = 0, d = 0;
+var zero_b = 0, zero_c = 0;
+var arr = value.split('');
+{
+if(tnm == 2)
+{
+if(value.length < 7)
+{
+result = 0;
+}
+for(var i = 0; i < value.length; i++)
+{
+if(arr[i] == '.')
+{
+j++;
+if(i == 0)
+{
+result = 0;
+break;
+}
+if(i >=1)
+{
+if(arr[i] == arr[i-1])
+{
+result = 0;
+break;
+}}}
+else
+{
+if((arr[i] < '0') || (arr[i] > '9'))
+{
+result = 0;
+break;
+}
+else
+{
+if(j == 0)
+{
+a++;
+}
+else if(j == 1)
+{
+b++;
+}
+else if(j == 2)
+{
+c++;
+}
+else if(j == 3)
+{
+d++;
+}}}}
+if(j != 3)
+{
+result = 0;
+}
+if(result == 1)
+{
+if((a != 3) || (d == 0))
+{
+return 0;
+}
+j = 0;
+if(b >= 1)
+{
+for(i=0;i<b;i++)
+{
+if(arr[a+1+i] == '0')
+{
+j++;
+}}}
+if(b == j)
+{
+zero_b = 1;
+}
+j = 0;
+if(c >= 1)
+{
+for(i=0;i<c;i++)
+{
+if(arr[a+b+2+i] == '0')
+{
+j++;
+}}}
+if(c == j)
+{
+zero_c = 1;
+}
+if((a == 3) && (b == 1) && (c == 1) && (d == 1))
+{
+if((arr[0] == '2') && (arr[1] == '2') && (arr[2] == '4')&& (arr[3] == '.') && (arr[4] == '0')
+&& (arr[5] == '.') && (arr[6] == '0')&& (arr[7] == '.') )
+{
+if(arr[8] < 2)
+{
+return 0;
+}}}
+if((arr[0] == '2') && (arr[1] == '2') && (arr[2] == '4'))
+{
+if((zero_b == 1) && (zero_c == 1))
+{
+if(d == 1)
+{
+if(arr[a+b+c+3] < 2)
+{
+return 0;
+}
+}
+else if(d == 2)
+{
+if((arr[a+b+c+3] == '0') && (arr[a+b+c+4] < 2))
+{
+return 0;
+}
+}
+else if(d == 3)
+{
+if((arr[a+b+c+3] == '0') && (arr[a+b+c+4] == '0') && (arr[a+b+c+5] < 2))
+{
+return 0;
+}}}}
+if(a == 3)
+{
+if((arr[0] != '2') || (arr[1] < '2') || (arr[1] > '3'))
+{
+return 0;
+}
+if((arr[0] == '2') || ((arr[1] >= '2') && (arr[1] <= '3')))
+{ 
+if(arr[1] == '2')
+{
+if(arr[2] < '4')
+{
+return 0;
+}}}}
+if(b == 3)
+{
+if(arr[a+1] <= '2')
+{
+if(arr[a+1] == '2')
+{
+if(arr[a+2] > '5')
+{
+return 0;
+}
+else
+{
+if(arr[a+2] == '5')
+{
+if(arr[a+3] > '5')
+{
+return 0;
+}}}}}
+else
+{
+return 0;
+}
+}
+if(c == 3)
+{
+if(arr[a+b+2] <= '2')
+{
+if(arr[a+b+2] == '2')
+{
+if(arr[a+b+3] > '5')
+{
+return 0;
+}
+else
+{
+if(arr[a+b+3] == '5')
+{
+if(arr[a+b+4] > '5')
+{
+return 0;
+}}}}}
+else
+{
+return 0;
+}
+}
+if(d == 3)
+{
+if(arr[a+b+c+3] <= '2')
+{
+if(arr[a+b+c+3] == '2')
+{
+if(arr[a+b+c+4] > '5')
+{
+return 0;
+}
+else
+{
+if(arr[a+b+c+4] == '5')
+{
+if(arr[a+b+c+5] > '5')
+{
+return 0;
+}}}}}
+else
+{
+return 0;
+}
+}
+if((b > 3) || (c > 3) || (d > 3))
+{
+return 0;
+}}
+else{return 0;}}}
+return 1;
+}
+
+function multi_func()
+{
+var result = 1;
+var tnm = document.config.tnm.value;
+var mult = document.config.mult.value;
+if((tnm == 2) && (mult == 1))
+{
+result = multicase_func(document.config.rip);
+if(result == 0)
+{
+document.config.rip.value = "224.0.0.2";
+!top.ulange ? window.alert("Please confirm that the remote server address range is 224.0.0.2-239.255.255.255 and correct the IP!") : alert("请确认远程服务器地址的范围是否为224.0.0.2 - 239.255.255.255，并修正IP！");
+}
+}
+}
+
+</script>
+<style>
+html{overflow-x:hidden;}
+</style>
+<!--#portvars--><script type='text/javascript' language='JavaScript'><!--
+var _br = 9600;
+var sb = 1;
+var bc = 8;
+var par = 0;
+var _tlp = 502;
+var _trp = 8234;
+var tnm = 1;
+var mult = 0;
+var rip = '192.168.0.201';
+var cmode = 0;
+var _cnum = 4;
+var umode = 0;
+var shortc = 0;
+var _shortct = 3;
+var htpch = 0;
+var _htpot = 10;
+var htpcoh = 0;
+//--></script>
+<body onLoad="SetFormDefaults()">
+<form name="config" action="port.cgi" method="get">
+<input name="port" value="0" type="hidden">
+<div class="top_content" style="width:auto; height:auto">
+  <div class="top">
+    <p data-lang="port.text1"></p>
+  </div>
+  <table width="100%" border="0" cellpadding="2" cellspacing="2">
+    <tbody>
+      <tr>
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text2"></div></td>
+        <td>
+          <div align="left">
+          <!--#brvars--><input name='br' id='br' maxlength='6' size='6' onchange='valuecheck(this,_br,600,230400)' type='text' oninput="value=value.replace(/[^\d]/g,'')" />bps(600~230400)
+        </div>
+        </td>
+      </tr>
+      <tr>
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text3"></div></td>
+        <td><div align="left">
+          <select size="1" name="bc">
+            <option value="5">5</option>
+            <option value="6">6</option>
+            <option value="7">7</option>
+            <option value="8">8</option>
+          </select>
+          bit</div></td>
+      </tr>
+      <tr>
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text4"></div></td>
+        <td><div align="left">
+          <select name="parity">
+            <option value="0">NONE</option>
+            <option value="1">EVEN</option>
+            <option value="2">ODD</option>
+            <option value="3">MARK</option>
+            <option value="4">SPACE</option>
+          </select>
+        </div></td>
+      </tr>
+      <tr>
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text5"></div></td>
+        <td><div align="left">
+          <select size="1" name="stop">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            </select>
+          bit</div></td>
+      </tr>
+      <tr id="lport">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text6"></div></td>
+        <td><div align="left">
+          <input maxlength="5" size="5" name="tlp" onchange="valuecheck(this,_tlp,0,65535)" oninput="value=value.replace(/[^\d]/g,'')"/>
+        (0~65535)</div>
+          <label></label></td>
+      </tr>
+      <tr id="rport">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text7"></div></td>
+        <td><div align="left">
+          <input maxlength="5" size="5" name="trp" onchange="valuecheck(this,_trp,1,65535)" oninput="value=value.replace(/[^\d]/g,'')"/>
+        (1~65535)</div></td>
+      </tr>
+      <tr>
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text8"></div></td>
+        <td><div align="left">
+          <select size="1" name="tnm" onchange="ui_switch();">
+            <option value="0">TCP Client</option>
+            <option value="1">TCP Server</option>
+            <option value="2">UDP Client</option>
+            <option value="3">UDP Server</option>
+            <option value="4">HTTP Client</option>
+            <option value="5">MQTT</option>
+          </select>
+          </div></td>
+      </tr>
+      <tr id="mult1">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text29"></div></td>
+        <td><div align="left">
+          <select size="1" name="mult" onchange="multi_func();">
+            <option value="0">None</option>
+            <option value="1" data-lang="port.text30"></option>
+          </select>
+          </div></td>
+      </tr>
+      <tr id="rip1">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text9"></div></td>
+        <td>
+          <div align="left">
+          <input maxlength="30" size="15" name="rip" onchange="multi_func();" oninput="value=value.replace(/[\u4E00-\u9FA5]/g,'')"/>
+          </div>
+          <div align="left">
+          [<!--#url2ip-->192.168.0.201]</select>
+          </div>
+        </td>
+      </tr>
+      <tr id="unode1">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text12"></div></td>
+        <td><div align="left">
+          <select size="1" name="umode">
+            <option value="0">Close</option>
+            <option value="1">Open</option>
+          </select>
+        </div></td>
+      </tr>
+      <tr id="shortc1">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text21"></div></td>
+        <td>
+          <div align="left">
+          <select size="1" name="shortc">
+            <option value="0">Close</option>
+            <option value="1">Open</option>
+          </select>
+            </div>
+          </td>
+      </tr>
+      <tr id="shortct1">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text22"></div></td>
+        <td><div align="left">
+          <input maxlength="3" size="3" type="text" name="shortct" onchange="valuecheck(this,_shortct,2,255)" oninput="value=value.replace(/[^\d]/g,'')"/>
+          (2~255)</div></td>
+      </tr>
+      <tr id="cmode1">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text10"></div></td>
+        <td><div align="left">
+          <select size="1" name="cmode">
+            <option value="0">KICK</option>
+            <option value="1">KEEP</option>
+          </select>
+            </div></td>
+      </tr>
+      <tr id="cnum1">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text11"></div></td>
+        <td><div align="left">
+          <input maxlength="5" size="6" name="cnum" type="text" onchange="valuecheck(this,_cnum,1,16)" oninput="value=value.replace(/[^\d]/g,'')"/>
+        (1~16)</div></td>
+      </tr>
+      <tr id="htp1">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text23"></div></td>
+        <td><div align="left">
+          <select size="1" name="htpch">
+            <option value="0">GET</option>
+            <option value="1">POST</option>
+          </select>
+        </div></td>
+      </tr>
+      <tr id="htp2">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right">Http URL(<100byte)：</div></td>
+        <td><label><div align="left">
+          <!--#htpurl--><textarea name='htpurl' cols='30' rows='1' maxlength='100'>/1.php?</textarea>
+        </div></label>
+        </td>
+      </tr>
+      <tr id="htp3">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text24"></div></td>
+        <td><label><div align="left">
+          <!--#htphead--><textarea name='htphead' cols='30' rows='3' maxlength='200'>User_Agent: Mozilla/4.0
+Connection: close</textarea>
+         </div></label>
+      </td>
+      </tr>
+      <tr id="htp4">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text25"></div></td>
+        <td><div align="left">
+          <input maxlength="3" size="3" type="text" name="htpot" onchange="valuecheck(this,_htpot,2,255)" oninput="value=value.replace(/[^\d]/g,'')"/>
+          (2~255)</div></td>
+      </tr>
+      <tr id="htp5">
+        <td bordercolor="#FFFFFF" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="port.text26"></div></td>
+        <td><div align="left">
+          <select size="1" name="htpcoh">
+            <option value="0">Close</option>
+            <option value="1">Open</option>
+          </select>
+        </div></td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<button class="button" type="submit" onclick="window.location.href='manage.shtml'" data-lang="port.text13"></button>
+<button class="button" type="reset" onclick="window.location.href='port.shtml'" data-lang="port.text14"></button>
+</form>
+  <div id="sidebar">
+    <ul>
+      <li data-lang="port.text15"></li>
+    </ul>
+    <div id="help"><div align="left">
+    <ul>
+      <li id="lia" data-lang="port.text16"></li>
+      <li id="lib" data-lang="port.text17"></li>
+      <li id="lib" data-lang="port.text18"></li>
+      <li id="lia" data-lang="port.text19"></li>
+      <li id="lib" data-lang="port.text20"></li>
+      <li id="lia" data-lang="port.text27"></li>
+      <li id="lib" data-lang="port.text28"></li>
+      <li id="lib" data-lang="port.text33"></li>
+      <li id="lia" data-lang="port.text31"></li>
+      <li id="lib" data-lang="port.text32"></li>
+    </ul>
+    </div>
+    </div>
+  </div>
+  <script>
+    translate(["index","port"],top.ulange);
+  </script>
+</body>
+</html>

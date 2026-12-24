@@ -18,8 +18,10 @@ use plestev_sim::gateway::waveshare::{BENCH_RESTART, ManagementSimulator};
 use tracing::info;
 
 pub use client::{GatewayError, Timing, commit, discover, plan, read, resolve};
-pub use settings::{Change, GatewayConfig, Plan, Settings, SettingsError};
-use settings::{or_unknown, settings_of};
+use settings::settings_of;
+pub use settings::{GatewayConfig, Plan, Settings, SettingsError};
+
+use super::{format_groups, listed, or_unknown, print_changes};
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -122,25 +124,14 @@ pub fn describe(block: &Block) -> String {
             ("from_serial", format!("{} bytes", traffic.from_serial)),
         ]
     });
-    let mut out = String::new();
-    for (heading, lines) in [
+    format_groups(&[
         ("identity and network (change with Vircom)", &identity[..]),
         ("settings", &settings_of(block)[..]),
         (
             "received since the last restart",
             traffic.as_ref().map_or(&[][..], |lines| &lines[..]),
         ),
-    ] {
-        if lines.is_empty() {
-            continue;
-        }
-        out.push_str(heading);
-        out.push('\n');
-        for (name, value) in lines {
-            let _ = writeln!(out, "  {name:<20} {value}");
-        }
-    }
-    out
+    ])
 }
 
 fn hex_dump(bytes: &[u8; BLOCK_LEN]) -> String {
@@ -153,17 +144,6 @@ fn hex_dump(bytes: &[u8; BLOCK_LEN]) -> String {
         out.push('\n');
     }
     out
-}
-
-fn print_changes(heading: &str, plan: &Plan) {
-    println!("{heading}");
-    let changes = plan.changes();
-    if changes.is_empty() {
-        println!("  only bytes that `show` does not list");
-    }
-    for change in changes {
-        println!("  {change}");
-    }
 }
 
 pub async fn run(command: Command) -> Result<()> {
@@ -209,10 +189,13 @@ pub async fn run(command: Command) -> Result<()> {
             if plan.is_noop() {
                 println!("the gateway already has these settings");
             } else if dry_run {
-                print_changes("would change:", &plan);
+                print_changes("would change:", &plan.changes());
             } else {
                 commit(&plan, Timing::default()).await?;
-                print_changes("changed; the gateway restarted and reports:", &plan);
+                print_changes(
+                    "changed; the gateway restarted and reports:",
+                    &plan.changes(),
+                );
             }
             Ok(())
         }
@@ -233,12 +216,7 @@ pub async fn set_up(config: &GatewayConfig) -> Result<()> {
         info!(%address, "serial gateway settings already applied");
         return Ok(());
     }
-    let changes = plan
-        .changes()
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
+    let changes = listed(&plan.changes());
     info!(%address, %changes, "writing serial gateway settings");
     commit(&plan, Timing::default()).await?;
     info!(%address, "serial gateway restarted with the new settings");

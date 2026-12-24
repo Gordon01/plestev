@@ -1,0 +1,137 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" style="padding:0px;">
+<head>
+<title></title>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+<link rel="stylesheet" type="text/css" href="style2.css" />
+<script type="text/javascript" src="cfg.js"></script>
+<script src="Cn.js"></script>
+<script src="En.js"></script>
+</head>
+<style>
+html{ overflow-x:hidden;}
+</style>
+<!--#sysvars--><script type='text/javascript' language='JavaScript'><!--
+var dname = 'DR134';
+var wen = 1;
+var _wport = 80;
+var uname = 'admin';
+var upwd = 'admin';
+var _pt = 0;
+var _plen = 400;
+var _ndrset = 3600;
+//--></script>
+
+<script>
+function set_var(){
+  document.config.dname.value=dname;
+  document.config.wen.value=wen;
+  document.config.wport.value=_wport;
+  document.config.uname.value=uname;
+  document.config.upwd.value=upwd;
+  document.config.pt.value=_pt;
+  document.config.plen.value=_plen;
+  document.config.ndrset.value=_ndrset;
+
+  webencheck();
+}
+
+function webencheck()
+{
+  if(document.config.wen.value == 1)
+  {
+    document.getElementById("webport").style.display = '';
+  }
+  else
+  {
+    document.getElementById("webport").style.display = 'none';
+  }
+}
+</script>
+<body onLoad="set_var()">
+<form name="config" action="system.cgi" method="get">
+  <div class="top_content" style="height:auto">
+  <div class="top">
+    <p data-lang="system.text1"></p>
+  </div>
+  <table width="100%" border="0" cellpadding="2">
+    <tbody>
+      <tr>
+        <td width="50%" bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="system.text2"></div></td>
+        <td><div align="left">
+          <input maxlength="14" size="14" name="dname" type="text" oninput="value=value.replace(/[\u4E00-\u9FA5]/g,'')"/>
+        </div></td>
+      </tr>
+
+      <tr>
+        <td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="system.text14"></div></td>
+        <td>
+          <div align="left">
+          <select size="1" name="wen" onchange="webencheck()" style="width:130px;">
+          <option value="0">Close</option>
+          <option value="1">Open</option>
+          </select>
+          </div>
+        </td>
+      </tr>
+
+      <tr id="webport">
+        <td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="system.text3"></div></td>
+        <td><div align="left">
+          <input maxlength="5" size="5" name="wport" onchange="valuecheck(this,_wport,1,65535)" oninput="value=value.replace(/[^\d]/g,'')"/>
+        (1~65535)</div></td>
+      </tr>
+      <tr>
+        <td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="system.text4"></div></td>
+        <td><div align="left">
+            <input maxlength="20" size="14" name="uname" type="text" onfocus="gotoldvalve(this)" onchange="check_length(this)" oninput="value=value.replace(/[\u4E00-\u9FA5]/g,'')"/>
+        </div></td>
+      </tr>
+      <tr>
+        <td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="system.text5"></div></td>
+        <td><div align="left">
+            <input maxlength="20" size="14" name="upwd" type="text" onfocus="gotoldvalve(this)" onchange="check_length(this)" oninput="value=value.replace(/[\u4E00-\u9FA5]/g,'')"/>
+        </div></td>
+      </tr>
+    <tr>
+        <td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="system.text6"></div></td>
+        <td><div align="left">
+            <input maxlength="3" size="3" name="pt" type="text" onchange="valuecheck(this,_pt,0,255)" oninput="value=value.replace(/[^\d]/g,'')"/>
+            (ms)(0~255)
+        </div></td>
+      </tr>
+    <tr>
+        <td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="system.text7"></div></td>
+        <td><div align="left">
+            <input maxlength="4" size="4" name="plen" type="text" onchange="valuecheck(this,_plen,1,1024)" oninput="value=value.replace(/[^\d]/g,'')"/>
+            (Byte)(1~1024)
+        </div></td>
+      </tr>
+      <tr><td bgcolor="#FFFFFF" class="gr"><div align="right" data-lang="system.text8"></div></td>
+        <td><div align="left">
+          <input maxlength="5" size="5" name="ndrset" type="text" onchange="valuecheck(this,_ndrset,0,65535)" oninput="value=value.replace(/[^\d]/g,'')"/>
+         (s)(0,60~65535)</div></td>
+    </tr>
+    </tbody>
+  </table>
+</div>
+<button class="button" type="submit" data-lang="system.text9"></button>
+<button class="button" type="reset" onclick="window.location.href='system.shtml' " data-lang="system.text10"></button>
+</form>
+<div id="sidebar">
+  <ul>
+  <li data-lang="system.text11"></li>
+  </ul>
+  <div id="help"><div align="left">
+  <ul>
+  <li id="lia" data-lang="system.text12"></li>
+  <li id="lib" data-lang="system.text13"></li>
+  </ul>
+  </div>
+  </div>
+</div>
+<script>
+  translate(["index","system"],top.ulange);
+</script>
+</body>
+</html>

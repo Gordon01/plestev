@@ -41,11 +41,15 @@ matters and what it is waiting for.
    ±0.3 L/min on the plateau kept it from finding a plateau, so its table
    reaches full open at 100 % demand. Points now take the meter's mean
    instantaneous flow when it holds still and the measured value confirms
-   it, which finds a
-   plateau on a replay of that run. The command now picks up limits from
+   it, and the [ninth run](bench.md#before-a-live-run) found the plateau on
+   the bench, at 12.26 L/min from about 68 %, with its largest hysteresis,
+   0.66 L/min, at 23 %. The command now picks up limits from
    a configured physical branch and saves traces and calibrations automatically.
-   Still to do: re-run to confirm the plateau on the bench and save a new
-   calibration. Service loading of calibration data remains separate work.
+   It reports calibration stages and settled measurements directly, with
+   recovered retries kept in the trace by default.
+   Still to do: find out why both passes of the ninth run read about
+   0.35 L/min above the plateau near 60 %. Service loading of calibration
+   data remains separate work.
 3. **Valve restarts.** The bench valve's controller
    [restarts](a20/README.md#restarts) at more than half of its reversals, but
    never did in dry tests before water was connected. Its own 24 V supply, a

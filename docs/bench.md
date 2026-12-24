@@ -129,6 +129,19 @@ measured value with reply times (see the
 100 % demand commands a full open, where the sixth run's table stopped at
 66 %.
 
+The ninth run, that afternoon, took each point's flow from the meter's mean
+reading where it held still and the measured value confirmed it, and from
+the measured value elsewhere; 25 of its 51 points used the reading. It
+completed in 443 s with 62 L to the drain, no skipped step or unanswered
+read, and a verified close, and wrote
+[`valve-71.toml`](a20/calibrations/valve-71.toml). An attempt just before
+it was interrupted at its first step and closed cleanly. Plateau points
+away from 58–65 % scattered with a standard deviation of 0.03 L/min, against
+0.11 L/min for the measured value alone, and both passes found a plateau:
+`plateau_limited` is true, full scale is 12.26 L/min and 100 % demand
+commands 6797 counts, about 68 %. Its largest hysteresis, 0.66 L/min, again
+sits at 23 %.
+
 Unlike other bench commands, calibration ignores `PLESTEV_ENDPOINT`. A live
 run requires `--live` to confirm these conditions, an explicit `--endpoint`,
 and both unit IDs. With a matching physical branch in the
@@ -171,6 +184,19 @@ fails or water continues to run, isolate the supply manually.** A process
 kill or power loss can prevent any close attempt. Check the drain yourself.
 
 ### Measurements and files
+
+The terminal explains preflight, opening, closing, and closure verification as
+they happen. During the sweep, it reports each settled measurement, for example:
+
+```text
+  Opening | target  15% | measured  15.04% | 0.76 L/min
+```
+
+A skipped point is shown because it reduces coverage. Recovered retries stay
+in the CSV rather than interrupting the transcript. Set
+`RUST_LOG=plestev::bench=info` to also see diagnostic logs, including retry
+details and unrounded settled readings. On an abort after motion was
+attempted, watch for the closure outcome; do not assume flow has stopped.
 
 The sweep uses fewer stops and shorter dwells in the no-flow and sustained
 plateau regions, and measures more densely where flow is changing. On the
@@ -256,4 +282,4 @@ plestev calibrate --live --endpoint 192.168.1.200:502 --valve 71 --flowmeter 51 
 ```
 
 With the volume windows and the finer closing pass, the eighth run took
-483 s, against the sixth's 332 s.
+483 s and the ninth 443 s, against the sixth's 332 s.

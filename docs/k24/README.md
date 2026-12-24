@@ -61,8 +61,16 @@ When the flow stops the reading drops to 0 within a poll.
 
 Time the measured value instead, as `calibrate` does at every flow. It
 advances in steps of about 3.1 mL. Over the sixth run's 332 s, the meter's
-replies kept within 0.04 s of its own clock, so the host's reply times are
-good enough to time it.
+replies kept within 0.04 s of its own clock on average, but single replies
+are not that steady. In the eighth run, at a steady 12.2 L/min, the measured
+value rose 0.163 L between polls with a spread of 0.0025 L, less than a
+pulse, while the time between the meter's replies ranged from 0.69 to
+0.92 s. Timed by replies, 5.6 s windows on the plateau scattered with a
+standard deviation of 0.18 L/min, against 0.06 L/min for the mean
+instantaneous flow over the same samples; a least-squares slope over each
+window's samples brought it to 0.13 L/min. So at steady high flow the
+instantaneous flow is the quieter reading, and the measured value is the
+unbiased one while flow changes.
 
 The meter does not answer reads of more than 25 registers, so the client reads
 `0x0000-0x0016` and `0x0017-0x0019` separately. An unanswered request can stall

@@ -161,11 +161,11 @@ once at its first opening and twice in its emergency close from 20 %, so a
 re-sent close restarted the controller again. Re-sending the target each
 time completed both moves, and the close was verified.
 
-In the fifth and sixth wet calibration runs, later that evening, the
-controller restarted at all 4 double reversals: both first openings, the
-sixth run's turn at 100 % and the fifth's emergency close. None of the
-other 48 moves or the 4 re-sends restarted it, and one re-send recovered
-each lost target.
+In the fifth and sixth wet calibration runs, later that evening, and the
+eighth the next morning, the controller restarted at all 6 double
+reversals: the three first openings, the turns at 100 % and the fifth
+run's emergency close. None of the other 98 moves or the 6 re-sends
+restarted it, and one re-send recovered each lost target.
 
 The cause is not known, but the supply is unlikely: the same cable ran
 cleanly before the valve met water, and neither the 24 V supply nor the
@@ -221,6 +221,15 @@ instantaneous and measured-value flows agreed within 0.15 L/min, so the
 shift is the valve's own, probably slack in its gears. A run earlier that
 day agreed with it within 0.1 L/min at 15 %, 20 % and 90–100 %, and within
 0.35 L/min elsewhere.
+
+The eighth run, the next morning, timed the measured value and is kept as
+[`calibrations/valve-71.toml`](calibrations/valve-71.toml). Opening, it
+agreed with the sixth run within 0.18 L/min from 15 % to 32 %, but read
+10.24 L/min at 35 % against 11.02, both from steady windows; the cause is
+not known. Closing in 3 % steps, it put the closing onset between 11.1 %
+(no flow) and 14.1 % (0.77 L/min). It shifted 0.66–1.08 % between
+directions from 1 to 8 L/min, and the largest gap between its fits,
+0.79 L/min, came at 23 %, in the steep range.
 
 ## Simulation
 

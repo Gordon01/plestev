@@ -114,6 +114,22 @@ now times the measured value and refines the closing pass wherever the
 opening flow changed, so the run's TOML was not kept. The branch it measured
 is in the [A20 notes](a20/README.md#flow).
 
+The seventh run, on 24 December 2026, stopped in preflight without a write:
+the valve's target was unset and its feedback read 70.5 %. The eighth, with
+the volume windows and the finer closing pass, completed in 483 s with 70 L
+to the drain, 51 accepted points, no skipped step or unanswered read, and a
+verified close, and wrote
+[`valve-71.toml`](a20/calibrations/valve-71.toml). The controller again
+restarted at both double reversals and nowhere else. Its largest
+hysteresis, 0.79 L/min, now sits in the steep range at 23 %, where the
+valve's 1 % direction shift meets a slope of 0.7 L/min per 1 %. On the
+plateau, though, its points scatter by about ±0.3 L/min, from timing the
+measured value with reply times (see the
+[K24 notes](k24/README.md#bench-behaviour)). No three points agreed within
+2 % of the turn's, so no plateau was found: `plateau_limited` is false and
+100 % demand commands a full open, where the sixth run's table stopped at
+66 %.
+
 Unlike other bench commands, calibration ignores `PLESTEV_ENDPOINT`. A live
 run requires `--live` to confirm these conditions, an explicit `--endpoint`,
 both unit IDs, both output paths and all four limits. No live limits are
@@ -220,5 +236,5 @@ plestev calibrate --live --endpoint 192.168.1.200:502 --valve 71 --flowmeter 51 
   --csv wet-cold-7.csv --output docs/a20/calibrations/valve-71.toml
 ```
 
-Expect it to take longer than the sixth run's 332 s: the volume windows and
-the finer closing pass lengthened the simulated sweep from 221 s to 365 s.
+With the volume windows and the finer closing pass, the eighth run took
+483 s, against the sixth's 332 s.

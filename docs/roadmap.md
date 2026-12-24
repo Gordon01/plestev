@@ -40,10 +40,14 @@ matters and what it is waiting for.
    sixth completed the first full sweep, but its lagging means and coarse
    closing steps overstated the hysteresis. Calibration now times the
    meter's measured value and refines the closing pass wherever the opening
-   flow changed. **Waiting:** an attended wet re-run on valve 71 that writes
-   `docs/a20/calibrations/valve-71.toml`, to compare its hysteresis and
-   onset with the sixth run's. Service loading of calibration data remains
-   separate work.
+   flow changed. The [eighth run](bench.md#before-a-live-run) wrote
+   [`valve-71.toml`](a20/calibrations/valve-71.toml), with its largest
+   hysteresis, 0.79 L/min, in the steep range. Timing noise of about
+   ±0.3 L/min on the plateau kept it from finding a plateau, so its table
+   reaches full open at 100 % demand. Still to do: make the windows or the
+   plateau test tolerate that noise, for example with a least-squares slope
+   or a tolerance from each point's resolution, and re-run. Service loading
+   of calibration data remains separate work.
 4. **Valve restarts.** The bench valve's controller
    [restarts](a20/README.md#restarts) at more than half of its reversals, but
    never did in dry tests before water was connected. Its own 24 V supply, a

@@ -1,0 +1,464 @@
+version = 2
+threshold_lpm = 0.1
+max_observed_lpm = 12.448009705104461
+max_hysteresis_lpm = 0.7860380355226715
+
+[settings]
+simulated = false
+valve = 71
+flowmeter = 51
+max_percent = 100
+prove_by_percent = 20
+max_flow_lpm = 15.0
+max_seconds = 900
+
+[opening]
+last_below_threshold_percent = 10.053333333333333
+first_flow_percent = 15.042000000000002
+
+[[opening.points]]
+target_percent = 0
+feedback_percent = -0.22666666666666668
+mean_lpm = 0.0
+fitted_lpm = 0.0
+
+[[opening.points]]
+target_percent = 5
+feedback_percent = 5.137142857142857
+mean_lpm = 0.0
+fitted_lpm = 0.0
+
+[[opening.points]]
+target_percent = 10
+feedback_percent = 10.053333333333333
+mean_lpm = 0.0
+fitted_lpm = 0.0
+
+[[opening.points]]
+target_percent = 15
+feedback_percent = 15.042000000000002
+mean_lpm = 0.7563245716830977
+fitted_lpm = 0.7563245716830977
+
+[[opening.points]]
+target_percent = 18
+feedback_percent = 18.078999999999997
+mean_lpm = 2.230137048878355
+fitted_lpm = 2.230137048878355
+
+[[opening.points]]
+target_percent = 20
+feedback_percent = 19.848000000000003
+mean_lpm = 3.4904575762137857
+fitted_lpm = 3.4904575762137857
+
+[[opening.points]]
+target_percent = 23
+feedback_percent = 22.982000000000003
+mean_lpm = 5.265515052517952
+fitted_lpm = 5.265515052517952
+
+[[opening.points]]
+target_percent = 26
+feedback_percent = 26.055
+mean_lpm = 7.245222037187705
+fitted_lpm = 7.245222037187705
+
+[[opening.points]]
+target_percent = 29
+feedback_percent = 28.868000000000002
+mean_lpm = 8.425917474320807
+fitted_lpm = 8.425917474320807
+
+[[opening.points]]
+target_percent = 32
+feedback_percent = 32.068
+mean_lpm = 9.822273312434994
+fitted_lpm = 9.822273312434994
+
+[[opening.points]]
+target_percent = 35
+feedback_percent = 34.986000000000004
+mean_lpm = 10.24083735584159
+fitted_lpm = 10.24083735584159
+
+[[opening.points]]
+target_percent = 40
+feedback_percent = 40.16875
+mean_lpm = 11.436323070120029
+fitted_lpm = 11.342882556599594
+
+[[opening.points]]
+target_percent = 43
+feedback_percent = 43.022
+mean_lpm = 11.24944204307916
+fitted_lpm = 11.342882556599594
+
+[[opening.points]]
+target_percent = 48
+feedback_percent = 48.14125
+mean_lpm = 11.705704934598387
+fitted_lpm = 11.705704934598387
+
+[[opening.points]]
+target_percent = 53
+feedback_percent = 53.37
+mean_lpm = 11.900562033802556
+fitted_lpm = 11.900562033802556
+
+[[opening.points]]
+target_percent = 58
+feedback_percent = 58.03000000000001
+mean_lpm = 11.921087715656627
+fitted_lpm = 11.921087715656627
+
+[[opening.points]]
+target_percent = 66
+feedback_percent = 66.274
+mean_lpm = 12.306159611472694
+fitted_lpm = 12.052449645788908
+
+[[opening.points]]
+target_percent = 71
+feedback_percent = 70.99000000000001
+mean_lpm = 11.798739680105124
+fitted_lpm = 12.052449645788908
+
+[[opening.points]]
+target_percent = 76
+feedback_percent = 76.08000000000001
+mean_lpm = 12.448009705104461
+fitted_lpm = 12.174939349838152
+
+[[opening.points]]
+target_percent = 81
+feedback_percent = 80.99125000000001
+mean_lpm = 12.133707192659617
+fitted_lpm = 12.174939349838152
+
+[[opening.points]]
+target_percent = 86
+feedback_percent = 85.93
+mean_lpm = 12.011588642167773
+fitted_lpm = 12.174939349838152
+
+[[opening.points]]
+target_percent = 91
+feedback_percent = 91.06
+mean_lpm = 12.30199158713733
+fitted_lpm = 12.174939349838152
+
+[[opening.points]]
+target_percent = 100
+feedback_percent = 100.289
+mean_lpm = 11.979399622121587
+fitted_lpm = 12.174939349838152
+
+[closing]
+last_below_threshold_percent = 11.085
+first_flow_percent = 14.1
+
+[[closing.points]]
+target_percent = 0
+feedback_percent = 0.08
+mean_lpm = 0.0
+fitted_lpm = 0.0
+
+[[closing.points]]
+target_percent = 3
+feedback_percent = 3.07
+mean_lpm = 0.0
+fitted_lpm = 0.0
+
+[[closing.points]]
+target_percent = 8
+feedback_percent = 7.8
+mean_lpm = 0.0
+fitted_lpm = 0.0
+
+[[closing.points]]
+target_percent = 11
+feedback_percent = 11.085
+mean_lpm = 0.0
+fitted_lpm = 0.0
+
+[[closing.points]]
+target_percent = 14
+feedback_percent = 14.1
+mean_lpm = 0.7746044182380527
+fitted_lpm = 0.7746044182380527
+
+[[closing.points]]
+target_percent = 17
+feedback_percent = 17.05
+mean_lpm = 2.231308420941342
+fitted_lpm = 2.231308420941342
+
+[[closing.points]]
+target_percent = 20
+feedback_percent = 19.987000000000002
+mean_lpm = 4.00261394073287
+fitted_lpm = 4.00261394073287
+
+[[closing.points]]
+target_percent = 23
+feedback_percent = 22.897000000000002
+mean_lpm = 6.003410176271046
+fitted_lpm = 6.003410176271046
+
+[[closing.points]]
+target_percent = 26
+feedback_percent = 26.022
+mean_lpm = 7.477678215419046
+fitted_lpm = 7.477678215419046
+
+[[closing.points]]
+target_percent = 29
+feedback_percent = 28.925
+mean_lpm = 8.875741822328296
+fitted_lpm = 8.875741822328296
+
+[[closing.points]]
+target_percent = 32
+feedback_percent = 32.027
+mean_lpm = 9.836426431228602
+fitted_lpm = 9.836426431228602
+
+[[closing.points]]
+target_percent = 35
+feedback_percent = 35.05
+mean_lpm = 10.480024048851389
+fitted_lpm = 10.480024048851389
+
+[[closing.points]]
+target_percent = 38
+feedback_percent = 38.20875
+mean_lpm = 11.20648991611255
+fitted_lpm = 11.20648991611255
+
+[[closing.points]]
+target_percent = 41
+feedback_percent = 40.78999999999999
+mean_lpm = 11.479048050544996
+fitted_lpm = 11.479048050544996
+
+[[closing.points]]
+target_percent = 44
+feedback_percent = 44.11125
+mean_lpm = 11.799642008034215
+fitted_lpm = 11.796499580683971
+
+[[closing.points]]
+target_percent = 47
+feedback_percent = 46.83
+mean_lpm = 11.793357153333728
+fitted_lpm = 11.796499580683971
+
+[[closing.points]]
+target_percent = 50
+feedback_percent = 49.650000000000006
+mean_lpm = 11.850385514981143
+fitted_lpm = 11.850385514981143
+
+[[closing.points]]
+target_percent = 55
+feedback_percent = 54.88375
+mean_lpm = 12.222444443490339
+fitted_lpm = 12.110822004927883
+
+[[closing.points]]
+target_percent = 58
+feedback_percent = 58.010000000000005
+mean_lpm = 11.999199566365427
+fitted_lpm = 12.110822004927883
+
+[[closing.points]]
+target_percent = 61
+feedback_percent = 60.87000000000001
+mean_lpm = 12.42501640504588
+fitted_lpm = 12.157218789370177
+
+[[closing.points]]
+target_percent = 64
+feedback_percent = 63.9675
+mean_lpm = 11.97385008083657
+fitted_lpm = 12.157218789370177
+
+[[closing.points]]
+target_percent = 67
+feedback_percent = 66.57
+mean_lpm = 12.100350911928313
+fitted_lpm = 12.157218789370177
+
+[[closing.points]]
+target_percent = 70
+feedback_percent = 69.83000000000001
+mean_lpm = 12.252460248405264
+fitted_lpm = 12.157218789370177
+
+[[closing.points]]
+target_percent = 73
+feedback_percent = 73.05000000000001
+mean_lpm = 12.03441630063485
+fitted_lpm = 12.157218789370177
+
+[[closing.points]]
+target_percent = 76
+feedback_percent = 76.09125
+mean_lpm = 12.415969649589618
+fitted_lpm = 12.178657215832935
+
+[[closing.points]]
+target_percent = 79
+feedback_percent = 78.91
+mean_lpm = 12.055617365900828
+fitted_lpm = 12.178657215832935
+
+[[closing.points]]
+target_percent = 82
+feedback_percent = 81.95499999999998
+mean_lpm = 12.064384632008357
+fitted_lpm = 12.178657215832935
+
+[[closing.points]]
+target_percent = 85
+feedback_percent = 85.07000000000001
+mean_lpm = 12.309941445873111
+fitted_lpm = 12.234367582098342
+
+[[closing.points]]
+target_percent = 88
+feedback_percent = 87.96000000000001
+mean_lpm = 12.26710163592208
+fitted_lpm = 12.234367582098342
+
+[[closing.points]]
+target_percent = 91
+feedback_percent = 91.30125000000001
+mean_lpm = 12.338615468374206
+fitted_lpm = 12.234367582098342
+
+[[closing.points]]
+target_percent = 94
+feedback_percent = 94.14125
+mean_lpm = 12.153714889529674
+fitted_lpm = 12.234367582098342
+
+[[closing.points]]
+target_percent = 97
+feedback_percent = 96.7675
+mean_lpm = 12.35743243076939
+fitted_lpm = 12.234367582098342
+
+[[closing.points]]
+target_percent = 100
+feedback_percent = 100.289
+mean_lpm = 11.979399622121587
+fitted_lpm = 12.234367582098342
+
+[linear_flow]
+full_scale_lpm = 12.204653465968246
+plateau_limited = false
+target_counts_by_percent = [
+  0,
+  1130,
+  1190,
+  1249,
+  1309,
+  1369,
+  1422,
+  1460,
+  1497,
+  1525,
+  1550,
+  1575,
+  1599,
+  1624,
+  1649,
+  1674,
+  1699,
+  1722,
+  1745,
+  1767,
+  1790,
+  1811,
+  1830,
+  1848,
+  1867,
+  1885,
+  1904,
+  1923,
+  1941,
+  1960,
+  1978,
+  1998,
+  2018,
+  2037,
+  2057,
+  2076,
+  2096,
+  2115,
+  2135,
+  2154,
+  2174,
+  2193,
+  2212,
+  2232,
+  2251,
+  2271,
+  2290,
+  2313,
+  2335,
+  2357,
+  2378,
+  2400,
+  2422,
+  2444,
+  2466,
+  2488,
+  2510,
+  2532,
+  2553,
+  2575,
+  2597,
+  2622,
+  2649,
+  2676,
+  2703,
+  2731,
+  2758,
+  2785,
+  2812,
+  2839,
+  2866,
+  2893,
+  2926,
+  2958,
+  2991,
+  3024,
+  3057,
+  3089,
+  3122,
+  3155,
+  3188,
+  3236,
+  3305,
+  3373,
+  3442,
+  3508,
+  3563,
+  3618,
+  3673,
+  3729,
+  3784,
+  3846,
+  3923,
+  3999,
+  4207,
+  4394,
+  4709,
+  5039,
+  5320,
+  6348,
+  10000,
+]

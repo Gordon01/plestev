@@ -164,10 +164,11 @@ re-sent close restarted the controller again. Re-sending the target each
 time completed both moves, and the close was verified.
 
 In the fifth and sixth wet calibration runs, later that evening, and the
-eighth the next morning, the controller restarted at all 6 double
-reversals: the three first openings, the turns at 100 % and the fifth
-run's emergency close. None of the other 98 moves or the 6 re-sends
-restarted it, and one re-send recovered each lost target.
+eighth and ninth the next day, the controller restarted at all 8 double
+reversals: the four first openings, the turns at 100 % and the fifth
+run's emergency close. None of the other 146 moves restarted it. One
+re-send recovered each lost target, except at the ninth run's turn, where
+the target still read unset 1 s after the first re-send and a second held.
 
 The cause is not known, but the supply is unlikely: the same cable ran
 cleanly before the valve met water, and neither the 24 V supply nor the
@@ -232,6 +233,16 @@ not known. Closing in 3 % steps, it put the closing onset between 11.1 %
 (no flow) and 14.1 % (0.77 L/min). It shifted 0.66–1.08 % between
 directions from 1 to 8 L/min, and the largest gap between its fits,
 0.79 L/min, came at 23 %, in the steep range.
+
+The ninth run, that afternoon, agreed with the eighth within 0.15 L/min
+opening from 15 % to 35 %, where it read 10.34 L/min, so the sixth run's
+11.02 was the outlier. Closing, it agreed within 0.3 L/min. Its onsets fell
+between 10.1 % and 15.0 % opening and between 11.0 % and 14.2 % closing, and
+the largest gap between its fits, 0.66 L/min, again came at 23 %. Both
+passes read 12.5–12.7 L/min near 60 %, two minutes apart, against a plateau
+of 12.16 L/min, which the eighth run did not show; the cause is not known.
+Because the fit cannot fall with opening, it holds the opening curve at
+12.27 L/min from 55 %.
 
 ## Simulation
 

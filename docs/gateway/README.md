@@ -116,6 +116,11 @@ writes one step more than it shows, so the wait it shows grows each time it
 saves. Plestev rounds up to the next step and shows what the gateway stores.
 At 9600 baud Vircom suggests at least a 262 ms wait and a 20 ms bus idle time.
 
+On 25 December 2026, `set --bus-idle-ms 210` changed only the bus-idle setting
+from the bench's 200 ms. `show` reported 210 ms after restart, and valves 70
+and 71 answered read-only probes. Restoring 200 ms was independently verified
+with `show` and both valve probes. No network or other serial settings changed.
+
 `show` also prints two byte counters from the parameter block's list of
 optional entries (types 9 and 10, which VirCom-KF5O leaves unidentified).
 They count the bytes the gateway received from network clients and from the

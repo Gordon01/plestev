@@ -169,3 +169,41 @@ Switched to multi-host mode with a 200 ms poll interval, the gateway waits
 at once after the valve's was answered about 270 ms later. All 56 pairs of
 reads in both orders were answered, `probe` decoded both units and `valve watch`
 sampled 20 pairs without a loss.
+
+### Dry-bench multi-unit timing
+
+On 25 December 2026, the current dry wiring was tested read-only: K24 meters
+50 and 51 and SBWR probe 30 share the DR134 bus behind the E810-R18 hub; valves
+70 and 71 remain on the separate Waveshare bus. Each client cycled through the
+K24 clock registers `0x0015-0x0016` and the probe temperature register
+`0x0004`, with one request at a time per TCP connection and a 1.5 s timeout.
+The schedule included same-unit controls and all six directed changes between
+the three unit IDs. There were no other clients during the comparison.
+
+With the DR134 in multi-host mode (200 ms poll timeout and interval), one
+client completed 897 of 900 reads; three timed out. Median and p95 request
+latency were 266 and 342 ms, and successful throughput was 3.83 reads/s. Two
+independent clients completed 899 of 900 reads; one timed out. Median and p95
+latency were 512 and 604 ms, with 3.89 successful reads/s. After restoring
+multi-host mode, a 90-read control completed all 90, with 329 ms p95 latency.
+
+In simple mode, one client with no deliberate gap completed 708 of 900 reads;
+192 timed out. The misses were all transitions from probe 30 to meter 50 or
+51 (2/100 and 6/100 answered, respectively). Adding 200 ms after each
+successful unit switch produced 900/900 replies, with 73 ms median and 148 ms
+p95 latency and 4.83 successful reads/s.
+
+Simple mode was not safe for independent clients: two unpaced clients stopped
+after seven requests on timeouts and a unit mismatch. With 200 ms client-side
+spacing, a guarded two-client trial stopped after its second request when a
+read for unit 50 received unit 30's response. These short trials are evidence
+of a risk, not reliability estimates for concurrent simple mode. No valves
+moved, no water flowed, and the test did not inspect the RS-485 electrical
+waveform. The DR134 was restored to multi-host mode with its original
+200 ms settings and all three devices answered afterwards.
+
+For this wiring, keep gateway-enforced multi-host spacing at 200 ms; a
+per-client delay cannot coordinate independent clients. The single-client
+simple-mode result does not justify a production client delay or changing
+other gateways. These measurements do not identify the electrical cause and
+do not repeat the former valve-and-meter bus test above.

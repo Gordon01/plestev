@@ -13,17 +13,17 @@ matters and what it is waiting for.
 - **Calibration model loading.** The service validates explicitly selected
   calibration files and their valve/meter provenance, resolves relative paths
   from the configuration file and uses directional fits in simulation.
+- **Waveshare settings read-back.** A real 200-to-210-to-200 ms bus-idle
+  change was independently checked with `show`; both valves answered before,
+  during and after. Keep network settings manually managed in Vircom.
 
 ## Gateway
 
-- **Waveshare configuration.** Verify the next real settings change with
-  `plestev gateway waveshare show`; the read-back path has only been exercised
-  in simulation and as `--dry-run` on the bench. Decide whether to manage
-  network settings.
 - **USR-DR134 bus.** The [bench measurements](dr134/README.md#observed-behaviour)
-  verified multi-host mode with a 200 ms poll interval for valve 70 and meter
-  50\. The bench is dry again, so re-plumb valve 70 into the hot branch
-  before running `calibrate`'s preflight.
+  verified multi-host mode at 200 ms with the current meters and temperature
+  probe on the DR134 bus, including a two-client read test with one timeout.
+  The dry-bench results do not replace wet flow checks: re-plumb valve 70
+  into the hot branch before running `calibrate`'s preflight.
 - **Meter 50 repair.** Gasket debris [jammed meter 50's gears](k24/README.md#bench-behaviour)
   and it read 0 while water flowed. It has been cleared and counts again.
   Once the bench is wet, check it against a bucket at about 30 % before
@@ -61,16 +61,21 @@ matters and what it is waiting for.
   device geometry and branch assignments are recorded in
   [config.toml](../config.toml); no physical mixed-water probe has been
   identified.
-- **Bus timing.** Find out why a device ignores requests that follow the other
-  device's reply too closely, and why Modbus Poll lost more meter replies than
-  valve replies. Use an oscilloscope or bus sniffer and check RS-485
-  termination; Waveshare's FAQ recommends removing the 120 Ω resistors on
-  short buses.
-- **Client-side quiet time.** Determine whether the Modbus client should delay
-  requests between unit IDs instead of relying only on gateway conflict
-  detection. Compare reliability and latency against the gateway's 200 ms
-  bus-idle setting, including concurrent clients and gateways without
-  bus-idle enforcement.
+- **Bus timing.** The current DR134 wiring in simple mode lost reads when one
+  client switched directly from probe 30 to meter 50/51; 200 ms client spacing
+  avoided those misses for one client. In simple mode, two independent clients
+  received a reply from the wrong unit, even with client-side spacing. Gateway
+  multi-host at 200 ms had substantially fewer misses in these samples. This
+  does not explain the old valve-and-meter results or Modbus Poll's losses.
+  The electrical cause still needs an oscilloscope or bus sniffer and an
+  RS-485 termination check; Waveshare's FAQ recommends removing 120 Ω
+  resistors on short buses.
+- **Client-side quiet time.** The dry-bench comparison does not justify a
+  production delay: keep the DR134 in multi-host mode, which queues
+  independent clients safely. Client-side 200 ms spacing helped one client
+  only in simple mode and did not coordinate two clients. Compare other
+  gateways without bus-idle enforcement only if a real use case needs it;
+  do not apply a global inter-unit delay.
 - **Hardware control.** The service remains simulation-only. Physical
   operation needs accurate register maps, independent hardware protections
   and a separate safety review. Its 400 ms Modbus timeout suits the simulator

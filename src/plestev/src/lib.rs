@@ -10,3 +10,11 @@ mod net;
 
 #[cfg(test)]
 mod simulation;
+
+#[cfg(test)]
+async fn advance_test_time(elapsed: std::time::Duration) {
+    // Move the plant clock between requests, not while a socket timeout is active.
+    tokio::time::pause();
+    tokio::time::advance(elapsed).await;
+    tokio::time::resume();
+}

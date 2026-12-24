@@ -66,7 +66,13 @@ const OUTLIER_SHARE: f64 = 0.5;
 const REMEASURES: u8 = 5;
 
 pub(super) async fn run(args: Args, config: Option<&Path>) -> Result<()> {
-    run_in(args, config, Path::new("docs/a20/calibrations")).await
+    run_in(
+        args,
+        config,
+        Path::new("docs/a20/calibrations"),
+        &mut io::stderr(),
+    )
+    .await
 }
 
 /// The buses for a live run, or for the simulator, which is kept alive alongside.
@@ -80,13 +86,13 @@ async fn open(endpoints: Option<&Endpoints>) -> Result<(Buses, Option<Simulator>
     Ok((Buses::new(valve, flowmeter, IO_TIMEOUT), None))
 }
 
-fn progress(message: fmt::Arguments<'_>) {
-    if let Err(error) = writeln!(io::stderr().lock(), "{message}") {
+fn progress(out: &mut dyn Write, message: impl fmt::Display) {
+    if let Err(error) = writeln!(out, "{message}") {
         tracing::error!(%error, "could not write calibration progress");
     }
 }
 
-async fn run_in(args: Args, config: Option<&Path>, root: &Path) -> Result<()> {
+async fn run_in(args: Args, config: Option<&Path>, root: &Path, out: &mut dyn Write) -> Result<()> {
     let (settings, endpoints) = args.settings(config)?;
     let publish_mode = if args.replace {
         PublishMode::Replace
@@ -99,15 +105,24 @@ async fn run_in(args: Args, config: Option<&Path>, root: &Path) -> Result<()> {
     } else {
         "Live"
     };
-    progress(format_args!(
-        "{mode} calibration: valve {}, flowmeter {}",
-        settings.valve, settings.flowmeter
-    ));
-    progress(format_args!("Trace: {}", output.csv.display()));
-    progress(format_args!(
-        "Limits: open to at most {}%; require at least {MIN_FLOW_LPM:.2} L/min by {}%; abort at {} L/min or after {} s.",
-        settings.max_percent, settings.flow_by_percent, settings.max_flow_lpm, settings.max_seconds
-    ));
+    progress(
+        out,
+        format_args!(
+            "{mode} calibration: valve {}, flowmeter {}",
+            settings.valve, settings.flowmeter
+        ),
+    );
+    progress(out, format_args!("Trace: {}", output.csv.display()));
+    progress(
+        out,
+        format_args!(
+            "Limits: open to at most {}%; require at least {MIN_FLOW_LPM:.2} L/min by {}%; abort at {} L/min or after {} s.",
+            settings.max_percent,
+            settings.flow_by_percent,
+            settings.max_flow_lpm,
+            settings.max_seconds
+        ),
+    );
     let started = Instant::now();
     let mut rig = match open(endpoints.as_ref()).await {
         Ok(rig) => rig,
@@ -117,10 +132,20 @@ async fn run_in(args: Args, config: Option<&Path>, root: &Path) -> Result<()> {
             return Err(error);
         }
     };
-    let points = acquire(&mut rig.0, settings, &mut file, tokio::signal::ctrl_c()).await?;
-    progress(format_args!(
-        "Valve closed and flow stopped. Fitting the opening and closing measurements."
-    ));
+    let points = acquire(
+        &mut rig.0,
+        settings,
+        &mut file,
+        out,
+        tokio::signal::ctrl_c(),
+    )
+    .await?;
+    progress(
+        out,
+        format_args!(
+            "Valve closed and flow stopped. Fitting the opening and closing measurements."
+        ),
+    );
     let result = Calibration::fit(settings, &points).and_then(|calibration| {
         event(&mut file, settings, started, None, "fit_accepted", "")?;
         output.publish(&calibration)
@@ -143,7 +168,10 @@ async fn run_in(args: Args, config: Option<&Path>, root: &Path) -> Result<()> {
             output.toml.display()
         )
     })?;
-    progress(format_args!("Calibration saved: {}", output.toml.display()));
+    progress(
+        out,
+        format_args!("Calibration saved: {}", output.toml.display()),
+    );
     Ok(())
 }
 
@@ -199,6 +227,7 @@ struct Sweep<'a> {
     buses: &'a mut Buses,
     settings: Settings,
     csv: &'a mut dyn Write,
+    out: &'a mut dyn Write,
     started: Instant,
     armed: bool,
     previous: Option<k24::Snapshot>,
@@ -265,6 +294,7 @@ async fn acquire(
     buses: &mut Buses,
     settings: Settings,
     csv: &mut dyn Write,
+    out: &mut dyn Write,
     interrupt: impl Future<Output = std::io::Result<()>>,
 ) -> Result<Vec<Point>> {
     writeln!(csv, "{CSV_HEADER}")?;
@@ -272,6 +302,7 @@ async fn acquire(
         buses,
         settings,
         csv,
+        out,
         started: Instant::now(),
         armed: false,
         previous: None,
@@ -300,15 +331,12 @@ async fn acquire(
             "Calibration aborted."
         };
         let meter_unreliable = Stop::meter_unreliable(error, settings.flowmeter);
-        if meter_unreliable {
-            progress(format_args!(
-                "{reason} Closing the valve. The meter was unreliable, so its zero will not prove that the flow stopped..."
-            ));
+        let closing = if meter_unreliable {
+            "Closing the valve. The meter was unreliable, so its zero will not prove that the flow stopped..."
         } else {
-            progress(format_args!(
-                "{reason} Closing the valve and checking that flow stops..."
-            ));
-        }
+            "Closing the valve and checking that flow stops..."
+        };
+        progress(sweep.out, format_args!("{reason} {closing}"));
         // Cancellation may have left a request half-read. Never depend on its connection,
         // the original deadline or a functioning CSV writer to send the emergency close.
         sweep.buses.reconnect(IO_TIMEOUT);
@@ -371,15 +399,17 @@ impl Sweep<'_> {
     }
 
     async fn collect(&mut self) -> Result<Vec<Point>> {
-        progress(format_args!(
-            "Preflight: checking that the valve is closed and flow is stopped, without sending valve commands."
-        ));
+        progress(
+            self.out,
+            "Preflight: checking that the valve is closed and flow is stopped, without sending valve commands.",
+        );
         let mut points = vec![self.step(0, Direction::Opening, SHORT_WINDOW).await?];
         let cap = self.settings.max_percent;
         let flow_by = self.settings.flow_by_percent;
-        progress(format_args!(
-            "Opening: starting from a verified stop. Waiting for steady flow at each step."
-        ));
+        progress(
+            self.out,
+            "Opening: starting from a verified stop. Waiting for steady flow at each step.",
+        );
         // A failed write can still have reached the valve.
         self.armed = true;
         let mut percent = 0;
@@ -411,9 +441,10 @@ impl Sweep<'_> {
         }
         let turn = points.len() - 1;
         recent = &points[turn..];
-        progress(format_args!(
-            "Closing: measuring on the way down to compare flow in both directions."
-        ));
+        progress(
+            self.out,
+            "Closing: measuring on the way down to compare flow in both directions.",
+        );
         while percent > 0 {
             let (mut increment, mut window, mut reason) = sampling(recent);
             if increment > FINE && skips_opening_change(&points[..=turn], percent, increment) {
@@ -421,9 +452,10 @@ impl Sweep<'_> {
             }
             percent -= advance(percent, increment);
             if percent == 0 {
-                progress(format_args!(
-                    "Verifying closure: checking valve position and sustained zero flow."
-                ));
+                progress(
+                    self.out,
+                    "Verifying closure: checking valve position and sustained zero flow.",
+                );
             }
             if let Some(point) = self
                 .measure(percent, Direction::Closing, window, reason, percent == 0)
@@ -483,9 +515,12 @@ impl Sweep<'_> {
                     "{to_lpm:.2} L/min after {from_lpm:.2} L/min; attempt {remeasures} of {REMEASURES}"
                 ),
             )?;
-            progress(format_args!(
-                "  Outlier at {percent}%: {to_lpm:.2} L/min after {from_lpm:.2} L/min. Measuring again ({remeasures} of {REMEASURES})."
-            ));
+            progress(
+                self.out,
+                format_args!(
+                    "  Outlier at {percent}%: {to_lpm:.2} L/min after {from_lpm:.2} L/min. Measuring again ({remeasures} of {REMEASURES})."
+                ),
+            );
             self.last_lpm = Some(from_lpm);
             point = self
                 .measure(percent, direction, window, reason, required)
@@ -520,10 +555,13 @@ impl Sweep<'_> {
                     "skipping calibration point"
                 );
                 self.record_event(step, "skipped", &format!("{error:#}"))?;
-                progress(format_args!(
-                    "Skipped {percent}% while {}: flow did not settle before the step deadline.",
-                    direction.label()
-                ));
+                progress(
+                    self.out,
+                    format_args!(
+                        "Skipped {percent}% while {}: flow did not settle before the step deadline.",
+                        direction.label()
+                    ),
+                );
                 Ok(None)
             }
             Err(error) => Err(error),
@@ -800,10 +838,13 @@ impl Sweep<'_> {
                 } else {
                     "Opening"
                 };
-                progress(format_args!(
-                    "  {pass} | target {percent:>3}% | measured {:>6.2}% | {:.2} L/min",
-                    point.feedback_percent, point.mean_lpm
-                ));
+                progress(
+                    self.out,
+                    format_args!(
+                        "  {pass} | target {percent:>3}% | measured {:>6.2}% | {:.2} L/min",
+                        point.feedback_percent, point.mean_lpm
+                    ),
+                );
             }
             return Ok(point);
         }

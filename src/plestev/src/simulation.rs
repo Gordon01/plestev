@@ -1,7 +1,4 @@
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{path::Path, time::Duration};
 
 use crate::{
     config::{OutletConfig, OutletKind, ProbeKind, ServiceConfig, SimulationValve},
@@ -9,7 +6,7 @@ use crate::{
     modbus::ModbusAdapter,
 };
 use plestev_sim::{ChannelModel, PlantOptions, Simulator};
-use tokio::time;
+use tokio::time::Instant;
 
 /// Allow valve travel and the simulated K24's measured instantaneous-flow lag to settle.
 const SETTLE_TIME: Duration = Duration::from_secs(30);
@@ -64,7 +61,7 @@ async fn run_outlets(
     .unwrap();
     let mut adapter = ModbusAdapter::for_outlets(simulator.address(), &outlets);
     let (supply, initial_readings) = adapter.read_all().await.unwrap();
-    let now = Instant::now();
+    let now = Instant::now().into_std();
     let mut controllers: Vec<_> = outlets
         .into_iter()
         .map(|config| OutletController::new(config, now, None))
@@ -74,11 +71,11 @@ async fn run_outlets(
             .start(now, true, supply.unwrap_or_default(), *reading)
             .unwrap();
     }
-    let settled = time::Instant::now() + SETTLE_TIME;
-    while time::Instant::now() < settled {
-        time::sleep(Duration::from_millis(50)).await;
+    let settled = Instant::now() + SETTLE_TIME;
+    while Instant::now() < settled {
+        crate::advance_test_time(Duration::from_millis(50)).await;
         let (supply, readings) = adapter.read_all().await.unwrap();
-        let now = Instant::now();
+        let now = Instant::now().into_std();
         for (controller, reading) in controllers.iter_mut().zip(&readings) {
             controller.step(now, supply, Some(*reading));
         }
@@ -90,7 +87,7 @@ async fn run_outlets(
         }
     }
     let (supply, readings) = adapter.read_all().await.unwrap();
-    let now = Instant::now();
+    let now = Instant::now().into_std();
     for (controller, reading) in controllers.iter_mut().zip(&readings) {
         controller.step(now, supply, Some(*reading));
     }
@@ -107,31 +104,7 @@ async fn simultaneous_outlets_meet_temperature_and_flow_targets_when_supply_allo
         16.0,
     )
     .await;
-    for (controller, reading) in controllers.iter().zip(readings) {
-        assert_eq!(
-            controller.state_name(),
-            "regulating",
-            "{:?}",
-            controller.state()
-        );
-        assert!(
-            (reading.mixed_temperature_c.unwrap() - controller.target_temperature_c().unwrap())
-                .abs()
-                <= 0.5,
-            "{}: expected {} C, got {} C; reading {reading:?}, demand {:?}",
-            controller.config().id,
-            controller.target_temperature_c().unwrap(),
-            reading.mixed_temperature_c.unwrap(),
-            controller.demand()
-        );
-        assert!(
-            (reading.total_flow_lpm() - controller.target_flow_lpm()).abs() <= 0.5,
-            "{}: expected {} L/min, got {} L/min",
-            controller.config().id,
-            controller.target_flow_lpm(),
-            reading.total_flow_lpm()
-        );
-    }
+    assert_targets(&controllers, &readings);
 }
 
 #[tokio::test]
@@ -151,23 +124,8 @@ async fn constrained_shared_capacity_keeps_temperature_and_reports_each_shortfal
             .sum::<f64>()
             <= 8.1
     );
-    for (controller, reading) in controllers.iter().zip(readings) {
-        assert_eq!(
-            controller.state_name(),
-            "regulating",
-            "{:?}",
-            controller.state()
-        );
-        assert!(
-            (reading.mixed_temperature_c.unwrap() - controller.target_temperature_c().unwrap())
-                .abs()
-                <= 0.5,
-            "{}: expected {} C, got {} C; reading {reading:?}, demand {:?}",
-            controller.config().id,
-            controller.target_temperature_c().unwrap(),
-            reading.mixed_temperature_c.unwrap(),
-            controller.demand()
-        );
+    for (controller, reading) in controllers.iter().zip(&readings) {
+        assert_temperature(controller, reading);
         assert!(controller.flow_shortfall_lpm() >= 0.3);
     }
 }
@@ -177,23 +135,13 @@ async fn three_outlets_in_the_installed_profile_run_simultaneously() {
     let config_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
     let config = ServiceConfig::load(&config_path).unwrap();
     let (controllers, readings) = run_outlets(config.outlets, config.simulator.capacity_lpm).await;
+    assert_targets(&controllers, &readings);
+}
+
+fn assert_targets(controllers: &[OutletController], readings: &[OutletReading]) {
+    assert_eq!(controllers.len(), readings.len());
     for (controller, reading) in controllers.iter().zip(readings) {
-        assert_eq!(
-            controller.state_name(),
-            "regulating",
-            "{:?}",
-            controller.state()
-        );
-        assert!(
-            (reading.mixed_temperature_c.unwrap() - controller.target_temperature_c().unwrap())
-                .abs()
-                <= 0.5,
-            "{}: expected {} C, got {} C; reading {reading:?}, demand {:?}",
-            controller.config().id,
-            controller.target_temperature_c().unwrap(),
-            reading.mixed_temperature_c.unwrap(),
-            controller.demand()
-        );
+        assert_temperature(controller, reading);
         assert!(
             (reading.total_flow_lpm() - controller.target_flow_lpm()).abs() <= 0.5,
             "{}: expected {} L/min, got {} L/min",
@@ -202,4 +150,20 @@ async fn three_outlets_in_the_installed_profile_run_simultaneously() {
             reading.total_flow_lpm()
         );
     }
+}
+
+fn assert_temperature(controller: &OutletController, reading: &OutletReading) {
+    assert_eq!(
+        controller.state_name(),
+        "regulating",
+        "{:?}",
+        controller.state()
+    );
+    let target = controller.target_temperature_c().unwrap();
+    assert!(
+        (reading.mixed_temperature_c.unwrap() - target).abs() <= 0.5,
+        "{}: expected {target} C; reading {reading:?}, demand {:?}",
+        controller.config().id,
+        controller.demand()
+    );
 }

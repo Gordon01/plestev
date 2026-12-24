@@ -420,7 +420,7 @@ mod tests {
                 tokio::time::Instant::now() < deadline,
                 "flows never settled: {readings:?}"
             );
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            crate::advance_test_time(Duration::from_millis(50)).await;
         };
         assert_eq!(readings.len(), 1);
 
@@ -484,7 +484,7 @@ mod tests {
                 tokio::time::Instant::now() < deadline,
                 "clean flow did not settle above 2 L/min: {readings:?}"
             );
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            crate::advance_test_time(Duration::from_millis(50)).await;
         }
         let mut bus = Bus::new(simulator.address(), IO_TIMEOUT);
         assert!(bus.read_input(1, CHANNEL_BASE, 1).await.is_err());

@@ -1,6 +1,6 @@
 use std::fs;
 use std::future::pending;
-use std::io::{self, Write};
+use std::io::{self, Write, sink};
 use std::num::NonZeroU8;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -218,7 +218,7 @@ async fn a_zero_meter_is_not_proof_of_a_closed_valve() {
     let (_simulator, mut bus, mut settings) = bench().await;
     bus.valve.set_valve_target(129, 467).await.unwrap();
     settings.flowmeter = 2;
-    let error = acquire(&mut bus, settings, &mut Vec::new(), pending())
+    let error = acquire(&mut bus, settings, &mut Vec::new(), &mut sink(), pending())
         .await
         .unwrap_err();
     assert!(matches!(
@@ -226,20 +226,6 @@ async fn a_zero_meter_is_not_proof_of_a_closed_valve() {
         Some(Stop::NotClosed)
     ));
     assert_eq!(bus.valve.read_valve(129).await.unwrap().target, 467);
-}
-
-#[tokio::test]
-async fn missing_meter_leaves_the_target_unset() {
-    let (_simulator, mut bus, mut settings) = bench().await;
-    settings.flowmeter = 4;
-    let error = acquire(&mut bus, settings, &mut Vec::new(), pending())
-        .await
-        .unwrap_err();
-    assert_eq!(error.downcast_ref::<DeviceException>().unwrap().unit, 4);
-    assert_eq!(
-        bus.valve.read_valve(129).await.unwrap().target,
-        a20::UNSET_TARGET
-    );
 }
 
 #[tokio::test]
@@ -267,7 +253,9 @@ async fn minimal_configured_live_command_reaches_read_only_preflight() {
     .unwrap();
     let args = parse(&["--live", "--branch", "bench-branch"]).unwrap();
     let root = dir.0.join("docs/a20/calibrations");
-    let error = run_in(args, Some(&config), &root).await.unwrap_err();
+    let error = run_in(args, Some(&config), &root, &mut sink())
+        .await
+        .unwrap_err();
     assert_eq!(error.downcast_ref::<DeviceException>().unwrap().unit, 4);
     assert_eq!(
         observer.read_valve(129).await.unwrap().target,
@@ -291,6 +279,7 @@ async fn preflight_rejects_stale_zero_and_unset_but_open_feedback() {
         buses: &mut bus,
         settings,
         csv: &mut Vec::new(),
+        out: &mut sink(),
         started: Instant::now(),
         armed: false,
         previous: Some(meter),
@@ -315,12 +304,12 @@ async fn preflight_rejects_stale_zero_and_unset_but_open_feedback() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn capped_sweep_returns_to_zero_and_keeps_the_turn_only_once() {
     let (_simulator, mut bus, mut settings) = bench().await;
     settings.max_percent = 10;
     let mut csv = Vec::new();
-    let points = acquire(&mut bus, settings, &mut csv, pending())
+    let points = acquire(&mut bus, settings, &mut csv, &mut sink(), pending())
         .await
         .unwrap();
     assert_eq!(
@@ -388,14 +377,14 @@ async fn capped_sweep_returns_to_zero_and_keeps_the_turn_only_once() {
     assert_eq!(targets[100].as_integer(), Some(1000));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn restarts_and_an_unanswered_read_do_not_stop_the_sweep() {
     let (simulator, mut bus, settings) = bench().await;
     // More restarts in a row at the first opening than the bench valve ever showed.
     simulator.restart_valve_on_reversals(129, 6).unwrap();
     let mut observer = Bus::new(bus.valve.endpoint(), IO_TIMEOUT);
     let mut csv = Vec::new();
-    let points = acquire(&mut bus, settings, &mut csv, async {
+    let points = acquire(&mut bus, settings, &mut csv, &mut sink(), async {
         wait_for_flow(&mut observer).await;
         simulator.restart_valve_on_reversals(129, 1).unwrap();
         simulator.leave_valve_reads_unanswered(129, 1).unwrap();
@@ -418,11 +407,11 @@ async fn restarts_and_an_unanswered_read_do_not_stop_the_sweep() {
     assert_stopped(&mut bus.valve).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unanswered_read_before_arming_stops_without_a_write() {
     let (simulator, mut bus, settings) = bench().await;
     simulator.leave_valve_reads_unanswered(129, 1).unwrap();
-    let error = acquire(&mut bus, settings, &mut Vec::new(), pending())
+    let error = acquire(&mut bus, settings, &mut Vec::new(), &mut sink(), pending())
         .await
         .unwrap_err();
     assert_eq!(
@@ -435,11 +424,11 @@ async fn an_unanswered_read_before_arming_stops_without_a_write() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_flow_limit_during_motion_forces_a_verified_close() {
     let (_simulator, mut bus, mut settings) = bench().await;
     settings.max_flow_lpm = 0.4;
-    let error = acquire(&mut bus, settings, &mut Vec::new(), pending())
+    let error = acquire(&mut bus, settings, &mut Vec::new(), &mut sink(), pending())
         .await
         .unwrap_err();
     assert!(matches!(
@@ -449,13 +438,13 @@ async fn a_flow_limit_during_motion_forces_a_verified_close() {
     assert_stopped(&mut bus.valve).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn expired_run_deadline_does_not_cancel_closure() {
     let (_simulator, mut bus, mut settings) = bench().await;
     settings.max_percent = 10;
     // Past the closed baseline, which takes a short window.
     settings.max_seconds = 8;
-    let error = acquire(&mut bus, settings, &mut Vec::new(), pending())
+    let error = acquire(&mut bus, settings, &mut Vec::new(), &mut sink(), pending())
         .await
         .unwrap_err();
     assert!(matches!(error.downcast_ref::<Stop>(), Some(Stop::Deadline)));
@@ -483,13 +472,13 @@ async fn wait_for_target(observer: &mut Bus, target: u16) {
     .unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unanswered_meter_reads_do_not_stop_the_sweep_until_a_third_in_a_row() {
     for (reads, completes) in [(2, true), (3, false)] {
         let (simulator, mut bus, settings) = bench().await;
         let mut observer = Bus::new(bus.valve.endpoint(), IO_TIMEOUT);
         let mut csv = Vec::new();
-        let result = acquire(&mut bus, settings, &mut csv, async {
+        let result = acquire(&mut bus, settings, &mut csv, &mut sink(), async {
             wait_for_flow(&mut observer).await;
             simulator
                 .leave_flowmeter_reads_unanswered(3, reads)
@@ -519,14 +508,14 @@ async fn unanswered_meter_reads_do_not_stop_the_sweep_until_a_third_in_a_row() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_meter_dropout_while_opening_is_measured_again() {
     let (simulator, mut bus, mut settings) = bench().await;
     settings.max_percent = 10;
     let mut observer = Bus::new(bus.valve.endpoint(), IO_TIMEOUT);
     let mut csv = Vec::new();
     // Longer than the 7 s window at 8 %, so one window reads no flow at all.
-    let points = acquire(&mut bus, settings, &mut csv, async {
+    let points = acquire(&mut bus, settings, &mut csv, &mut sink(), async {
         wait_for_target(&mut observer, 800).await;
         simulator.drop_out_flowmeter(3, 9.0).unwrap();
         pending().await
@@ -546,13 +535,13 @@ async fn a_meter_dropout_while_opening_is_measured_again() {
     assert_stopped(&mut bus.valve).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_lasting_meter_dropout_stops_after_measuring_again() {
     let (simulator, mut bus, mut settings) = bench().await;
     settings.max_percent = 10;
     let mut observer = Bus::new(bus.valve.endpoint(), IO_TIMEOUT);
     let mut csv = Vec::new();
-    let error = acquire(&mut bus, settings, &mut csv, async {
+    let error = acquire(&mut bus, settings, &mut csv, &mut sink(), async {
         wait_for_target(&mut observer, 800).await;
         simulator.drop_out_flowmeter(3, 1000.0).unwrap();
         pending().await
@@ -573,25 +562,6 @@ async fn a_lasting_meter_dropout_stops_after_measuring_again() {
     assert!(trace.contains(",closure_flow_unverified,"), "{trace}");
     assert!(!trace.contains(",10,1000,"));
     assert_stopped(&mut bus.valve).await;
-}
-
-#[tokio::test]
-async fn interrupt_while_open_closes_even_with_a_partial_trace() {
-    let (_simulator, mut bus, settings) = bench().await;
-    let mut observer = Bus::new(bus.valve.endpoint(), IO_TIMEOUT);
-    let mut trace = Vec::new();
-    let error = acquire(&mut bus, settings, &mut trace, async {
-        wait_for_flow(&mut observer).await;
-        Ok(())
-    })
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        error.downcast_ref::<Stop>(),
-        Some(Stop::Interrupted)
-    ));
-    assert!(String::from_utf8(trace).unwrap().contains(",preflight,"));
-    assert_stopped(&mut observer).await;
 }
 
 #[tokio::test]
@@ -628,7 +598,8 @@ async fn mismatched_close_reply_reconnects_and_verifies_stopped() {
         }
     };
     let mut trace = Vec::new();
-    let calibration = acquire(&mut bus, settings, &mut trace, async {
+    let mut out = sink();
+    let calibration = acquire(&mut bus, settings, &mut trace, &mut out, async {
         wait_for_flow(&mut observer).await;
         Ok(())
     });
@@ -641,12 +612,13 @@ async fn mismatched_close_reply_reconnects_and_verifies_stopped() {
         Some(Stop::Interrupted)
     ));
     let trace = String::from_utf8(trace).unwrap();
+    assert!(trace.contains(",preflight,"));
     assert!(trace.contains(",close_retry,\"write registers"));
     assert!(trace.contains(",recovery,,0,,,,,,,,accepted,"));
     assert_stopped(&mut observer).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_rising_total_prevents_verified_emergency_closure() {
     let (
         simulator,
@@ -680,7 +652,8 @@ async fn a_rising_total_prevents_verified_emergency_closure() {
         }
     };
     let mut trace = Vec::new();
-    let calibration = acquire(&mut bus, settings, &mut trace, async {
+    let mut out = sink();
+    let calibration = acquire(&mut bus, settings, &mut trace, &mut out, async {
         wait_for_flow(&mut observer).await;
         Ok(())
     });
@@ -841,30 +814,112 @@ fn closing_steps_do_not_skip_a_change_on_the_opening_curve() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stalled_valve_reports_unverified_closure_after_attempting_zero() {
-    let (_simulator, mut bus, settings) = bench().await;
-    let mut observer = Bus::new(bus.valve.endpoint(), IO_TIMEOUT);
-    let error = acquire(&mut bus, settings, &mut Vec::new(), async {
+    let (simulator, bus, _) = bench().await;
+    let mut observer = bus.valve;
+    let dir = TestDir::new("stalled-transcript");
+    let mut out = Vec::new();
+    let stall = async {
         wait_for_flow(&mut observer).await;
         observer
             .write_registers(129, a20::ERROR_STATUS, &[1])
             .await
             .unwrap();
-        pending().await
-    })
-    .await
-    .unwrap_err();
+    };
+    let (result, ()) = tokio::join!(transcript_run(&dir, &simulator, &mut out), stall);
+    let error = result.unwrap_err();
     assert!(matches!(
         error.downcast_ref::<Stop>(),
         Some(Stop::Unverified(_))
     ));
+    assert!(
+        format!("{error:#}").starts_with("CLOSURE UNVERIFIED: isolate the supply manually NOW;")
+    );
+    let transcript = String::from_utf8(out).unwrap();
+    assert!(transcript.contains("Closing the valve and checking that flow stops..."));
+    assert!(transcript_trace(&transcript).contains(",closure_unverified,"));
+    assert!(!dir.0.join("valve-129.toml").exists());
     let status = observer.read_valve(129).await.unwrap();
     assert_eq!((status.target, status.error), (0, 1));
     assert!(status.feedback > 0);
 }
 
-#[tokio::test]
+async fn transcript_run(dir: &TestDir, simulator: &Simulator, out: &mut Vec<u8>) -> Result<()> {
+    let endpoint = simulator.address().to_string();
+    let config = dir.0.join("bench.toml");
+    fs::write(
+        &config,
+        configured_pair(
+            (&endpoint, &endpoint),
+            129,
+            3,
+            "max_percent = 5\nmax_flow_lpm = 2.0\nmax_seconds = 60\n",
+        ),
+    )?;
+    let args = parse(&["--live", "--branch", "bench-branch", "--flow-by", "5"])?;
+    run_in(args, Some(&config), &dir.0, out).await
+}
+
+fn transcript_trace(transcript: &str) -> String {
+    let path = transcript
+        .lines()
+        .find_map(|line| line.strip_prefix("Trace: "))
+        .unwrap();
+    fs::read_to_string(path).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn success_narrates_the_sweep_and_keeps_recovered_retries_in_the_trace() {
+    let (simulator, _, _) = bench().await;
+    simulator.restart_valve_on_reversals(129, 1).unwrap();
+    let dir = TestDir::new("success-transcript");
+    let mut out = Vec::new();
+    transcript_run(&dir, &simulator, &mut out).await.unwrap();
+    let transcript = String::from_utf8(out).unwrap();
+    let mut lines = transcript.lines();
+    for prefix in [
+        "Live calibration: valve 129, flowmeter 3",
+        "Trace: ",
+        "Limits: ",
+        "Preflight: ",
+        "Opening: ",
+        "  Opening | target   5% | measured ",
+        "Closing: ",
+        "  Closing | target ",
+        "Verifying closure: ",
+        "Valve closed and flow stopped. Fitting ",
+        "Calibration saved: ",
+    ] {
+        assert!(
+            lines.any(|line| line.starts_with(prefix)),
+            "missing {prefix:?} in order:\n{transcript}"
+        );
+    }
+    let trace = transcript_trace(&transcript);
+    assert!(trace.contains(",resend,"));
+    assert!(!transcript.contains("re-sending"));
+    let points: Vec<_> = transcript
+        .lines()
+        .filter(|line| line.starts_with("  "))
+        .collect();
+    assert_eq!(points.len() + 2, trace.matches(",accepted,").count());
+    for line in points {
+        let (_, measured) = line.split_once(" | measured ").unwrap();
+        let (position, flow) = measured
+            .strip_suffix(" L/min")
+            .unwrap()
+            .split_once("% | ")
+            .unwrap();
+        for value in [position.trim(), flow] {
+            assert_eq!(value.split_once('.').unwrap().1.len(), 2, "{line}");
+            assert!(value.parse::<f64>().is_ok(), "{line}");
+        }
+    }
+    assert!(dir.0.join("valve-129.toml").is_file());
+}
+
+#[tokio::test(start_paused = true)]
 async fn recording_failure_cannot_prevent_closing() {
     #[derive(Default)]
     struct Broken(Vec<u8>);
@@ -880,9 +935,15 @@ async fn recording_failure_cannot_prevent_closing() {
         }
     }
     let (_simulator, mut bus, settings) = bench().await;
-    let error = acquire(&mut bus, settings, &mut Broken::default(), pending())
-        .await
-        .unwrap_err();
+    let error = acquire(
+        &mut bus,
+        settings,
+        &mut Broken::default(),
+        &mut sink(),
+        pending(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(
         error.downcast_ref::<io::Error>().unwrap().kind(),
         io::ErrorKind::StorageFull
@@ -890,7 +951,7 @@ async fn recording_failure_cannot_prevent_closing() {
     assert_stopped(&mut bus.valve).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn wrong_branch_aborts_at_flow_by_without_replacing_calibration() {
     let (simulator, _, _) = bench().await;
     let endpoint = simulator.address().to_string();
@@ -918,7 +979,9 @@ async fn wrong_branch_aborts_at_flow_by_without_replacing_calibration() {
     .unwrap();
     let output = dir.0.join("valve-129.toml");
     fs::write(&output, "previous calibration").unwrap();
-    let error = run_in(args, Some(&config), &dir.0).await.unwrap_err();
+    let error = run_in(args, Some(&config), &dir.0, &mut sink())
+        .await
+        .unwrap_err();
     assert!(matches!(
         error.downcast_ref::<Stop>(),
         Some(Stop::NoFlow(5))

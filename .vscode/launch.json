@@ -16,7 +16,6 @@
         "--state-dir",
         "${workspaceFolder}/target/plestev-mac-debug-state"
       ],
-      "envFile": "${workspaceFolder}/.env.mac-debug",
       "env": { "RUST_LOG": "plestev=debug" },
       "terminal": "integrated"
     }

@@ -135,18 +135,14 @@ client_id = "plestev-mac-dev"
 tls = false
 ha_status_topic = "homeassistant/status"
 allow_retained_presence = false
-username_env = "PL_ESTEV_MQTT_USERNAME"
-password_env = "PL_ESTEV_MQTT_PASSWORD"
 ```
 
-The MQTT connection is loopback-only and SSH encrypts traffic to WSL. In VS
-Code, install CodeLLDB, open the workspace with Cargo from `nix develop`
-available on `PATH` (for example, run `code .` from that shell), and select
-**Plestev simulator (Mac, WSL MQTT)**. Create the ignored `.env.mac-debug`
-with mode `0600`, containing `PL_ESTEV_MQTT_USERNAME=plestev` and the
-`PL_ESTEV_MQTT_PASSWORD` assignment using that account's broker password.
-For a terminal run, provide the same two environment variables in your shell
-without putting the password on the command line:
+The WSL development broker accepts anonymous MQTT clients. Omit `username_env`
+and `password_env`; no environment file is needed. The MQTT connection is
+loopback-only and SSH encrypts traffic to WSL. In VS Code, install CodeLLDB,
+open the workspace with Cargo from `nix develop` available on `PATH` (for
+example, run `code .` from that shell), and select **Plestev simulator (Mac,
+WSL MQTT)**. Or run from the terminal:
 
 ```sh
 nix develop -c env RUST_LOG=plestev=debug cargo run --locked -p plestev -- \

@@ -9,11 +9,10 @@ matters and what it is waiting for.
   check meter 50 against a bucket at about 30 % before calibrating the valve.
   The [jammed gears](k24/README.md#bench-behaviour) were cleared, but
   accuracy under flow has not been checked since.
-- **Wet calibration.** The [bench command](bench.md#valve-calibration) saves
-  traces and directional fits. The ninth run found the plateau at 12.26 L/min
-  from about 68 %, with 0.66 L/min maximum hysteresis, but both passes read
-  about 0.35 L/min above the plateau near 60 %. Investigate that difference
-  before using another calibration as a physical-control model.
+- **Wet calibration.** Check whether the [valve 71 flow bump](a20/README.md#valve-71-flow-bump)
+  repeats with longer holds near 58–63 % in both directions, against a
+  reference hold above 70 %. Compare both meter estimates with independently
+  timed collected volume before treating the bump as a valve characteristic.
 - **Valve restarts.** Both valves' controllers
   [restart](a20/README.md#restarts) at most double reversals while plumbed,
   and neither did off the plumbing. Isolating the meters behind the

@@ -298,9 +298,34 @@ opening from 15 % to 35 %, where it read 10.34 L/min, so the sixth run's
 between 10.1 % and 15.0 % opening and between 11.0 % and 14.2 % closing, and
 the largest gap between its fits, 0.66 L/min, again came at 23 %. Both
 passes read 12.5–12.7 L/min near 60 %, two minutes apart, against a plateau
-of 12.16 L/min, which the eighth run did not show; the cause is not known.
+of 12.16 L/min. The eighth run did not show this bump.
 Because the fit cannot fall with opening, it holds the opening curve at
 12.27 L/min from 55 %.
+
+#### Valve 71 flow bump
+
+Replaying the ninth run's trace (`valve-71-1798109790-77376-0.csv`) separates
+the two flow estimates. In the ten accepted windows at targets of 70 % or
+more, timed volume averaged 12.13 L/min and the indicated flow averaged
+12.17 L/min. Near the bump, these are the same estimates and the value
+the calibration kept, all in L/min:
+
+| Pass | Target | Timed volume | Mean indicated flow | Accepted flow |
+| --- | ---: | ---: | ---: | ---: |
+| Opening | 58 % | 12.69 | 12.26 | 12.69 |
+| Opening | 63 % | 12.21 | 12.50 | 12.50 |
+| Closing | 62 % | 12.53 | 12.40 | 12.53 |
+| Closing | 59 % | 12.07 | 12.51 | 12.51 |
+
+On the 58 % opening and 62 % closing steps, fitting a straight line to
+all eight measured-volume samples in each window gives 12.66 and
+12.64 L/min respectively. The excess is therefore not just a result of
+which estimator was selected or which two samples were used. But the
+indicated flow was still rising in both windows, and both volume estimates
+use Modbus reply times. The trace cannot tell whether the excess is a
+repeatable feature of the valve. On the wet bench, repeat longer holds near
+58–63 % in both directions and above 70 %, and compare with independently
+timed collected volume. The saved fit is unchanged.
 
 ## Simulation
 

@@ -9,6 +9,7 @@ pub mod bus;
 pub mod curve;
 pub mod gateway;
 pub mod k24;
+pub mod sbwr;
 pub mod words;
 
 use thiserror::Error;

@@ -21,7 +21,7 @@ pub use client::{GatewayError, Timing, commit, discover, plan, read, resolve};
 use settings::settings_of;
 pub use settings::{GatewayConfig, Plan, Settings, SettingsError};
 
-use super::{format_groups, listed, or_unknown, print_changes};
+use super::{commit_if_needed, format_groups, listed, or_unknown};
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -186,17 +186,14 @@ pub async fn run(command: Command) -> Result<()> {
             settings.check()?;
             let opened = target.open().await?;
             let plan = plan(opened.address, device_id, &settings, Timing::default()).await?;
-            if plan.is_noop() {
-                println!("the gateway already has these settings");
-            } else if dry_run {
-                print_changes("would change:", &plan.changes());
-            } else {
-                commit(&plan, Timing::default()).await?;
-                print_changes(
-                    "changed; the gateway restarted and reports:",
-                    &plan.changes(),
-                );
-            }
+            let changes = plan.changes();
+            commit_if_needed(
+                plan.is_noop(),
+                dry_run,
+                &changes,
+                commit(&plan, Timing::default()),
+            )
+            .await?;
             Ok(())
         }
     }

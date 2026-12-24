@@ -4,7 +4,7 @@
 pub mod dr134;
 pub mod waveshare;
 
-use std::{fmt, fmt::Write as _, str::FromStr};
+use std::{fmt, fmt::Write as _, future::Future, str::FromStr};
 
 use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
@@ -109,6 +109,25 @@ fn print_changes(heading: &str, changes: &[Change]) {
     }
 }
 
+pub(super) async fn commit_if_needed<T>(
+    no_op: bool,
+    dry_run: bool,
+    changes: &[Change],
+    commit: impl Future<Output = Result<T>>,
+) -> Result<Option<T>> {
+    if no_op {
+        println!("the gateway already has these settings");
+        return Ok(None);
+    }
+    if dry_run {
+        print_changes("would change:", changes);
+        return Ok(None);
+    }
+    let result = commit.await?;
+    print_changes("changed; the gateway restarted and reports:", changes);
+    Ok(Some(result))
+}
+
 /// Named values under headings, as `show` prints them; empty groups are left out.
 fn format_groups(groups: &[(&str, &[(&str, String)])]) -> String {
     let mut out = String::new();
@@ -160,4 +179,41 @@ where
     T: TryFrom<R, Error: std::error::Error + Send + Sync + 'static>,
 {
     Ok(T::try_from(text.parse::<R>()?)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn commit_is_skipped_for_no_op_and_dry_run_and_errors_are_propagated() {
+        let changes = [Change {
+            setting: "mode",
+            from: "simple".to_owned(),
+            to: "multi-host".to_owned(),
+        }];
+        assert!(
+            commit_if_needed::<()>(true, false, &changes, async {
+                panic!("a no-op must not commit")
+            })
+            .await
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            commit_if_needed::<()>(false, true, &changes, async {
+                panic!("a dry run must not commit")
+            })
+            .await
+            .unwrap()
+            .is_none()
+        );
+
+        let error = commit_if_needed::<()>(false, false, &changes, async {
+            anyhow::bail!("commit failed")
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "commit failed");
+    }
 }

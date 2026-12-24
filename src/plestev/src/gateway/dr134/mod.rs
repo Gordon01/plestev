@@ -16,7 +16,7 @@ pub use client::{
 use settings::settings_of;
 pub use settings::{GatewayConfig, Plan, Settings};
 
-use super::{format_groups, listed, or_unknown, print_changes};
+use super::{commit_if_needed, format_groups, listed, or_unknown};
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -137,18 +137,15 @@ pub async fn run(command: Command) -> Result<()> {
                 bail!("pass at least one setting to change");
             }
             let opened = target.open().await?;
-            let plan = plan(&opened.gateway, mac, &settings, Timing::default()).await?;
-            if plan.is_noop() {
-                println!("the gateway already has these settings");
-            } else if dry_run {
-                print_changes("would change:", &plan.changes());
-            } else {
-                commit(&opened.gateway, &plan, Timing::default()).await?;
-                print_changes(
-                    "changed; the gateway restarted and reports:",
-                    &plan.changes(),
-                );
-            }
+            let plan = plan(opened.gateway, mac, &settings, Timing::default()).await?;
+            let changes = plan.changes();
+            commit_if_needed(
+                plan.is_noop(),
+                dry_run,
+                &changes,
+                commit(&plan, Timing::default()),
+            )
+            .await?;
             Ok(())
         }
     }
@@ -158,14 +155,14 @@ pub async fn run(command: Command) -> Result<()> {
 pub async fn set_up(config: &GatewayConfig) -> Result<()> {
     let gateway = Gateway::new(resolve(&config.host).await?, &config.user, &config.password);
     let address = gateway.address();
-    let plan = plan(&gateway, config.mac, &config.settings, Timing::default()).await?;
+    let plan = plan(gateway, config.mac, &config.settings, Timing::default()).await?;
     if plan.is_noop() {
         info!(%address, "serial gateway settings already applied");
         return Ok(());
     }
     let changes = listed(&plan.changes());
     info!(%address, %changes, "writing serial gateway settings");
-    commit(&gateway, &plan, Timing::default()).await?;
+    commit(&plan, Timing::default()).await?;
     info!(%address, "serial gateway restarted with the new settings");
     Ok(())
 }

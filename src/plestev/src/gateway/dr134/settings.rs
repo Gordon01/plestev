@@ -1,7 +1,7 @@
 //! The USR-DR134 settings plestev manages, as the command line and the configuration take
 //! them, and what applying them to a gateway would change.
 
-use std::{net::SocketAddr, num::NonZeroU16};
+use std::num::NonZeroU16;
 
 use clap::Args;
 use plestev_devices::gateway::{
@@ -13,6 +13,7 @@ use plestev_devices::gateway::{
 };
 use serde::Deserialize;
 
+use super::client::Gateway;
 use crate::gateway::{Change, changes, checked, number, or_unknown, parsed};
 
 /// A USR-DR134 to bring to its settings when the service starts.
@@ -130,9 +131,9 @@ impl Settings {
 }
 
 /// The pages to save on a gateway: its current ones with the settings applied.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Plan {
-    pub gateway: SocketAddr,
+    pub(super) gateway: Gateway,
     pub settings: Settings,
     pub current: Parameters,
     pub desired: Parameters,
@@ -178,7 +179,7 @@ mod tests {
             let mut desired = current.clone();
             settings.apply(&mut desired);
             Plan {
-                gateway: "192.0.2.1:80".parse().unwrap(),
+                gateway: Gateway::new("192.0.2.1:80".parse().unwrap(), "admin", "secret"),
                 settings,
                 current,
                 desired,

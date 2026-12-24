@@ -80,11 +80,19 @@ impl Default for Timing {
 }
 
 /// A gateway's web interface and its login.
-#[derive(Clone, Debug)]
 pub struct Gateway {
     address: SocketAddr,
     user: String,
     authorization: String,
+}
+
+impl std::fmt::Debug for Gateway {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Gateway")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Gateway {
@@ -205,13 +213,13 @@ pub async fn read_parameters(gateway: &Gateway, timing: Timing) -> Result<Parame
 
 /// Reads the gateway and works out what the settings would change, without writing.
 pub async fn plan(
-    gateway: &Gateway,
+    gateway: Gateway,
     mac: Option<Mac>,
     settings: &Settings,
     timing: Timing,
 ) -> Result<Plan> {
     if let Some(expected) = mac {
-        let found = read_status(gateway, timing).await?.mac;
+        let found = read_status(&gateway, timing).await?.mac;
         if found != expected {
             return Err(GatewayError::WrongDevice {
                 gateway: gateway.address,
@@ -221,11 +229,11 @@ pub async fn plan(
             .into());
         }
     }
-    let current = read_parameters(gateway, timing).await?;
+    let current = read_parameters(&gateway, timing).await?;
     let mut desired = current.clone();
     settings.apply(&mut desired);
     Ok(Plan {
-        gateway: gateway.address,
+        gateway,
         settings: settings.clone(),
         current,
         desired,
@@ -234,7 +242,8 @@ pub async fn plan(
 
 /// Saves the pages a plan changes and checks that they read back as saved, then restarts the
 /// gateway and reads it until it reports the settings, and returns what it reports.
-pub async fn commit(gateway: &Gateway, plan: &Plan, timing: Timing) -> Result<Parameters> {
+pub async fn commit(plan: &Plan, timing: Timing) -> Result<Parameters> {
+    let gateway = &plan.gateway;
     let address = gateway.address;
     if plan.is_noop() {
         return Ok(plan.current.clone());
@@ -338,7 +347,7 @@ mod tests {
         let gateway = bench(&simulator);
         let mac = read_status(&gateway, FAST).await.unwrap().mac;
 
-        let plan = plan(&gateway, Some(mac), &settings(), FAST).await.unwrap();
+        let plan = plan(gateway, Some(mac), &settings(), FAST).await.unwrap();
         assert_eq!(simulator.parameters(), Parameters::bench());
         assert_eq!(
             plan.changes()
@@ -353,12 +362,12 @@ mod tests {
         );
 
         let started = Instant::now();
-        let reported = commit(&gateway, &plan, FAST).await.unwrap();
+        let reported = commit(&plan, FAST).await.unwrap();
         assert!(started.elapsed() >= RESTART);
         assert_eq!(reported, plan.desired);
         assert_eq!(simulator.parameters(), plan.desired);
 
-        let again = super::plan(&gateway, Some(mac), &settings(), FAST)
+        let again = super::plan(bench(&simulator), Some(mac), &settings(), FAST)
             .await
             .unwrap();
         assert!(again.is_noop());
@@ -368,7 +377,7 @@ mod tests {
     async fn plan_refuses_another_device_and_a_wrong_login() {
         let simulator = WebSimulator::start(RESTART).await.unwrap();
         let other: Mac = "00-00-00-00-00-01".parse().unwrap();
-        let error = plan(&bench(&simulator), Some(other), &settings(), FAST)
+        let error = plan(bench(&simulator), Some(other), &settings(), FAST)
             .await
             .unwrap_err();
         assert!(matches!(
@@ -377,7 +386,7 @@ mod tests {
         ));
 
         let wrong = Gateway::new(simulator.address(), "admin", "guess");
-        let error = plan(&wrong, None, &settings(), FAST).await.unwrap_err();
+        let error = plan(wrong, None, &settings(), FAST).await.unwrap_err();
         assert!(matches!(
             reason(&error),
             GatewayError::Unauthorized { user, .. } if user == "admin"
@@ -389,8 +398,8 @@ mod tests {
         let simulator = WebSimulator::start(RESTART).await.unwrap();
         let gateway = bench(&simulator);
         simulator.ignore_saves(true);
-        let plan = plan(&gateway, None, &settings(), FAST).await.unwrap();
-        let error = commit(&gateway, &plan, FAST).await.unwrap_err();
+        let plan = plan(gateway, None, &settings(), FAST).await.unwrap();
+        let error = commit(&plan, FAST).await.unwrap_err();
         assert!(matches!(
             reason(&error),
             GatewayError::NotSaved {
@@ -406,7 +415,7 @@ mod tests {
             restart: Duration::from_millis(200),
             ..FAST
         };
-        let error = commit(&gateway, &plan, timing).await.unwrap_err();
+        let error = commit(&plan, timing).await.unwrap_err();
         assert!(matches!(reason(&error), GatewayError::NotRestarted { .. }));
         assert_eq!(simulator.parameters(), plan.desired);
     }

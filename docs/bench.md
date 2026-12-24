@@ -50,6 +50,21 @@ branch's valve and meter together. If replies stop, the gateway's byte counters 
 silent device from a lost request. See the
 [rules for bench use](gateway/README.md#rules-for-bench-use).
 
+### Read-only hardware test
+
+From the repository root, point this opt-in test at the bench configuration:
+
+```sh
+PLESTEV_HIL_CONFIG="$PWD/config.toml" nix develop -c cargo test -p plestev --lib \
+    bench::tests::hardware_branch_reads -- --ignored --exact --nocapture
+```
+
+It reads each configured branch's valve status and K24 registers through
+their configured gateways and checks that both register addresses match the
+configured unit IDs. Ordinary test runs skip it, even if the environment
+variable is set. It works dry: there are no register writes, and a pass
+does not verify physical pairing, meter accuracy, or closure.
+
 ## Valve calibration
 
 `calibrate` measures indicated flow versus **actual feedback** on one branch.

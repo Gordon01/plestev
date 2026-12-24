@@ -19,10 +19,10 @@ matters and what it is waiting for.
   [isolated hub](e810/README.md) did not help. Find the path through the
   pipework, for example by isolating a valve's body from the pipes or
   measuring between the pipes and the valves' supply ground.
-- **Hardware-in-the-loop tests.** When
-  `PLESTEV_HIL_ENDPOINT`, `PLESTEV_HIL_VALVE` and `PLESTEV_HIL_FLOWMETER` are
-  set, test a read, a move to 30 % and verified closure. Skip these tests when
-  the variables are unset.
+- **Wet hardware-in-the-loop test.** Add a separate, explicitly armed
+  30 % move and verified closure test once the bench is wet and meter 50
+  passes its bucket check. Keep motion out of the
+  [read-only hardware test](bench.md#read-only-hardware-test).
 
 ## Hardware and control
 

@@ -1166,6 +1166,55 @@ mod tests {
         assert!(samples[0].flow_lpm.is_some_and(|flow| flow > 0.0));
     }
 
+    #[tokio::test]
+    #[ignore = "reads bench hardware selected by PLESTEV_HIL_CONFIG"]
+    async fn hardware_branch_reads() -> Result<()> {
+        use anyhow::ensure;
+
+        let path = std::env::var_os("PLESTEV_HIL_CONFIG")
+            .map(PathBuf::from)
+            .context("set PLESTEV_HIL_CONFIG to the bench configuration file")?;
+        let config = ServiceConfig::load(&path)?;
+        ensure!(
+            !config.branches.is_empty(),
+            "{} declares no physical branches",
+            path.display()
+        );
+        for branch in &config.branches {
+            let id = &branch.id;
+            let branch = config.locate_branch(id)?;
+            let valve_unit = branch.valve.unit;
+            let meter_unit = branch.flowmeter.unit;
+            let valve_address = resolve(&branch.valve.endpoint).await?;
+            let meter_address = resolve(&branch.flowmeter.endpoint).await?;
+            let mut buses = Buses::new(valve_address, meter_address, Duration::from_millis(1500));
+            let valve = buses
+                .valve
+                .read_valve(valve_unit)
+                .await
+                .with_context(|| format!("{id}: read valve {valve_unit} at {valve_address}"))?;
+            ensure!(
+                valve.address == u16::from(valve_unit),
+                "{id}: valve {valve_unit} at {valve_address} reports address {}",
+                valve.address
+            );
+            let meter = buses
+                .meter()
+                .read_flowmeter(meter_unit)
+                .await
+                .with_context(|| format!("{id}: read flowmeter {meter_unit} at {meter_address}"))?;
+            ensure!(
+                meter.address == u16::from(meter_unit),
+                "{id}: flowmeter {meter_unit} at {meter_address} reports address {}",
+                meter.address
+            );
+            println!(
+                "{id}: read valve {valve_unit} at {valve_address} and flowmeter {meter_unit} at {meter_address}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn probe_flags_registers_outside_the_documented_map() {
         // Read from a real A20-485 (unit 71) before it had been commanded.

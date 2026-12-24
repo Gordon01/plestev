@@ -2,7 +2,8 @@
 
 Agile Control Automation Technology Co., Ltd. K24 micro gear flowmeter with
 an RS-485 Modbus RTU interface. Each outlet has one meter on its hot branch
-and one on its cold branch.
+and one on its cold branch. The meters run on internal batteries, so they
+cannot be power-cycled.
 
 - [K24 Micro Gear Flowmeter datasheet](./K24%20Micro%20Gear%20Flowmeter.pdf):
   0.1–50 L/min range, ±0.5% accuracy.
@@ -136,9 +137,9 @@ December 2026, meter 51 was sent function 16 writes of its baud rate at
 | 9600, from 4800 | None at 4800 | Answers at 9600 again |
 
 So a valid rate applies at once, and no reply comes at the old rate. A rate
-above 9600 is dropped without a reply. Whether a rejected rate takes effect
-after a power cycle, and whether an accepted one survives one, has not been
-checked. The acknowledgement of a write that keeps the rate carries slave
+above 9600 is dropped without a reply. The meters run on batteries and cannot
+be power-cycled, so a rate the meter refuses can never take effect at a
+restart. The acknowledgement of a write that keeps the rate carries slave
 address 1, as in the protocol document's example, so `plestev write` reports
 a header mismatch even though the write succeeded. Function 16 to the unit
 price at `0x0011` went unanswered, while function 06 there was acknowledged

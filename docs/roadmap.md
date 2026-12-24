@@ -36,8 +36,10 @@ matters and what it is waiting for.
 - **Valve restarts.** Valve 71's controller
   [restarts](a20/README.md#restarts) at most double reversals while
   plumbed. Taken off the plumbing on 24 December 2026, it made 36 dry
-  reversals without one, which points to moisture. Plumb it again and see
-  whether the restarts return.
+  reversals without one, which points to a ground or leakage path through the
+  water. With the valves alone on the Waveshare and the meters behind the
+  [isolated hub](e810/README.md) on the DR134, plumb it again and see whether
+  the restarts return.
 - **Hardware-in-the-loop tests.** When
   `PLESTEV_HIL_ENDPOINT`, `PLESTEV_HIL_VALVE` and `PLESTEV_HIL_FLOWMETER` are
   set, test a read, a move to 30 % and verified closure. Skip these tests when

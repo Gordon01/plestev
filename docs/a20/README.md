@@ -23,8 +23,9 @@ this; see below.
 
 ## Bench behaviour
 
-The bench valve is unit 71 at 9600 baud, on the same RS-485 bus as the bench
-flowmeter.
+The bench valves are units 70 and 71 at 9600 baud. They are being moved onto
+the Waveshare bus, by themselves; until then each shared a bus with its
+branch's meter.
 
 - The valve never answers function 06, so use function 16
   (`Bus::write_registers`) even for a single register. An unanswered request
@@ -178,22 +179,28 @@ with 3 s rests. Then came five mid-stroke reversals at 9–14 % opening, made
 by stopping `valve move` about 2 s into each move. None restarted the
 controller, lost its target or left a read unanswered. Reversals paused
 0.75–1.25 s, and full strokes took 9.09 s, as before. Off the plumbing, the
-restarts have stopped, which fits a fault from the water.
+restarts have stopped.
 
-The cause is not known, but the supply is unlikely: the same cable ran
+The cause is not known, but the supply alone is unlikely: the same cable ran
 cleanly before the valve met water, and neither the 24 V supply nor the
 capacitor helped. The restarts go on with the water shut and standing in the
-valve, which points to a fault this valve took from the water, perhaps
-moisture inside the sealed actuator. Other candidates are a transient as the
-motor driver reverses, the shock as the drive takes up its slack, and a
-firmware fault on the reversal path. The datasheet asks for 12–24 V DC, gives
-a 500 mA locked-rotor current and forbids hot-plugging, so change supplies
-with the power off.
+valve, and stop once the valve is off the plumbing. The leading suspect is a
+ground or leakage path through the water and pipework into the valve's
+electronics. That path would join the valve's supply and RS-485 to the meter,
+the gateway and their shared isolated supply. Moisture inside the sealed
+actuator is less likely, because the valve ran cleanly on the table straight
+after coming off the plumbing. Other candidates are a transient as the motor
+driver reverses, the shock as the drive takes up its slack, and a firmware
+fault on the reversal path. To test the ground path, the bench is being
+rewired so that the valves have the Waveshare bus to themselves, while the
+meters move to the DR134 behind an [isolated hub](../e810/README.md). The
+datasheet asks for 12–24 V DC, gives a 500 mA locked-rotor current and
+forbids hot-plugging, so change supplies with the power off.
 
 ### Valve 70
 
-Unit 70 is a new DN20 valve on the [DR134 bus](../dr134/README.md), the hot
-branch with meter 50. On 24 December 2026 it was not yet plumbed. It first
+Unit 70 is a new DN20 valve for the hot branch with meter 50. These tests
+ran with it on the [DR134 bus](../dr134/README.md). On 24 December 2026 it was not yet plumbed. It first
 read an unset target, normal status and feedback of 10.16–10.24 %. It then made
 106 dry moves with `valve move`, 26 of 5–100 % with about 20 double
 reversals and two sweeps from 0 to 100 % and back in 5 % steps. It never

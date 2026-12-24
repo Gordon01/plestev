@@ -22,7 +22,9 @@ matters and what it is waiting for.
   network settings.
 - **USR-DR134 bus.** The [bench measurements](dr134/README.md#observed-behaviour)
   verified multi-host mode with a 200 ms poll interval for valve 70 and meter
-  50\. Check valve 70's travel and flow before calibrating it.
+  50\. Valve 70's [dry travel](a20/README.md#valve-70) showed no restarts in
+  106 moves. Plumb its hot branch, check its flow against meter 50, then
+  calibrate it.
 
 ## Bench and calibration
 

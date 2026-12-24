@@ -47,11 +47,12 @@ const STEEP_LPM_PER_PERCENT: f64 = 0.15;
 const FEEDBACK_SPREAD: u16 = 40;
 const CSV_HEADER: &str = "simulated,valve,flowmeter,valve_s,flow_s,direction,phase,target_percent,target,feedback,error,flow_lpm,total_liters,measured_liters,meter_timestamp,event,detail";
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
-/// `timeout` bounds each step from the last time its target was sent.
+/// `timeout` bounds each step from the last time its target was sent. Valve 70 stops up to 120
+/// counts short of an opening target and stays there, inside its dead band.
 const MOTION: MoveOptions = MoveOptions {
     interval: Duration::from_millis(250),
     timeout: Duration::from_secs(20),
-    tolerance: 100,
+    tolerance: 150,
     stable_for: Duration::from_millis(500),
 };
 /// Bounds the whole emergency close, which re-sends a lost target as often as a step does.

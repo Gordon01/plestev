@@ -112,6 +112,11 @@ id = "shower-hot"
 valve = "valve-70"
 flowmeter = "flowmeter-50"
 
+[branches.calibration_limits]
+max_percent = 100
+max_flow_lpm = 15.0
+max_seconds = 900
+
 [[branches]]
 id = "shower-cold"
 valve = "valve-71"

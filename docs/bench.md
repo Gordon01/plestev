@@ -171,7 +171,7 @@ tighten configured limits but cannot raise them.
   reading is in transit or the valve closes.
 
 The command starts without writing. It checks addresses, valve status,
-zero or unset target, feedback within 1 % of closed, zero indicated flow,
+zero or unset target, feedback within 1.5 % of closed, zero indicated flow,
 litre units, a ticking K24 clock and an unchanged total. For example, the
 bench's observed 4.59–4.67 % feedback fails this check even at zero flow.
 Failed preflight sends **no** target, not even zero.
@@ -206,7 +206,9 @@ across a step, looking 2 % beyond each end for the valve's direction shift.
 This changes targets and dwells, not the valve's drive speed.
 
 Each step has a 20 s deadline, counted from the last time its target was
-sent. Feedback must stay within 1 percentage point of target for 0.5 s.
+sent. Feedback must stay within 1.5 percentage points of target for 0.5 s,
+because valve 70 can stop up to 1.2 % short of an opening target (see the
+[A20 notes](a20/README.md#valve-70)).
 A window's volume flow is the rise of the meter's measured value across
 settled readings, divided by the time between the meter's replies. A point
 takes the window's mean instantaneous flow when that reading moved less than

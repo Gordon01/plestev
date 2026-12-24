@@ -801,7 +801,9 @@ max_run_seconds = 60
             ),
             (70, 20, 30, 50, "dr134", "dr134")
         );
-        assert!(hot.calibration_limits.max_percent.is_none());
+        assert_eq!(hot.calibration_limits.max_percent, Some(100));
+        assert_eq!(hot.calibration_limits.max_flow_lpm, Some(15.0));
+        assert_eq!(hot.calibration_limits.max_seconds, Some(900));
         let cold = config
             .branches
             .iter()

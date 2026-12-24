@@ -180,6 +180,35 @@ firmware fault on the reversal path. The datasheet asks for 12–24 V DC, gives
 a 500 mA locked-rotor current and forbids hot-plugging, so change supplies
 with the power off.
 
+### Valve 70
+
+Unit 70 is a new DN20 valve on the [DR134 bus](../dr134/README.md), the hot
+branch with meter 50. On 24 December 2026 it was not yet plumbed. It first
+read an unset target, normal status and feedback of 10.16–10.24 %. It then made
+106 dry moves with `valve move`, 26 of 5–100 % with about 20 double
+reversals and two sweeps from 0 to 100 % and back in 5 % steps. It never
+restarted, lost its target or left a read unanswered.
+
+- **Speed.** It cruises at 1,120–1,170 counts per second, about a tenth
+  slower than valve 71, and a full stroke takes 10.8–11.4 s to come within
+  1 %. A 5 % step comes within 1 % in about 1.0–1.7 s.
+- **Start.** Motion showed 0.27–0.81 s after the write was sent in
+  same-direction moves (median 0.51 s), and 0.28–1.28 s in reversals (median
+  0.6 s). Polling every 0.2–0.25 s does not resolve the pause.
+- **Landing.** It stops short. In 5 % steps held for 2 s, openings stopped
+  −120 to +16 counts from the target (median about −70) and closings −28 to
+  +72 (median about +40). Three of 20 opening steps, and two of the earlier
+  moves, stayed more than 100 counts short. This is within the dead band, so
+  they never corrected. `calibrate` therefore accepts 150 counts.
+- **Feedback.** At rest it holds within one 8-count step. While the valve
+  moves, a reading sometimes jumps back by up to about 270 counts and the
+  next one is back on course. 17 of the 26 moves showed one.
+
+Its flow has not been measured. A dry `calibrate` rehearsal with the hot
+branch's limits from [config.toml](../../config.toml) passed preflight and settled at 5–20 %,
+including 14.25 % for 15 %. It then stopped at the 20 % proof point for lack of
+flow and verified the close. It had no restart or unanswered read.
+
 ### Flow
 
 Measured on 23 December 2026 on the bench branch, with cold mains running

@@ -24,12 +24,14 @@ RS-485 side.
 The bench unit is at `192.168.1.112` (DHCP), MAC `d4-ad-20-e2-f8-71`,
 firmware V2.0.07 with web pages V4304. It is a TCP server on port 502 for up
 to 4 clients and drops the oldest when another connects. Its serial side runs
-at 9600 baud, 8N1, and its Modbus gateway is in simple mode with a 200 ms
-poll timeout, a 100 ms poll interval and no abnormal response. It restarts
-itself after an hour without network data.
+at 9600 baud, 8N1, and its Modbus gateway is in multi-host mode with a
+200 ms poll timeout, a 200 ms poll interval and no abnormal response (see
+[Observed behaviour](#observed-behaviour)). It restarts itself after an hour
+without network data.
 
-It serves its own RS-485 bus, separate from the Waveshare's. Units 50 and 70
-are on it, as reported; Plestev has not identified them.
+It serves its own RS-485 bus, separate from the Waveshare's. Unit 70 is an
+A20-485 valve and unit 50 a K24 meter, both at 9600 baud; `probe` decodes
+both register maps.
 
 ## Modbus modes
 
@@ -116,7 +118,8 @@ mac = "d4-ad-20-e2-f8-71"
 # user and password default to "admin"
 
 [gateway.settings]
-mode = "simple"
+mode = "multi-host"
+poll_interval_ms = 200
 ```
 
 As with the [Waveshare](../gateway/README.md#at-service-start), the service
@@ -128,3 +131,30 @@ an error and carries on if it cannot.
 While the bench unit was examined, a client at `192.168.1.5` kept a
 connection open and sent requests, and the status page's TX count for it
 stayed at 0.
+
+In simple mode the gateway forwards each request as soon as it arrives; the
+100 ms poll interval it then had did not space them. Meter 50 ignored a read
+sent at once after valve 70's reply. On 24 December 2026, a raw Modbus client
+on one connection read the valve, waited, then read the meter, four times per
+wait:
+
+| Wait after the valve's reply | Meter reads answered |
+| --- | --- |
+| 0 ms | 0 of 4 |
+| 50 ms | 3 of 4 |
+| 100–500 ms | 19 of 20 |
+
+The meter answered at once after its own reply, and the valve after either
+unit's, so only the meter needs the quiet time. A few requests went
+unanswered with no pattern: one of four meter reads 500 ms after the meter's
+reply, and one of four first valve reads in a valve-then-valve pair. It
+answered about 75 ms after the request and the valve about 30 ms, within the
+poll timeout. `probe` and
+`valve watch`, which read the meter straight after the valve, timed out on it
+every time.
+
+Switched to multi-host mode with a 200 ms poll interval, the gateway waits
+200 ms after a reply before it sends the next request, so a meter read sent
+at once after the valve's was answered about 270 ms later. All 56 pairs of
+reads in both orders were answered, `probe` decoded both units and `valve watch`
+sampled 20 pairs without a loss.

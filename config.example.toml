@@ -45,9 +45,9 @@ capacity_lpm = 16.0
 # password = "admin"
 #
 # [gateway.settings]
-# mode = "simple"
+# mode = "multi-host"
 # poll_timeout_ms = 200
-# poll_interval_ms = 100
+# poll_interval_ms = 200
 
 [[outlets]]
 id = "shower"

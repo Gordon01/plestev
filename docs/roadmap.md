@@ -3,39 +3,12 @@
 Open work, in the order it is expected to happen. Each item states why it
 matters and what it is waiting for.
 
-## Completed
-
-- **Single-installation configuration.** [config.toml](../config.toml) now
-  records gateways, known devices, physical branches and simulation profiles.
-  Mixing and clean-water outlets have distinct schemas. Gateway management is
-  independently opt-in; the physical branches remain inventory-only until a
-  real mixed-water probe is identified.
-- **Calibration model loading.** The service validates explicitly selected
-  calibration files and their valve/meter provenance, resolves relative paths
-  from the configuration file and uses directional fits in simulation.
-- **Waveshare settings read-back.** A real 200-to-210-to-200 ms bus-idle
-  change was independently checked with `show`; both valves answered before,
-  during and after. Keep network settings manually managed in Vircom.
-
-## Gateway
-
-- **USR-DR134 bus.** The [bench measurements](dr134/README.md#observed-behaviour)
-  verified multi-host mode at 200 ms with the current meters and temperature
-  probe on the DR134 bus, including a two-client read test with one timeout.
-  The dry-bench results do not replace wet flow checks: re-plumb valve 70
-  into the hot branch before running `calibrate`'s preflight.
-- **Meter 50 repair.** Gasket debris [jammed meter 50's gears](k24/README.md#bench-behaviour)
-  and it read 0 while water flowed. It has been cleared and counts again.
-  Once the bench is wet, check it against a bucket at about 30 % before
-  calibrating valve 70. Its
-  occasional unanswered reads, also seen once
-  on meter 51, point separately at the DR134 side of the bus. Calibration
-  measures outliers again and tolerates two unanswered meter reads in a row.
-  If the meter stays unreliable, the emergency close reports the flow as
-  unverified.
-
 ## Bench and calibration
 
+- **Meter 50 wet verification.** Re-plumb valve 70 into the hot branch and
+  check meter 50 against a bucket at about 30 % before calibrating the valve.
+  The [jammed gears](k24/README.md#bench-behaviour) were cleared, but
+  accuracy under flow has not been checked since.
 - **Wet calibration.** The [bench command](bench.md#valve-calibration) saves
   traces and directional fits. The ninth run found the plateau at 12.26 L/min
   from about 68 %, with 0.66 L/min maximum hysteresis, but both passes read
@@ -61,21 +34,13 @@ matters and what it is waiting for.
   device geometry and branch assignments are recorded in
   [config.toml](../config.toml); no physical mixed-water probe has been
   identified.
-- **Bus timing.** The current DR134 wiring in simple mode lost reads when one
-  client switched directly from probe 30 to meter 50/51; 200 ms client spacing
-  avoided those misses for one client. In simple mode, two independent clients
-  received a reply from the wrong unit, even with client-side spacing. Gateway
-  multi-host at 200 ms had substantially fewer misses in these samples. This
-  does not explain the old valve-and-meter results or Modbus Poll's losses.
-  The electrical cause still needs an oscilloscope or bus sniffer and an
-  RS-485 termination check; Waveshare's FAQ recommends removing 120 Ω
+- **Bus timing.** Use an oscilloscope or bus sniffer to find why the
+  [DR134 in simple mode](dr134/README.md#dry-bench-multi-unit-timing)
+  lost replies when switching from probe 30 to meter 50 or 51, and why
+  [Modbus Poll lost more meter replies](gateway/README.md#quiet-time-between-units)
+  in the earlier valve-and-meter setup.
+  Check RS-485 termination; Waveshare's FAQ recommends removing 120 Ω
   resistors on short buses.
-- **Client-side quiet time.** The dry-bench comparison does not justify a
-  production delay: keep the DR134 in multi-host mode, which queues
-  independent clients safely. Client-side 200 ms spacing helped one client
-  only in simple mode and did not coordinate two clients. Compare other
-  gateways without bus-idle enforcement only if a real use case needs it;
-  do not apply a global inter-unit delay.
 - **Hardware control.** The service remains simulation-only. Physical
   operation needs accurate register maps, independent hardware protections
   and a separate safety review. Its 400 ms Modbus timeout suits the simulator

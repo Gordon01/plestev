@@ -1,6 +1,6 @@
 # Working on Plestev
 
-Update the [roadmap](docs/roadmap.md) when an item moves.
+Update the [roadmap](docs/roadmap.md) when an item moves. Keep only open work there.
 
 ## Tools and checks
 

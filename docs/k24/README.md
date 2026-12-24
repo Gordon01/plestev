@@ -83,6 +83,16 @@ rate confirms it within one pulse and 0.1 s at each end. Replayed on the
 eighth run, 38 of its 55 windows qualify, the plateau scatter falls to
 0.06 L/min and both passes find a plateau.
 
+Meter 50, on the hot branch, sometimes stops counting while water flows. In
+a `calibrate` run on 24 December 2026 it measured 12.7 L/min at 50 %
+opening. One poll after the valve reached 55 %, it read 0 L/min and its
+total and measured value stopped, while water still ran visibly through the
+branch. Its clock kept ticking and it answered every read. It counted one
+more pulse while the valve closed. In the next run, one read of its
+registers went unanswered at 15 %, before any flow. Afterwards, with the
+valves closed, 20 polls each of meters 50 and 51 all came back. The meter has
+not been checked against a bucket since.
+
 The meter does not answer reads of more than 25 registers, so the client reads
 `0x0000-0x0016` and `0x0017-0x0019` separately. An unanswered request can stall
 the bench gateway, so never send one (see

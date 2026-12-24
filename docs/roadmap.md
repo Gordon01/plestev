@@ -24,6 +24,10 @@ matters and what it is waiting for.
   verified multi-host mode with a 200 ms poll interval for valve 70 and meter
   50\. Valve 70 is plumbed into the hot branch and closed, ready for
   `calibrate`'s preflight. Check its flow against meter 50, then calibrate it.
+- **Meter 50 dropouts.** Meter 50 [stopped counting](k24/README.md#bench-behaviour)
+  while water flowed, and once left a read unanswered. Time it against a
+  bucket at several openings to find whether the meter or its wiring is at
+  fault.
 
 ## Bench and calibration
 

@@ -26,9 +26,9 @@ this; see below.
 The bench valve is unit 71 at 9600 baud, on the same RS-485 bus as the bench
 flowmeter.
 
-- The valve never answers function 06, so the client writes with function 16,
-  even for a single register. An unanswered request can stall the bench gateway
-  (see [gateway behaviour](../gateway/README.md#observed-behaviour)).
+- The valve never answers function 06, so use function 16
+  (`Bus::write_registers`) even for a single register. An unanswered request
+  can stall the bench gateway (see [gateway behaviour](../gateway/README.md#observed-behaviour)).
 - The target reads `0x8000` until it is first written. This was seen at first
   contact and again after gateway restarts, which likely power-cycled the
   valve too. A written target survived 4 min 42 s of bus silence without a
@@ -104,10 +104,11 @@ and `valve watch`. Timestamps are reply arrivals, which lag the valve by about
 
 The controller sometimes restarts during a move. The target then reads
 `0x8000` and the error status stays 0, the drive stops and holds where it
-is, and re-sending the target moves the valve on. A restart needs the move
-to reverse both the drive's last motion and the controller's last move. The
-restarted controller acts as if it had last closed, while the drive keeps its
-last direction, so after a restart the two can disagree. Later on 23 December
+is, and re-sending the target moves the valve on. Restarts are most likely
+when a move reverses both the drive's last motion and the controller's last
+move, so avoid needless reversals. The restarted controller acts as if it
+had last closed, while the drive keeps its last direction, so after a
+restart the two can disagree. Later on 23 December
 2026, with the water shut and the valve and meter on their own 24 V supply,
 142 moves of at least 120 counts gave:
 
@@ -135,10 +136,11 @@ unanswered for 1.5 s. The next read was answered and the gateway did not
 stall. `valve move` and `calibrate` therefore read again after an unanswered
 valve read, but stop at the third in a row, since a run of unanswered
 requests can stall the gateway. They re-send a lost target as often as the
-valve loses it. Away from the closed end,
-18 of 50 restarts showed one read of feedback 0, never two in a row; the next
-read, 0.06–0.33 s later, showed the real position. Reads came about 0.23 s
-apart, which suggests the zero lasts about 0.1 s.
+valve loses it and never count a read with an unset target as settled.
+Away from the closed end, 18 of 50 restarts showed one read of feedback 0,
+never two in a row; the next read, 0.06–0.33 s later, showed the real
+position. Reads came about 0.23 s apart, which suggests the zero lasts
+about 0.1 s.
 
 Dry travel tests on the night of 22 to 23 December 2026, before water was
 connected, saw no restart in 33 reversals. They used the same 12 V 1 A USB-C
@@ -222,9 +224,9 @@ shift is the valve's own, probably slack in its gears. A run earlier that
 day agreed with it within 0.1 L/min at 15 %, 20 % and 90–100 %, and within
 0.35 L/min elsewhere.
 
-The eighth run, the next morning, timed the measured value and is kept as
-[`calibrations/valve-71.toml`](calibrations/valve-71.toml). Opening, it
-agreed with the sixth run within 0.18 L/min from 15 % to 32 %, but read
+The [eighth run](../bench.md#before-a-live-run), the next morning, timed
+the measured value. Opening, it agreed with the sixth run within 0.18 L/min
+from 15 % to 32 %, but read
 10.24 L/min at 35 % against 11.02, both from steady windows; the cause is
 not known. Closing in 3 % steps, it put the closing onset between 11.1 %
 (no flow) and 14.1 % (0.77 L/min). It shifted 0.66–1.08 % between

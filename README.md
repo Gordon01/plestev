@@ -10,16 +10,13 @@ inspect and move real devices by hand, outside the control loop.
 
 Each configured outlet has a hot and cold A20-485 proportional valve, a K24
 flowmeter on each branch and a mixed-water temperature probe. All channels
-share two inlet temperature and two inlet pressure sensors. `plestev-sim`
-models a multi-channel supply, K24 meters and A20-485 valves over a loopback
-Modbus TCP connection. The `plestev-devices` crate holds the
-transport-independent device layer shared by the simulator and the
-controller's client: the K24 and A20-485 register maps and encodings, the
-serial gateway's management packets, the `Device` trait the simulator serves,
-and the unit-ID plan.
+share two inlet temperature and two inlet pressure sensors.
 
 ## Documentation
 
+- Workspace crates: [`plestev`](docs/plestev/README.md),
+  [`plestev-devices`](docs/plestev-devices/README.md), and
+  [`plestev-sim`](docs/plestev-sim/README.md)
 - [Hardware inventory and logical topology](docs/hardware.md)
 - [K24 flowmeter](docs/k24/README.md) and [A20-485 valve](docs/a20/README.md):
   datasheets, the registers Plestev uses, bench quirks and how the simulator
@@ -138,12 +135,8 @@ broker authentication.
 ## Development
 
 Enter the development shell with `nix develop`, or install Rust from
-[rustup](https://rustup.rs/). Run `cargo test --workspace`,
-`cargo fmt --all --check` and
-`cargo clippy --workspace --all-targets -- -D warnings`. `nix fmt` formats the
-repository and `nix flake check` builds the service package and runs
-configured checks.
+[rustup](https://rustup.rs/). For Nix-specific checks, `nix flake check` checks
+formatting and `nix build --no-link` builds and tests the package.
 
-[AGENTS.md](AGENTS.md) holds the working rules for contributors and coding
-agents: the checks to run before each commit, the hardware rules learned on
-the bench, the code quality bar and the error-handling conventions.
+See [AGENTS.md](AGENTS.md#tools-and-checks) for the pre-commit workflow and
+contributor rules.

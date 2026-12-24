@@ -1,31 +1,27 @@
 # Working on Plestev
 
-Notes for coding agents and contributors. Read them before changing code, and keep them current
-when a rule here changes. Open work, and what each item is waiting for, is in
-[docs/roadmap.md](docs/roadmap.md); update it when an item moves.
-
-## Workspace
-
-- `src/plestev-devices`: transport-independent device models: register maps, encodings, unit
-  IDs and the gateway's management packets. No I/O.
-- `src/plestev-sim`: loopback Modbus TCP and gateway management simulators built on those
-  models.
-- `src/plestev`: the service, plus the bench subcommands (`probe`, `read`, `write`, `valve`,
-  `calibrate`, `gateway`) for real devices.
-- `docs/`: one directory per device (`docs/<device>/README.md` next to its datasheets), plus
-  `hardware.md`, `bench.md` and `roadmap.md`. Every document lives under `docs/`.
+Update the [roadmap](docs/roadmap.md) when an item moves.
 
 ## Tools and checks
 
-Run tools from the Nix dev shell, for example `nix develop -c cargo test --workspace`. Before
-each commit, run:
+While iterating, run focused tests in the Nix dev shell, for example
+`nix develop -c cargo test -p plestev bench::calibrate`.
+
+Format changed files first with treefmt, for example `nix fmt -- AGENTS.md README.md`.
+Stage new files by path before a Nix command needs them as inputs. Git-backed flakes use
+tracked working-tree contents, including unstaged edits, not an exact copy of the index.
+
+After formatting and before committing code, Nix changes, or inputs used by builds or tests
+(including manifests, lockfiles, and test fixtures), run:
 
 ```sh
 nix develop -c cargo clippy --workspace --all-targets -- -D warnings
 nix develop -c cargo test --workspace
-git add -A && nix fmt   # treefmt; stage new files first, untracked files are invisible to the flake
-nix build --no-link     # builds from the git-tracked tree with Cargo.lock
+nix develop -c cargo build --workspace --locked
 ```
+
+For prose-only changes, formatting and diff review are enough. Stage the final contents
+by path with `git add --`, then review `git diff --cached` before committing.
 
 Commit as you go, in logical chunks, and do not push; the owner pushes.
 
@@ -33,33 +29,27 @@ Commit as you go, in logical chunks, and do not push; the owner pushes.
 
 - The hardware wins. Behaviour seen on the bench overrides datasheets and the simulator, and the
   simulator must copy it, not idealise it.
-- Never move a valve unless flow readings are reliable. Watching is always safe.
-- Never send a request a device does not answer: an unanswered request can stall the gateway
-  until it reboots. A20-485 valves answer function 16 only, so write them with
-  `Bus::write_registers` even for one register. K24 meters do not answer reads of more than 25
-  registers.
-- An A20-485 controller can restart and forget its target, which then reads `0x8000`. The bench
-  valve's did at more than half of the moves that reversed both its drive and its controller,
-  and almost never otherwise, and a read at that moment can go unanswered. Re-send the target as
-  often as the valve loses it, read again after an unanswered read but stop after a few in a
-  row, never count a read with an unset target as settled, and avoid needless reversals. See
-  `docs/a20/README.md`.
-- A K24's instantaneous flow lags the real flow by seconds, unpredictably, though it reads 0 as
-  soon as the flow stops. To measure a flow, time the rise of the measured value (0.001 L, in
-  pulses of about 3.1 mL). The mean reading is quieter, but only once it holds still and that
-  rate confirms it. See `docs/k24/README.md`.
-- The bench gateway runs in multi-host mode (wait 512 ms, bus idle 200 ms). Bench devices ignore
-  a request that arrives within about 150 ms of another unit's reply, so keep client timeouts at
-  1 s or more. See `docs/gateway/README.md`.
-- The gateway never replies to a management write. It restarts for about 2.6 s, and reading the
-  block back is the only confirmation. Leave network settings to Vircom.
+- Before working with a device, read its notes from the [hardware inventory](docs/hardware.md)
+  and follow the [bench guide](docs/bench.md). Prefer read-only checks when observing hardware.
+  Never move a valve unless flow readings are reliable.
 
 ## Code quality bar
 
 Review changes against the
 [thermo-nuclear code quality review](https://github.com/cursor/plugins/blob/main/cursor-team-kit/skills/thermo-nuclear-code-quality-review/SKILL.md).
-In short: no fixtures or display tables driving logic, no machinery for cases that cannot happen,
-one way to do each thing, no module cycles, and tests that pin observable behaviour.
+
+Rust code should be reviewed against:
+
+- https://rust-lang.github.io/api-guidelines/checklist.html
+- https://google.github.io/styleguide/rustguide.html
+
+Prefer the simplest clear implementation. Reduce duplication and unnecessary abstractions,
+but do not trade readability for fewer lines.
+
+Plestev is early-stage and does not promise backwards compatibility yet. Prefer a breaking
+change when it makes the design clearer, simpler, or smaller. Do not add aliases, migration
+paths, or compatibility shims just to preserve the old interface. Update affected callers,
+tests, and docs together.
 
 ## Error handling
 
@@ -87,4 +77,3 @@ Follow [Rust error handling](https://mmapped.blog/posts/12-rust-error-handling).
   `downcast_ref::<GatewayError>()`) rather than substrings of messages.
 - **Show the whole chain.** `{}` on an `anyhow::Error` prints only the outermost context. Log
   with `error = format_args!("{error:#}")` and build messages with `{error:#}`.
-- No `String` errors in library code.

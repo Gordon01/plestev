@@ -12,9 +12,9 @@ bench), so ZLAN's Vircom tool and documents apply to it.
 ## Bench settings
 
 The bench gateway is at `192.168.1.200` and serves Modbus TCP on port 502. Its
-serial side runs at 9600 baud, 8N1, the A20-485 valves' fixed rate. Its
-RS-485 bus is being rewired to carry only valves 70 and 71, with the meters
-moving to the [DR134](../dr134/README.md). Until then, valve 71 and K24 meter
+serial side runs at 9600 baud, 8N1, the A20-485 valves' fixed rate. Since 24
+December 2026 its RS-485 bus carries only valves 70 and 71, and the meters
+are on the [DR134](../dr134/README.md). Before that, valve 71 and K24 meter
 51 shared it, and the measurements below come from that layout.
 
 It converts Modbus TCP to RTU in multi-host mode with a 512 ms multi-host

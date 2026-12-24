@@ -23,9 +23,9 @@ this; see below.
 
 ## Bench behaviour
 
-The bench valves are units 70 and 71 at 9600 baud. They are being moved onto
-the Waveshare bus, by themselves; until then each shared a bus with its
-branch's meter.
+The bench valves are units 70 and 71 at 9600 baud. Since 24 December 2026
+they have the Waveshare bus to themselves; before that, each shared a bus
+with its branch's meter.
 
 - The valve never answers function 06, so use function 16
   (`Bus::write_registers`) even for a single register. An unanswered request

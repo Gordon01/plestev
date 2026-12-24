@@ -19,13 +19,15 @@ relative to the configuration file.
   simulator behaviour.
 - [K24 flowmeters](k24/README.md): register map, bench quirks and simulator
   behaviour.
+- [SBWR temperature and pressure transmitter](sbwr/README.md): protocol
+  summary and the bench probe's register map, which differs from it.
 - [Pressure transmitter protocol reference](pressure/Pressure-level-sensor.pdf):
   a protocol document only; a matching installed model has not been identified.
 
 No physical mixed-water temperature probe has been identified. A mixing outlet
-requires one, so the recorded physical branches remain inventory-only. Inlet
-pressure and temperature sensor models and interfaces also remain unconfirmed.
-Do not invent addresses, probe protocols or sensor behavior.
+requires one, so the recorded physical branches remain inventory-only. One
+SBWR temperature and pressure probe is on the bench, with no role assigned
+yet; its pressure reading is unconfirmed. Do not invent addresses, probe protocols or sensor behavior.
 
 ## Communication topology
 
@@ -42,7 +44,7 @@ flowchart LR
     bus["RS-485 / Modbus RTU"]
     valves["A20-485 valves"]
     flow["K24 flowmeters"]
-    sensors["Unidentified pressure and temperature sensors"]
+    sensors["SBWR temperature and pressure probes"]
 
     app -->|"simulation only"| simulator
     bench -->|"manual, explicit endpoint"| gateways
@@ -59,11 +61,11 @@ working with hardware.
 
 ## Bench gateway behaviour
 
-The bench is being rewired so that the valves have the Waveshare bus to
-themselves. The meters, and later the probes, go on the DR134 behind the
-isolated hub. Each branch then spans both gateways, and the bench commands
-reach each device through its own gateway. The notes below come from the
-earlier layout, with a valve and a meter on each bus.
+Since 24 December 2026 the valves have the Waveshare bus to themselves. The
+meters and the probe are on the DR134 behind the isolated hub. Each branch
+spans both gateways, and the bench commands reach each device through its
+own gateway. The notes below come from the earlier layout, with a valve and
+a meter on each bus.
 
 A device on the Waveshare bench bus ignores a request that arrives within
 about 150 ms of the other device's reply. Its multi-host mode with a 200 ms

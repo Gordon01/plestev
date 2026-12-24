@@ -2,8 +2,8 @@
 
 The E810-R18 from Chengdu Ebyte (CDEBYTE) is an isolated RS-485 repeater
 with one master port and eight slave ports. On the bench it sits between the
-[DR134 gateway](../dr134/README.md) and the meters, and later the pressure
-and temperature probes. The [Waveshare gateway](../gateway/README.md) bus
+[DR134 gateway](../dr134/README.md) and the meters and the
+[SBWR temperature and pressure probe](../sbwr/README.md). The [Waveshare gateway](../gateway/README.md) bus
 carries only the valves.
 
 - [User manual](E810-R1x-User-Manual-EN-v1.0.pdf), v1.0, covers the

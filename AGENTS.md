@@ -25,6 +25,22 @@ by path with `git add --`, then review `git diff --cached` before committing.
 
 Commit as you go, in logical chunks, and do not push; the owner pushes.
 
+Write commit subjects as `type(scope): Summary`, in the style of
+[Conventional Commits](https://www.conventionalcommits.org/) but with Plestev's own types
+instead of `feat`:
+
+- `hw`: a bench finding, what the hardware did (`hw(a20): Restarts persist with meters isolated`).
+- `model`: device behaviour encoded in `plestev-devices`: register maps, scales, decoders, quirks.
+- `sim`: the simulator copying observed hardware.
+- `bench`: operator tooling such as `probe`, `valve` and `calibrate`.
+- `ctl`: the running service: controller, MQTT, configuration.
+- `cal`: a kept calibration result.
+- `fix`, `refactor`, `test`, `build`, `docs` and `chore` as usual; `docs` is for prose that
+  is not a hardware finding.
+
+The scope names the device or module touched (`a20`, `k24`, `sbwr`, `gateway`, `calibrate`,
+`mqtt`, `nix`), so the summary need not repeat it.
+
 ## Hardware rules
 
 - The hardware wins. Behaviour seen on the bench overrides datasheets and the simulator, and the

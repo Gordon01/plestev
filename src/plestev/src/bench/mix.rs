@@ -21,7 +21,7 @@ use crate::{
     config::{OutletKind, ServiceConfig},
     installation::{Installation, Mode},
     meter_progress::{FLOW_BY_PERCENT, MeterProgress, MeterReset, MeterStopped},
-    modbus::{Bus, IO_TIMEOUT, NoReply, Resends, Unanswered},
+    modbus::{Bus, IO_TIMEOUT, NoReply, Resends, TargetOutcome, Unanswered},
 };
 
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
@@ -776,14 +776,19 @@ async fn run_plan(
                 ("hot", setup.hot_valve.unit, cycle.hot_valve, hot),
                 ("cold", setup.cold_valve.unit, cycle.cold_valve, cold),
             ] {
-                if resends
+                let outcome = resends
                     .reconcile(&mut buses.valve, unit, status, target)
-                    .await?
+                    .await?;
+                let event = match outcome {
+                    TargetOutcome::Unchanged => continue,
+                    TargetOutcome::Written => "target_written",
+                    TargetOutcome::ResentAfterRestart => "target_resent",
+                };
                 {
                     record_event(
                         file,
                         started.elapsed().as_secs_f64(),
-                        "target_resent",
+                        event,
                         &step.label,
                         &format!(
                             "{side} valve target read {}, wanted {target}",

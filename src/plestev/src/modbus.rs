@@ -72,6 +72,13 @@ impl Unanswered {
 #[derive(Default)]
 pub(crate) struct Resends(u32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TargetOutcome {
+    Unchanged,
+    Written,
+    ResentAfterRestart,
+}
+
 impl Resends {
     pub(crate) fn count(&self) -> u32 {
         self.0
@@ -96,21 +103,22 @@ impl Resends {
         unit: u8,
         status: a20::Status,
         target: u16,
-    ) -> Result<bool> {
+    ) -> Result<TargetOutcome> {
         if status.target == target {
-            return Ok(false);
+            return Ok(TargetOutcome::Unchanged);
         }
         if status.target == a20::UNSET_TARGET {
             if (i32::from(status.feedback) - i32::from(target)).unsigned_abs()
                 <= u32::from(a20::DEAD_BAND)
             {
-                return Ok(false);
+                return Ok(TargetOutcome::Unchanged);
             }
             self.resend(bus, unit, target).await?;
+            Ok(TargetOutcome::ResentAfterRestart)
         } else {
             bus.set_valve_target(unit, target).await?;
+            Ok(TargetOutcome::Written)
         }
-        Ok(true)
     }
 }
 
@@ -575,15 +583,27 @@ mod tests {
         let unset = bus.read_valve(70).await.unwrap();
         assert_eq!((unset.target, unset.feedback), (a20::UNSET_TARGET, 0));
 
-        assert!(!resends.reconcile(&mut bus, 70, unset, 110).await.unwrap());
+        assert_eq!(
+            resends.reconcile(&mut bus, 70, unset, 110).await.unwrap(),
+            TargetOutcome::Unchanged
+        );
         assert_eq!(bus.read_valve(70).await.unwrap().target, a20::UNSET_TARGET);
-        assert!(resends.reconcile(&mut bus, 70, unset, 5000).await.unwrap());
+        assert_eq!(
+            resends.reconcile(&mut bus, 70, unset, 5000).await.unwrap(),
+            TargetOutcome::ResentAfterRestart
+        );
         let set = bus.read_valve(70).await.unwrap();
         assert_eq!(set.target, 5000);
         assert_eq!(resends.count(), 1);
 
-        assert!(!resends.reconcile(&mut bus, 70, set, 5000).await.unwrap());
-        assert!(resends.reconcile(&mut bus, 70, set, 0).await.unwrap());
+        assert_eq!(
+            resends.reconcile(&mut bus, 70, set, 5000).await.unwrap(),
+            TargetOutcome::Unchanged
+        );
+        assert_eq!(
+            resends.reconcile(&mut bus, 70, set, 0).await.unwrap(),
+            TargetOutcome::Written
+        );
         assert_eq!(bus.read_valve(70).await.unwrap().target, 0);
         assert_eq!(resends.count(), 1);
     }

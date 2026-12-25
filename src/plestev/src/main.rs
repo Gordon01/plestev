@@ -81,14 +81,20 @@ async fn main() -> Result<()> {
         Mode::Live
     };
     let modbus = ModbusAdapter::connect(&config, mode).await?;
-    let trace = cli.trace.as_deref().map(Trace::create).transpose()?;
-    run(config, cli.state_dir, mode, modbus, trace).await
+    let mut trace = cli.trace.as_deref().map(Trace::create).transpose()?;
+    if let Some(trace) = &mut trace {
+        let mode = match mode {
+            Mode::Simulate => "mode=simulate",
+            Mode::Live => "mode=live",
+        };
+        trace.event("", "", TraceEvent::Settings, mode)?;
+    }
+    run(config, cli.state_dir, modbus, trace).await
 }
 
 async fn run(
     config: ServiceConfig,
     state_directory: PathBuf,
-    mode: Mode,
     modbus: ModbusAdapter,
     mut trace: Option<Trace>,
 ) -> Result<()> {
@@ -108,13 +114,6 @@ async fn run(
     let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())
         .context("register SIGTERM handler")?;
 
-    if let Some(trace) = &mut trace {
-        let mode = match mode {
-            Mode::Simulate => "mode=simulate",
-            Mode::Live => "mode=live",
-        };
-        trace.event("", "", TraceEvent::Settings, mode)?;
-    }
     let mut runner = OutletRunner::start(&config, modbus, &persisted_faults).await;
     let result: Result<()> = async {
         persist_faults_if_changed(&state_path, runner.controllers(), &mut persisted_faults)?;
@@ -180,11 +179,7 @@ async fn run(
                                 ) {
                                     warn!(error = format_args!("{error:#}"), "Home Assistant command rejected");
                                 } else {
-                                    let index = match command {
-                                        MqttCommand::Start(index) | MqttCommand::Stop(index)
-                                        | MqttCommand::SetTemperature(index, _) | MqttCommand::SetFlow(index, _)
-                                        | MqttCommand::Reset(index) => index,
-                                    };
+                                    let index = command.outlet();
                                     if let Some(trace) = &mut trace {
                                         trace.event(&runner.controllers()[index].config().id, "", TraceEvent::Command, &format!("{command:?}"))?;
                                     }

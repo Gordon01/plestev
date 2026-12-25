@@ -32,6 +32,19 @@ pub enum MqttCommand {
     Reset(usize),
 }
 
+impl MqttCommand {
+    /// The index of the outlet the command addresses.
+    pub fn outlet(&self) -> usize {
+        match *self {
+            Self::Start(index)
+            | Self::Stop(index)
+            | Self::SetTemperature(index, _)
+            | Self::SetFlow(index, _)
+            | Self::Reset(index) => index,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Route {
     StartStop(usize),

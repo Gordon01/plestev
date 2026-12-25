@@ -3,7 +3,6 @@
 
 use std::{
     fmt::{self, Write as _},
-    net::SocketAddr,
     num::ParseIntError,
     path::Path,
     time::Duration,
@@ -23,7 +22,7 @@ use crate::{
     device_io::{BranchHandle, DeviceHandle},
     gateway,
     installation::{Installation, Mode},
-    modbus::{Bus, Resends, Unanswered},
+    modbus::{Resends, Unanswered},
 };
 
 mod calibrate;
@@ -149,47 +148,7 @@ fn load_config(path: Option<&Path>) -> Result<ServiceConfig> {
     ServiceConfig::load(path.unwrap_or(Path::new(DEFAULT_CONFIG)))
 }
 
-/// The bus a valve is on and, when it is another one, the bus its flowmeter is on. Units
-/// behind one endpoint share a connection, so their requests keep taking turns.
-pub struct Buses {
-    pub valve: Bus,
-    meter: Option<Bus>,
-}
-
-impl Buses {
-    pub fn new(valve: SocketAddr, meter: SocketAddr, timeout: Duration) -> Self {
-        let valve_bus = Bus::new(valve, timeout);
-        let meter_bus = (meter != valve).then(|| Bus::new(meter, timeout));
-        Self::from_parts(valve_bus, meter_bus)
-    }
-
-    pub(crate) fn from_parts(valve: Bus, meter: Option<Bus>) -> Self {
-        Self { valve, meter }
-    }
-
-    pub fn shared(bus: Bus) -> Self {
-        Self {
-            valve: bus,
-            meter: None,
-        }
-    }
-
-    pub fn meter(&mut self) -> &mut Bus {
-        self.meter.as_mut().unwrap_or(&mut self.valve)
-    }
-
-    /// Drops every connection, so that the next request on each bus reconnects.
-    fn reconnect(&mut self) {
-        for bus in [Some(&mut self.valve), self.meter.as_mut()]
-            .into_iter()
-            .flatten()
-        {
-            bus.disconnect();
-        }
-    }
-}
-
-/// The valve to drive or watch, and the flowmeter sampled with it.
+/// The valve to drive and the flowmeter sampled with it.
 #[derive(Clone, Copy)]
 struct ValveDevices {
     valve: DeviceHandle,

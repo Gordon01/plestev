@@ -44,6 +44,10 @@ impl MeterProgress {
         self.previous.filter(|_| self.can_verify_stopped_flow())
     }
 
+    pub(crate) fn previous(&self) -> Option<k24::Snapshot> {
+        self.previous
+    }
+
     pub(crate) fn can_verify_stopped_flow(&self) -> bool {
         self.reliability == Reliability::Proven
     }

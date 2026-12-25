@@ -4,7 +4,7 @@ use thiserror::Error;
 use tokio::time::{Duration, sleep, timeout};
 
 use super::{CLOSED_FEEDBACK_TOLERANCE, CLOSED_FLOW_LPM, DeviceHandle};
-use crate::installation::Installation;
+use crate::{installation::Installation, modbus::Bus};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -110,7 +110,7 @@ async fn close<const N: usize>(
                 })?;
                 let unit = device.unit();
                 let (meter, _) = device
-                    .read_meter(installation)
+                    .read(installation, true, Bus::read_flowmeter_timed)
                     .await
                     .with_context(|| format!("could not verify stopped flow on K24 unit {unit}"))?;
                 anyhow::ensure!(

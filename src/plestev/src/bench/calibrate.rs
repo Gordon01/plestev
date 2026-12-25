@@ -14,21 +14,24 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use plestev_devices::{a20, k24};
-use plestev_sim::Simulator;
 use thiserror::Error;
 use tokio::time::{self, Instant, timeout_at};
 
-use super::{Buses, MoveOptions, Settlement, load_config, ticker};
-use crate::config::{CALIBRATION_STEP as STEP, MIN_CALIBRATION_FLOW_LPM as MIN_FLOW_LPM};
+use super::{MoveOptions, Settlement, load_config, ticker};
 use crate::{
-    device_io::{BranchHandle, PREFLIGHT_IDLE_WAIT},
+    config::{CALIBRATION_STEP as STEP, MIN_CALIBRATION_FLOW_LPM as MIN_FLOW_LPM, ServiceConfig},
+    device_io::{
+        BranchHandle, CloseBranch, CloseError, DeviceHandle, MeterRead, PREFLIGHT_IDLE_WAIT,
+        close_and_verify,
+    },
     installation::{Installation, Mode},
-    modbus::{IO_TIMEOUT, NoReply, Resends, Unanswered},
+    meter_progress::MeterProgress,
+    modbus::{NoReply, Resends, Unanswered},
 };
 pub use args::Args;
-use args::{Endpoints, Settings};
+use args::Settings;
 use curve::{Calibration, Point};
 use output::{Output, PublishMode};
 
@@ -60,7 +63,7 @@ const MOTION: MoveOptions = MoveOptions {
     tolerance: 150,
     stable_for: Duration::from_millis(500),
 };
-/// Bounds the whole emergency close, which re-sends a lost target as often as a step does.
+/// Bounds the whole emergency close, independently of the sweep deadline.
 const CLOSE_LIMIT: Duration = Duration::from_secs(60);
 /// While opening, a point below this share of the previous point's flow is an outlier. Bench
 /// meter 50 read 0 while water ran; opening further cannot halve the flow.
@@ -78,38 +81,25 @@ pub(super) async fn run(args: Args, config: Option<&Path>) -> Result<()> {
     .await
 }
 
-/// The selected branch's buses, with the configured installation simulated when requested.
 async fn open(
-    endpoints: &Endpoints,
-    simulated: bool,
-    config_path: Option<&Path>,
-) -> Result<(Buses, Option<Simulator>)> {
-    let mode = if simulated {
-        Mode::Simulate
-    } else {
-        Mode::Live
-    };
-    let installation =
-        Installation::open_with_timeout(load_config(config_path)?, mode, IO_TIMEOUT).await?;
-    let branch = BranchHandle::new(&installation, &endpoints.branch)?;
+    config: ServiceConfig,
+    mode: Mode,
+    branch_id: &str,
+) -> Result<(Installation, BranchHandle)> {
+    let installation = Installation::open(config, mode).await?;
+    let branch = BranchHandle::new(&installation, branch_id)?;
     let preflight = branch
         .preflight(&installation, PREFLIGHT_IDLE_WAIT)
         .await
-        .with_context(|| format!("preflight branch {}", endpoints.branch))?;
+        .with_context(|| format!("preflight branch {branch_id}"))?;
     tracing::info!(
-        branch = %endpoints.branch,
+        branch = branch_id,
         valve_feedback = preflight.valve.feedback,
         meter_flow_lpm = preflight.meter.flow_lpm,
         meter_timestamp = preflight.meter.timestamp,
         "read-only preflight passed; idle flow does not prove that the meter detects flow"
     );
-    let valve_endpoint = installation.gateway_endpoint(&endpoints.valve_gateway)?;
-    let meter_endpoint = installation.gateway_endpoint(&endpoints.flowmeter_gateway)?;
-    let buses = installation.into_bus_pair(&valve_endpoint, &meter_endpoint)?;
-    Ok((
-        Buses::from_parts(buses.first, buses.second),
-        buses.simulator,
-    ))
+    Ok((installation, branch))
 }
 
 fn progress(out: &mut dyn Write, message: impl fmt::Display) {
@@ -119,22 +109,23 @@ fn progress(out: &mut dyn Write, message: impl fmt::Display) {
 }
 
 async fn run_in(args: Args, config: Option<&Path>, root: &Path, out: &mut dyn Write) -> Result<()> {
-    let (settings, endpoints) = args.settings(config)?;
+    let config = load_config(config)?;
+    let settings = args.settings(&config)?;
     let publish_mode = if args.replace {
         PublishMode::Replace
     } else {
         PublishMode::CreateNew
     };
     let (output, mut file) = Output::prepare(root, settings, publish_mode)?;
-    let mode = if settings.simulated {
-        "Simulated"
+    let (mode, label) = if settings.simulated {
+        (Mode::Simulate, "Simulated")
     } else {
-        "Live"
+        (Mode::Live, "Live")
     };
     progress(
         out,
         format_args!(
-            "{mode} calibration: valve {}, flowmeter {}",
+            "{label} calibration: valve {}, flowmeter {}",
             settings.valve, settings.flowmeter
         ),
     );
@@ -155,12 +146,11 @@ async fn run_in(args: Args, config: Option<&Path>, root: &Path, out: &mut dyn Wr
         out,
         "Preflight: checking that the valve is closed and flow is stopped, without sending valve commands.",
     );
-    let open_result = match timeout_at(deadline, open(&endpoints, settings.simulated, config)).await
-    {
+    let open_result = match timeout_at(deadline, open(config, mode, &args.branch)).await {
         Err(_) => Err(Stop::Deadline.into()),
         Ok(result) => result,
     };
-    let mut rig = match open_result {
+    let (installation, branch) = match open_result {
         Ok(rig) => rig,
         Err(error) => {
             writeln!(file, "{CSV_HEADER}")?;
@@ -185,16 +175,8 @@ async fn run_in(args: Args, config: Option<&Path>, root: &Path, out: &mut dyn Wr
         out,
         "Read-only preflight passed. Idle checks do not prove the meter can detect flow.",
     );
-    let points = acquire_until(
-        &mut rig.0,
-        settings,
-        &mut file,
-        out,
-        started,
-        deadline,
-        tokio::signal::ctrl_c(),
-    )
-    .await?;
+    let sweep = Sweep::new(&installation, branch, settings, &mut file, out, started)?;
+    let points = acquire_until(sweep, deadline, tokio::signal::ctrl_c()).await?;
     progress(
         out,
         format_args!(
@@ -260,32 +242,28 @@ enum Stop {
     Position(u8),
     #[error("CLOSURE UNVERIFIED: isolate the supply manually NOW; close failed: {0:#}")]
     Unverified(anyhow::Error),
-    #[error(
-        "valve closed, but flow is unverified because K24 unit {0} was unreliable; check that the water has stopped"
-    )]
-    FlowUnverified(u8),
 }
 
 impl Stop {
     /// Whether `error` came from a meter whose zero cannot be told apart from stopped water.
-    fn meter_unreliable(error: &anyhow::Error, flowmeter: u8) -> bool {
+    fn meter_unreliable(error: &anyhow::Error) -> bool {
         matches!(
             error.downcast_ref::<Self>(),
-            Some(Self::FlowDrop { .. } | Self::Stale | Self::Meter)
-        ) || error
-            .downcast_ref::<NoReply>()
-            .is_some_and(|reply| reply.unit == flowmeter)
+            Some(Self::FlowDrop { .. } | Self::Stale | Self::Meter | Self::NoFlow(_))
+        ) || error.is::<MeterRead>()
     }
 }
 
 struct Sweep<'a> {
-    buses: &'a mut Buses,
+    installation: &'a Installation,
+    valve: DeviceHandle,
+    meter: DeviceHandle,
     settings: Settings,
     csv: &'a mut dyn Write,
     out: &'a mut dyn Write,
     started: Instant,
     armed: bool,
-    previous: Option<k24::Snapshot>,
+    meter_progress: MeterProgress,
     last_tick: Instant,
     /// The flow of the last accepted point.
     last_lpm: Option<f64>,
@@ -296,7 +274,6 @@ enum Direction {
     Opening,
     Turn,
     Closing,
-    Recovery,
 }
 
 impl Direction {
@@ -305,7 +282,6 @@ impl Direction {
             Self::Opening => "opening",
             Self::Turn => "turn",
             Self::Closing => "closing",
-            Self::Recovery => "recovery",
         }
     }
 }
@@ -345,40 +321,13 @@ fn event_on_failure(
     }
 }
 
-#[cfg(test)]
-async fn acquire(
-    buses: &mut Buses,
-    settings: Settings,
-    csv: &mut dyn Write,
-    out: &mut dyn Write,
-    interrupt: impl Future<Output = std::io::Result<()>>,
-) -> Result<Vec<Point>> {
-    let started = Instant::now();
-    let deadline = started + Duration::from_secs(settings.max_seconds.into());
-    acquire_until(buses, settings, csv, out, started, deadline, interrupt).await
-}
-
 async fn acquire_until(
-    buses: &mut Buses,
-    settings: Settings,
-    csv: &mut dyn Write,
-    out: &mut dyn Write,
-    started: Instant,
+    mut sweep: Sweep<'_>,
     deadline: Instant,
     interrupt: impl Future<Output = std::io::Result<()>>,
 ) -> Result<Vec<Point>> {
-    writeln!(csv, "{CSV_HEADER}")?;
-    let mut sweep = Sweep {
-        buses,
-        settings,
-        csv,
-        out,
-        started,
-        armed: false,
-        previous: None,
-        last_tick: Instant::now(),
-        last_lpm: None,
-    };
+    let settings = sweep.settings;
+    writeln!(sweep.csv, "{CSV_HEADER}")?;
     sweep.record_event(None, "settings", &format!("{settings:?}"))?;
     let result = tokio::select! {
         biased;
@@ -389,6 +338,17 @@ async fn acquire_until(
         _ = time::sleep_until(deadline) => Err(Stop::Deadline.into()),
         result = sweep.collect() => result,
     };
+    if result.is_ok() && sweep.meter_progress.last_proven().is_none() {
+        let error = CloseError::FlowUnverified(sweep.meter.unit()).into();
+        event_on_failure(
+            sweep.csv,
+            settings,
+            sweep.started,
+            "closure_flow_unverified",
+            &error,
+        );
+        return Err(error);
+    }
     if let Err(error) = &result {
         event_on_failure(sweep.csv, settings, sweep.started, "aborted", error);
     }
@@ -400,72 +360,104 @@ async fn acquire_until(
         } else {
             "Calibration aborted."
         };
-        let meter_unreliable = Stop::meter_unreliable(error, settings.flowmeter);
-        let closing = if meter_unreliable {
+        if Stop::meter_unreliable(error) {
+            sweep.meter_progress.invalidate();
+        }
+        let last_proven = sweep.meter_progress.last_proven();
+        let closing = if last_proven.is_none() {
             "Closing the valve. The meter was unreliable, so its zero will not prove that the flow stopped..."
         } else {
             "Closing the valve and checking that flow stops..."
         };
         progress(sweep.out, format_args!("{reason} {closing}"));
-        // Cancellation may have left a request half-read. Never depend on its connection,
-        // the original deadline or a functioning CSV writer to send the emergency close.
-        sweep.buses.reconnect();
-        sweep.previous = None;
-        let close = time::timeout(
+        let close = close_and_verify(
+            sweep.installation,
+            [CloseBranch {
+                valve: sweep.valve,
+                meter: Some(sweep.meter),
+                last_proven,
+            }],
             CLOSE_LIMIT,
-            sweep.step(0, Direction::Recovery, SHORT_WINDOW),
         )
-        .await
-        .unwrap_or_else(|_| Err(anyhow!("not verified within {CLOSE_LIMIT:?}")));
-        if let Err(close) = close {
-            event_on_failure(
-                sweep.csv,
-                settings,
-                sweep.started,
-                "closure_unverified",
-                &close,
-            );
-            return result.context(Stop::Unverified(close));
-        }
-        if meter_unreliable {
-            let unverified = Stop::FlowUnverified(settings.flowmeter);
-            event_on_failure(
-                sweep.csv,
-                settings,
-                sweep.started,
-                "closure_flow_unverified",
-                &anyhow!("{unverified}"),
-            );
-            return result.context(unverified);
-        }
-        return result.context("calibration aborted; valve closed and flow verified stopped");
+        .await;
+        return match close {
+            Ok(()) => {
+                if let Err(error) = sweep.record_event(
+                    None,
+                    "closure_verified",
+                    "valve closed and flow verified stopped",
+                ) {
+                    tracing::error!(
+                        error = format_args!("{error:#}"),
+                        "could not record emergency closure"
+                    );
+                }
+                result.context("calibration aborted; valve closed and flow verified stopped")
+            }
+            Err(close) => {
+                if let Some(&CloseError::FlowUnverified(unit)) = close.downcast_ref() {
+                    event_on_failure(
+                        sweep.csv,
+                        settings,
+                        sweep.started,
+                        "closure_flow_unverified",
+                        &close,
+                    );
+                    result.context(CloseError::FlowUnverified(unit))
+                } else {
+                    event_on_failure(
+                        sweep.csv,
+                        settings,
+                        sweep.started,
+                        "closure_unverified",
+                        &close,
+                    );
+                    result.context(Stop::Unverified(close))
+                }
+            }
+        };
     }
     result
 }
 
-impl Sweep<'_> {
+impl<'a> Sweep<'a> {
+    fn new(
+        installation: &'a Installation,
+        branch: BranchHandle,
+        settings: Settings,
+        csv: &'a mut dyn Write,
+        out: &'a mut dyn Write,
+        started: Instant,
+    ) -> Result<Self> {
+        Ok(Self {
+            installation,
+            valve: branch.valve(),
+            meter: branch.meter().context("calibration requires a flowmeter")?,
+            settings,
+            csv,
+            out,
+            started,
+            armed: false,
+            meter_progress: MeterProgress::default(),
+            last_tick: started,
+            last_lpm: None,
+        })
+    }
+
     fn record_event(
         &mut self,
         step: Option<(Direction, u8)>,
         name: &str,
         detail: &str,
     ) -> Result<()> {
-        let result = event(self.csv, self.settings, self.started, step, name, detail);
-        self.record_result(step.map(|(direction, _)| direction), result)
-    }
-
-    fn record_result(
-        &self,
-        direction: Option<Direction>,
-        result: std::io::Result<()>,
-    ) -> Result<()> {
-        match result {
-            Err(error) if direction == Some(Direction::Recovery) => {
-                tracing::error!(%error, "could not record emergency closure");
-                Ok(())
-            }
-            result => Ok(result?),
-        }
+        Ok(event(
+            self.csv,
+            self.settings,
+            self.started,
+            step,
+            name,
+            detail,
+        )?)
     }
 
     async fn collect(&mut self) -> Result<Vec<Point>> {
@@ -637,11 +629,7 @@ impl Sweep<'_> {
     async fn send_target(&mut self, percent: u8, direction: Direction, target: u16) -> Result<()> {
         let step = Some((direction, percent));
         self.record_event(step, "write_target", &target.to_string())?;
-        let result = self
-            .buses
-            .valve
-            .set_valve_target(self.settings.valve, target)
-            .await;
+        let result = self.valve.set_target(self.installation, target).await;
         if target == 0
             && let Err(error) = &result
             && ambiguous_write(error)
@@ -651,12 +639,7 @@ impl Sweep<'_> {
                 error = format_args!("{error:#}"),
                 "zero write acknowledgement failed; retrying on a new connection"
             );
-            if let Err(error) = self
-                .buses
-                .valve
-                .set_valve_target(self.settings.valve, 0)
-                .await
-            {
+            if let Err(error) = self.valve.set_target(self.installation, 0).await {
                 if !ambiguous_write(&error) {
                     return Err(error);
                 }
@@ -711,7 +694,7 @@ impl Sweep<'_> {
                 )?;
                 return Err(error.into());
             }
-            let read = self.buses.valve.read_valve(self.settings.valve).await;
+            let read = self.valve.read_valve(self.installation).await;
             if let Err(error) = &read {
                 self.record_event(
                     Some((direction, percent)),
@@ -726,12 +709,7 @@ impl Sweep<'_> {
                 Some(read?)
             };
             let valve_s = self.started.elapsed().as_secs_f64();
-            let meter = self
-                .buses
-                .meter()
-                .read_flowmeter(self.settings.flowmeter)
-                .await;
-            let flow_s = self.started.elapsed().as_secs_f64();
+            let meter = self.meter.read_meter(self.installation).await;
             let restarted = self.armed && valve.is_some_and(|v| v.target == a20::UNSET_TARGET);
             let settled = !restarted
                 && valve.is_some_and(|v| {
@@ -764,8 +742,8 @@ impl Sweep<'_> {
                     None => (String::new(), ",,".to_owned()),
                 };
                 let (flow_s, values, detail) = match &meter {
-                    Ok(m) => (
-                        flow_s.to_string(),
+                    Ok((m, received_at)) => (
+                        (*received_at - self.started).as_secs_f64().to_string(),
                         format!(
                             "{},{},{},{}",
                             m.flow_lpm, m.total_liters, m.measured_liters, m.timestamp
@@ -780,38 +758,35 @@ impl Sweep<'_> {
                             .replace(['\r', '\n'], " "),
                     ),
                 };
-                let result = writeln!(
+                writeln!(
                     self.csv,
                     "{},{},{},{valve_s},{flow_s},{label},{phase},{percent},{status},{values},sample,\"{detail}\"",
-                    self.settings.simulated,
-                    self.settings.valve,
-                    self.settings.flowmeter
-                ).and_then(|()| self.csv.flush());
-                self.record_result(Some(direction), result)?;
+                    self.settings.simulated, self.settings.valve, self.settings.flowmeter
+                )?;
+                self.csv.flush()?;
             }
             // Before arming nothing was sent, so the meter must answer every read.
             let meter = if self.armed {
-                meter_unanswered.tolerate(meter)?
+                meter_unanswered.tolerate(meter)
             } else {
-                Some(meter?)
-            };
-            let Some(meter) = meter else {
+                meter.map(Some)
+            }
+            .context(MeterRead(self.meter.unit()))?;
+            let Some((meter, received_at)) = meter else {
                 window.clear();
                 continue;
             };
             self.check(valve, meter, target)?;
-            if direction != Direction::Recovery {
-                ensure!(
-                    meter.flow_lpm < self.settings.max_flow_lpm,
-                    Stop::FlowLimit(meter.flow_lpm)
-                );
-            }
+            ensure!(
+                meter.flow_lpm < self.settings.max_flow_lpm,
+                Stop::FlowLimit(meter.flow_lpm)
+            );
             if restarted {
                 settlement = Settlement::default();
                 deadline = Instant::now() + MOTION.timeout;
                 self.record_event(Some((direction, percent)), "resend", &target.to_string())?;
-                resends
-                    .resend(&mut self.buses.valve, self.settings.valve, target)
+                self.valve
+                    .resend(self.installation, target, &mut resends)
                     .await?;
             }
             let Some(valve) = valve.filter(|_| settled) else {
@@ -833,7 +808,7 @@ impl Sweep<'_> {
             window.push(Sample {
                 feedback: valve.feedback,
                 meter,
-                at: flow_s,
+                at: (received_at - self.started).as_secs_f64(),
             });
             let seconds = span.as_secs_f64();
             while window.len() > 2 && window[window.len() - 1].at - window[1].at >= seconds {
@@ -845,12 +820,10 @@ impl Sweep<'_> {
             }
             let flow = WindowFlow::of(&window);
             let mean_lpm = flow.lpm();
-            if direction != Direction::Recovery {
-                ensure!(
-                    flow.volume_lpm < self.settings.max_flow_lpm,
-                    Stop::FlowLimit(flow.volume_lpm)
-                );
-            }
+            ensure!(
+                flow.volume_lpm < self.settings.max_flow_lpm,
+                Stop::FlowLimit(flow.volume_lpm)
+            );
             if span == SHORT_WINDOW
                 && percent != 0
                 && mean_lpm >= MIN_FLOW_LPM
@@ -923,12 +896,21 @@ impl Sweep<'_> {
         meter: k24::Snapshot,
         target: u16,
     ) -> Result<()> {
-        ensure!(
-            valve.is_none_or(|v| v.address == u16::from(self.settings.valve))
-                && meter.address == u16::from(self.settings.flowmeter),
-            "unit IDs do not match the requested pair"
-        );
+        if meter.address != u16::from(self.meter.unit()) || meter.unit != k24::UNIT_LITERS {
+            self.meter_progress.invalidate();
+            anyhow::bail!(
+                "expected K24 unit {} reporting litres, got address {} and volume unit {}",
+                self.meter.unit(),
+                meter.address,
+                meter.unit
+            );
+        }
         if let Some(valve) = valve {
+            ensure!(
+                valve.address == u16::from(self.valve.unit()),
+                "valve replied with unexpected address {}",
+                valve.address
+            );
             ensure!(valve.error == 0, Stop::Valve(valve.error));
             if !self.armed {
                 ensure!(
@@ -945,18 +927,11 @@ impl Sweep<'_> {
                 );
             }
         }
-        ensure!(
-            meter.unit == k24::UNIT_LITERS,
-            "expected K24 litre unit, got {}",
-            meter.unit
-        );
-        if let Some(previous) = self.previous {
+        if let Some(previous) = self.meter_progress.previous() {
             ensure!(
-                meter.total_liters >= previous.total_liters
-                    && meter.measured_liters >= previous.measured_liters
-                    && (self.armed
-                        || (meter.total_liters == previous.total_liters
-                            && meter.measured_liters == previous.measured_liters)),
+                self.armed
+                    || (meter.total_liters == previous.total_liters
+                        && meter.measured_liters == previous.measured_liters),
                 Stop::Meter
             );
             ensure!(meter.timestamp >= previous.timestamp, Stop::Stale);
@@ -971,7 +946,9 @@ impl Sweep<'_> {
         } else {
             self.last_tick = Instant::now();
         }
-        self.previous = Some(meter);
+        self.meter_progress
+            .observe(meter, self.armed && target != 0)
+            .map_err(|()| Stop::Meter)?;
         Ok(())
     }
 }

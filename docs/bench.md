@@ -273,11 +273,14 @@ is still an outlier, the sweep stops with a flow drop. The flow-by proof
 point with no earlier flow still stops at once as `NoFlow`, since a wrong
 branch or a closed supply looks the same.
 
-A stuck meter reads 0 just like stopped water. So when the run stops for a
-flow drop, a stale clock, a falling count or the meter's third unanswered
-read in a row, the emergency close confirms only the valve's position. It
-then reports `FlowUnverified`, with a `closure_flow_unverified` event in the
-CSV, instead of a verified stop. Check the drain yourself.
+A stuck meter reads 0 just like stopped water. Emergency closure uses the
+shared check: send zero even if the sweep or CSV writer failed, then confirm
+the valve target and feedback and watch for stationary volume with an
+advancing meter clock. A verified stop also requires prior measured-volume
+growth during motion. A flow drop, stale clock, falling count, or terminal
+meter read failure invalidates that evidence. If the valve is confirmed
+closed but the meter cannot prove stopped flow, the trace records
+`closure_flow_unverified`. Check the drain yourself.
 
 A reading with the target unset means the controller restarted. Its CSV
 phase is `restart`, it never counts as settled, and the target is re-sent

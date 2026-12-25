@@ -131,11 +131,7 @@ async fn diagnostics_are_opt_in_and_an_armed_abort_reports_verified_closure() {
     assert!(progress.contains("Closing the valve and checking that flow stops..."));
     assert!(outcome.starts_with("calibration aborted; valve closed and flow verified stopped"));
     assert!(outcome.contains("flow limit reached"));
-    assert!(
-        bench
-            .trace(&transcript)
-            .contains(",recovery,,0,,,,,,,,accepted,")
-    );
+    assert!(bench.trace(&transcript).contains(",closure_verified,"));
     assert!(!bench.calibration().exists());
 }
 

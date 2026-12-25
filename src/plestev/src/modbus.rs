@@ -154,14 +154,6 @@ impl Bus {
         bus
     }
 
-    pub fn endpoint(&self) -> SocketAddr {
-        self.endpoint
-    }
-
-    pub(crate) fn disconnect(&mut self) {
-        self.context = None;
-    }
-
     async fn context(&mut self) -> Result<ModbusContext> {
         match self.context.take() {
             Some(context) => Ok(context),

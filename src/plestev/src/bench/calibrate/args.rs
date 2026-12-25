@@ -1,10 +1,7 @@
-use std::path::Path;
-
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
-use crate::bench::load_config;
-use crate::config::{CALIBRATION_STEP as STEP, CalibrationLimits};
+use crate::config::{CALIBRATION_STEP as STEP, CalibrationLimits, ServiceConfig};
 
 #[derive(Debug, clap::Parser)]
 #[command(
@@ -22,8 +19,8 @@ pub struct Args {
     #[arg(long, group = "mode", conflicts_with = "simulate", required = true)]
     live: bool,
     /// Branch ID from the configuration.
-    #[arg(long, required = true)]
-    branch: Option<String>,
+    #[arg(long)]
+    pub(super) branch: String,
     /// Live opening cap (positive multiple of 5%, at most 100). Uses the matched branch by default.
     #[arg(long)]
     max_percent: Option<u8>,
@@ -41,14 +38,6 @@ pub struct Args {
     pub(super) replace: bool,
 }
 
-/// Where a live run reaches its valve and flowmeter.
-#[derive(Clone, Debug)]
-pub(super) struct Endpoints {
-    pub branch: String,
-    pub valve_gateway: String,
-    pub flowmeter_gateway: String,
-}
-
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(super) struct Settings {
     pub simulated: bool,
@@ -61,9 +50,7 @@ pub(super) struct Settings {
 }
 
 impl Args {
-    /// The run's settings and where to reach the selected branch's devices.
-    pub(super) fn settings(&self, config_path: Option<&Path>) -> Result<(Settings, Endpoints)> {
-        let branch_id = self.branch.as_deref().context("pass --branch")?;
+    pub(super) fn settings(&self, config: &ServiceConfig) -> Result<Settings> {
         let flags = CalibrationLimits {
             max_percent: self.max_percent,
             max_flow_lpm: self.max_flow_lpm,
@@ -72,31 +59,11 @@ impl Args {
         if self.live {
             flags.validate()?;
         }
-        let config = load_config(config_path)?;
-        let branch_inventory = config
-            .branches
-            .iter()
-            .find(|branch| branch.id == branch_id)
-            .context("validated branch disappeared")?;
-        let meter_id = branch_inventory
-            .flowmeter
-            .as_ref()
-            .with_context(|| format!("branch {branch_id} has no configured flowmeter"))?;
-        let valve_inventory = config
-            .valves
-            .iter()
-            .find(|valve| valve.id == branch_inventory.valve)
-            .context("validated branch valve disappeared")?;
-        let meter_inventory = config
-            .flowmeters
-            .iter()
-            .find(|meter| meter.id == *meter_id)
-            .context("validated branch flowmeter disappeared")?;
-        let branch = config.locate_branch(branch_id)?;
+        let branch = config.locate_branch(&self.branch)?;
         let flowmeter = branch
             .flowmeter
             .as_ref()
-            .with_context(|| format!("branch {branch_id} has no configured flowmeter"))?;
+            .with_context(|| format!("branch {} has no configured flowmeter", self.branch))?;
         let configured = branch.calibration_limits;
         let max_percent = if self.simulate {
             flags.max_percent.unwrap_or(100)
@@ -108,7 +75,7 @@ impl Args {
             (STEP..=max_percent).contains(&flow_by_percent) && flow_by_percent.is_multiple_of(STEP),
             "--flow-by must be a positive multiple of {STEP} no greater than the {max_percent}% opening cap"
         );
-        let settings = Settings {
+        Ok(Settings {
             simulated: self.simulate,
             valve: branch.valve.unit,
             flowmeter: flowmeter.unit,
@@ -128,13 +95,7 @@ impl Args {
             } else {
                 limit(flags.max_seconds, configured.max_seconds, "--max-seconds")?
             },
-        };
-        let endpoints = Endpoints {
-            branch: branch_id.to_owned(),
-            valve_gateway: valve_inventory.gateway.clone(),
-            flowmeter_gateway: meter_inventory.gateway.clone(),
-        };
-        Ok((settings, endpoints))
+        })
     }
 }
 

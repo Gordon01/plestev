@@ -84,6 +84,7 @@ pub struct SupplyConfig {
 pub struct OutletConfig {
     pub id: String,
     pub name: String,
+    pub min_flow_lpm: f64,
     pub default_flow_lpm: f64,
     pub max_flow_lpm: f64,
     pub max_run_seconds: u64,
@@ -632,6 +633,7 @@ impl ServiceConfig {
                 bail!("outlet {} must have a name", outlet.id);
             }
             for (name, value) in [
+                ("min_flow_lpm", outlet.min_flow_lpm),
                 ("default_flow_lpm", outlet.default_flow_lpm),
                 ("max_flow_lpm", outlet.max_flow_lpm),
             ] {
@@ -651,12 +653,13 @@ impl ServiceConfig {
                     outlet.id
                 );
             }
-            if outlet.default_flow_lpm <= 0.0
+            if outlet.min_flow_lpm <= 0.0
+                || outlet.default_flow_lpm < outlet.min_flow_lpm
                 || outlet.default_flow_lpm > outlet.max_flow_lpm
                 || outlet.max_flow_lpm > 20.0
             {
                 bail!(
-                    "outlet {} flow limits must satisfy 0 < default <= max <= 20 L/min",
+                    "outlet {} flow limits must satisfy 0 < min <= default <= max <= 20 L/min",
                     outlet.id
                 );
             }

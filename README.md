@@ -86,7 +86,10 @@ That document is an efficiency benchmark, not a plumbing safety code.
 Set up the Home Assistant MQTT integration and a private local broker. Plestev
 publishes an MQTT Discovery device named after each configured outlet. Its
 controls are **Run**, **Set flow** and, for mixing outlets, **Set temperature**;
-**Reset fault** sits under configuration. The main sensors are **Flow**,
+**Reset fault** sits under configuration. **Set flow** spans the outlet's
+`min_flow_lpm` to `max_flow_lpm`; below the minimum a mixing outlet's cold
+share falls under the valve's first-flow opening, the cold meter reads zero and
+the outlet trips. The main sensors are **Flow**,
 **Status**, **Fault** and, for mixing outlets, **Temperature**. Branch flows,
 valve targets and positions (in percent), the flow shortfall, sensor and stop
 checks, and the latched fault are diagnostic entities. Home Assistant sorts each

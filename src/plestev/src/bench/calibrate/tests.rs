@@ -59,6 +59,7 @@ id = "test-outlet"
 name = "Test outlet"
 type = "clean"
 branch = "bench-branch"
+min_flow_lpm = 1.0
 default_flow_lpm = 4.0
 max_flow_lpm = 6.0
 max_run_seconds = 180

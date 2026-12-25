@@ -276,7 +276,7 @@ impl OutletController {
     }
 
     pub fn set_flow_target(&mut self, target: f64) -> Result<(), CommandError> {
-        if !target.is_finite() || target <= 0.0 || target > self.config.max_flow_lpm {
+        if !(self.config.min_flow_lpm..=self.config.max_flow_lpm).contains(&target) {
             return Err(CommandError::InvalidFlow);
         }
         self.target_flow_lpm = target;
@@ -677,6 +677,7 @@ mod tests {
         OutletConfig {
             id: "shower".to_owned(),
             name: "Shower (simulation)".to_owned(),
+            min_flow_lpm: 1.0,
             default_flow_lpm: 7.0,
             max_flow_lpm: 8.0,
             max_run_seconds: 900,
@@ -699,6 +700,7 @@ mod tests {
         OutletConfig {
             id: "garden-tap".to_owned(),
             name: "Garden tap".to_owned(),
+            min_flow_lpm: 1.0,
             default_flow_lpm: 5.0,
             max_flow_lpm: 8.0,
             max_run_seconds: 900,
@@ -743,6 +745,25 @@ mod tests {
         assert_eq!(controller.state_name(), "proving_cold_flow");
         assert_eq!(controller.demand().hot_per_mille, 0);
         assert!(controller.demand().cold_per_mille > 0);
+    }
+
+    #[test]
+    fn flow_target_must_lie_within_the_configured_range() {
+        let mut controller = OutletController::new(config(), Instant::now(), None);
+        assert_eq!(
+            controller.set_flow_target(0.5),
+            Err(CommandError::InvalidFlow)
+        );
+        assert_eq!(
+            controller.set_flow_target(8.5),
+            Err(CommandError::InvalidFlow)
+        );
+        assert_eq!(
+            controller.set_flow_target(f64::NAN),
+            Err(CommandError::InvalidFlow)
+        );
+        controller.set_flow_target(1.0).unwrap();
+        assert_eq!(controller.target_flow_lpm(), 1.0);
     }
 
     #[test]

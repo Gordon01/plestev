@@ -452,7 +452,7 @@ impl MqttBridge {
                 "unique_id": format!("plestev_{}_{}_target_flow", config.installation_id, outlet.id),
                 "state_topic": format!("{root}/target_flow/state"),
                 "command_topic": format!("{root}/target_flow/set"),
-                "min": 0.1,
+                "min": outlet.min_flow_lpm,
                 "max": outlet.max_flow_lpm,
                 "step": 0.1,
                 "mode": "slider",
@@ -672,6 +672,7 @@ mod tests {
             outlets: vec![OutletConfig {
                 id: "shower".to_owned(),
                 name: "Shower".to_owned(),
+                min_flow_lpm: 1.0,
                 default_flow_lpm: 7.0,
                 max_flow_lpm: 8.0,
                 max_run_seconds: 900,

@@ -57,7 +57,7 @@ impl Bench {
             self.root.join("config.toml"),
             format!(
                 "[[outlets]]\nid = \"test-tap\"\nname = \"Test tap\"\ntype = \"clean\"\n\
-                branch = \"sim-cold\"\ndefault_flow_lpm = 4.0\n\
+                branch = \"sim-cold\"\nmin_flow_lpm = 1.0\ndefault_flow_lpm = 4.0\n\
                 max_flow_lpm = 6.0\nmax_run_seconds = 60\n\
                 [[gateways]]\nid = \"sim\"\nmodbus_endpoint = \"{address}\"\n\
                 [[valves]]\nid = \"valve-129\"\ngateway = \"sim\"\nunit = 129\n\

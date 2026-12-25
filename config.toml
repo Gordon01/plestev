@@ -24,6 +24,7 @@ pressure_kpa = 300.0
 [[outlets]]
 id = "shower"
 name = "Shower"
+min_flow_lpm = 2.0
 default_flow_lpm = 7.0
 max_flow_lpm = 8.0
 max_run_seconds = 900

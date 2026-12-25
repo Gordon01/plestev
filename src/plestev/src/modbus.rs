@@ -985,6 +985,7 @@ mod tests {
         config.outlets.push(OutletConfig {
             id: "tap".to_owned(),
             name: "Tap".to_owned(),
+            min_flow_lpm: 1.0,
             default_flow_lpm: 3.0,
             max_flow_lpm: 8.0,
             max_run_seconds: 900,

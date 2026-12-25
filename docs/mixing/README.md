@@ -247,6 +247,28 @@ MQTT `offline`. No hardware was operated.
 
 ## Live bench trial
 
+### Shower dashboard latency follow-up
+
+On 25 December 2026, four dashboard starts took 32–33 ms from the service's
+accepted `Start` event to the first acknowledged cold-valve write. The cold
+meter first reported more than 0.1 L/min after 3.23–3.97 s. The first hot
+write followed after 3.74–4.59 s, once cold flow was proven, and the hot
+meter first exceeded 0.1 L/min after 7.34–8.93 s. The first start lost both
+valve targets in succession (`0x8000` readback), requiring a resend for each.
+These are meter reports, not direct timings of first water at the drain.
+
+The median interval between successful samples was 0.69 s, with a 4.02 s
+maximum. The run recorded 19 target resends and 11 failed reads, seven on
+cold valve 71. The operator also reported lag when adjusting setpoints.
+The dashboard displays confirmed MQTT state: the service publishes it on a
+one-second timer in the same loop that awaits Modbus reads and writes.
+Multiple adjustments were accepted in the same millisecond after gaps in
+the trace. The trace does not measure click-to-MQTT or MQTT-to-render latency,
+so it cannot apportion the UI delay. The existing cold-flow proof remains
+unchanged. At shutdown the trace recorded `closed_verified`.
+
+### Earlier live commissioning
+
 On 25 December 2026 the service drove the bench valves from Home Assistant
 with a 42 °C user maximum, a 50 °C trip and a thermostatic mixing valve set
 to 55 °C downstream of the probe. The longest run lasted 22 minutes and took

@@ -47,7 +47,7 @@ impl MqttCommand {
 
 #[derive(Clone, Copy)]
 enum Route {
-    StartStop(usize),
+    Run(usize),
     Temperature(usize),
     Flow(usize),
     Reset(usize),
@@ -119,9 +119,9 @@ impl MqttBridge {
     fn add_outlet_routes(&mut self, index: usize, outlet: &OutletConfig) {
         let root = self.outlet_topic(&outlet.id);
         let routes = [
-            (format!("{root}/start/set"), Route::StartStop(index)),
+            (format!("{root}/run/set"), Route::Run(index)),
             (format!("{root}/target_flow/set"), Route::Flow(index)),
-            (format!("{root}/reset/set"), Route::Reset(index)),
+            (format!("{root}/reset_fault/set"), Route::Reset(index)),
         ];
         for (topic, route) in routes {
             self.subscriptions.push(topic.clone());
@@ -169,6 +169,7 @@ impl MqttBridge {
             QoS::AtLeastOnce,
             true,
         )?;
+        self.clear_legacy_state(config)?;
         self.publish_discovery(config)
     }
 
@@ -193,11 +194,11 @@ impl MqttBridge {
         }
 
         match route {
-            Route::StartStop(index) => match payload {
+            Route::Run(index) => match payload {
                 "ON" if !publish.retain => Ok(Some(MqttCommand::Start(index))),
                 "ON" => Ok(None),
                 "OFF" => Ok(Some(MqttCommand::Stop(index))),
-                _ => bail!("start/stop command must be ON or OFF"),
+                _ => bail!("run command must be ON or OFF"),
             },
             Route::Temperature(index) if !publish.retain => {
                 let value = payload
@@ -239,7 +240,7 @@ impl MqttBridge {
                 "ON"
             };
             self.publish(
-                format!("{root}/start/state"),
+                format!("{root}/run/state"),
                 switch_state,
                 QoS::AtLeastOnce,
                 true,
@@ -258,11 +259,11 @@ impl MqttBridge {
                 QoS::AtLeastOnce,
                 true,
             )?;
-            let mut telemetry = vec![("flow_total", reading.map(|value| value.total_flow_lpm()))];
+            let mut telemetry = vec![("actual_flow", reading.map(|value| value.total_flow_lpm()))];
             if controller.config().temperature_limits().is_some() {
                 telemetry.extend([
                     (
-                        "temperature",
+                        "actual_temperature",
                         reading.and_then(|value| value.mixed_temperature_c),
                     ),
                     ("flow_hot", reading.map(|value| value.hot_flow_lpm)),
@@ -316,7 +317,7 @@ impl MqttBridge {
             )?;
             self.publish(
                 format!("{root}/state"),
-                controller.state_name(),
+                home_assistant_state(controller.state()),
                 QoS::AtLeastOnce,
                 true,
             )?;
@@ -337,7 +338,7 @@ impl MqttBridge {
                 } => (
                     reason.as_str(),
                     if *flowmeter_reports_stopped {
-                        "meter-reported-stopped"
+                        "meter reports stopped"
                     } else {
                         "unconfirmed"
                     },
@@ -345,7 +346,7 @@ impl MqttBridge {
                 _ => (
                     "none",
                     if controller.flowmeter_reports_stopped() {
-                        "meter-reported-stopped"
+                        "meter reports stopped"
                     } else if matches!(
                         controller.state(),
                         OutletState::ProvingColdFlow
@@ -392,6 +393,29 @@ impl MqttBridge {
         Ok(())
     }
 
+    fn clear_legacy_state(&self, config: &ServiceConfig) -> Result<()> {
+        for outlet in &config.outlets {
+            let root = self.outlet_topic(&outlet.id);
+            for suffix in ["start/state", "flow_total"] {
+                self.publish(
+                    format!("{root}/{suffix}"),
+                    Vec::<u8>::new(),
+                    QoS::AtLeastOnce,
+                    true,
+                )?;
+            }
+            if outlet.temperature_limits().is_some() {
+                self.publish(
+                    format!("{root}/temperature"),
+                    Vec::new(),
+                    QoS::AtLeastOnce,
+                    true,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn publish_discovery(&self, config: &ServiceConfig) -> Result<()> {
         for outlet in &config.outlets {
             self.publish_outlet_discovery(config, outlet)?;
@@ -424,8 +448,8 @@ impl MqttBridge {
             json!({
                 "name": "Run",
                 "unique_id": format!("plestev_{}_{}_start", config.installation_id, outlet.id),
-                "state_topic": format!("{root}/start/state"),
-                "command_topic": format!("{root}/start/set"),
+                "state_topic": format!("{root}/run/state"),
+                "command_topic": format!("{root}/run/set"),
                 "payload_on": "ON",
                 "payload_off": "OFF",
                 "state_on": "ON",
@@ -439,13 +463,13 @@ impl MqttBridge {
             let temp_number = merge(
                 common.clone(),
                 json!({
-                    "name": "Set temperature",
+                    "name": "Target temperature",
                     "unique_id": format!("plestev_{}_{}_target_temperature", config.installation_id, outlet.id),
                     "state_topic": format!("{root}/target_temperature/state"),
                     "command_topic": format!("{root}/target_temperature/set"),
                     "min": 25,
                     "max": max_temperature_c,
-                    "step": 0.1,
+                    "step": 0.5,
                     "mode": "slider",
                     "unit_of_measurement": "°C",
                     "device_class": "temperature"
@@ -461,13 +485,13 @@ impl MqttBridge {
         let flow_number = merge(
             common.clone(),
             json!({
-                "name": "Set flow",
+                "name": "Target flow",
                 "unique_id": format!("plestev_{}_{}_target_flow", config.installation_id, outlet.id),
                 "state_topic": format!("{root}/target_flow/state"),
                 "command_topic": format!("{root}/target_flow/set"),
                 "min": outlet.min_flow_lpm,
                 "max": outlet.max_flow_lpm,
-                "step": 0.1,
+                "step": 0.5,
                 "mode": "slider",
                 "unit_of_measurement": "L/min"
             }),
@@ -480,7 +504,7 @@ impl MqttBridge {
                 "name": "Reset fault",
                 "unique_id": format!("plestev_{}_{}_reset", config.installation_id, outlet.id),
                 "entity_category": "config",
-                "command_topic": format!("{root}/reset/set"),
+                "command_topic": format!("{root}/reset_fault/set"),
                 "payload_press": "RESET"
             }),
         );
@@ -489,18 +513,23 @@ impl MqttBridge {
         // Home Assistant sorts each entity group by name; the names keep related entities
         // together and leave only the main readings outside the diagnostic group.
         let mut sensors = vec![
-            Sensor::main("flow_total", "Flow", "L/min"),
-            Sensor::main("state", "Status", ""),
-            Sensor::main("fault", "Fault", ""),
-            Sensor::diagnostic("flow_shortfall", "Flow below target", "L/min"),
-            Sensor::diagnostic("sensor_status", "Sensor readings", ""),
-            Sensor::diagnostic("closure", "Stop check", ""),
+            Sensor::main_with_topic("flow_total", "actual_flow", "Actual flow", "L/min"),
+            Sensor::main("state", "Controller state", ""),
+            Sensor::main("fault", "Fault reason", ""),
+            Sensor::diagnostic("flow_shortfall", "Flow shortfall", "L/min"),
+            Sensor::diagnostic("sensor_status", "Sensor status", ""),
+            Sensor::diagnostic("closure", "Stop verification", ""),
         ];
         match &outlet.kind {
             OutletKind::Mixing { .. } => sensors.extend([
                 Sensor {
                     device_class: Some("temperature"),
-                    ..Sensor::main("temperature", "Temperature", "°C")
+                    ..Sensor::main_with_topic(
+                        "temperature",
+                        "actual_temperature",
+                        "Mixed-water temperature",
+                        "°C",
+                    )
                 },
                 Sensor::diagnostic("flow_hot", "Hot flow", "L/min"),
                 Sensor::diagnostic("flow_cold", "Cold flow", "L/min"),
@@ -515,8 +544,9 @@ impl MqttBridge {
             ]),
         }
         for sensor in sensors {
-            let payload =
-                self.sensor_discovery(&sensor, &format!("{root}/{}", sensor.object), &device);
+            let state_topic = format!("{root}/{}", sensor.state_topic);
+            let unique_id = sensor_unique_id(&sensor, &root);
+            let payload = self.sensor_discovery(&sensor, &state_topic, &unique_id, &device);
             self.publish_discovery_payload(
                 "sensor",
                 &format!("{object_id}_{}", sensor.object),
@@ -549,10 +579,16 @@ impl MqttBridge {
         self.publish(topic, payload.to_string(), QoS::AtLeastOnce, true)
     }
 
-    fn sensor_discovery(&self, sensor: &Sensor, state_topic: &str, device: &Value) -> Value {
+    fn sensor_discovery(
+        &self,
+        sensor: &Sensor,
+        state_topic: &str,
+        unique_id: &str,
+        device: &Value,
+    ) -> Value {
         let mut payload = json!({
             "name": sensor.name,
-            "unique_id": format!("plestev_{}_{}", sensor.object, state_topic.replace('/', "_")),
+            "unique_id": unique_id,
             "state_topic": state_topic,
             "availability_topic": self.availability_topic,
             "device": device
@@ -589,6 +625,7 @@ impl MqttBridge {
 
 struct Sensor {
     object: &'static str,
+    state_topic: &'static str,
     name: &'static str,
     unit: &'static str,
     device_class: Option<&'static str>,
@@ -599,10 +636,23 @@ impl Sensor {
     fn main(object: &'static str, name: &'static str, unit: &'static str) -> Self {
         Self {
             object,
+            state_topic: object,
             name,
             unit,
             device_class: None,
             diagnostic: false,
+        }
+    }
+
+    fn main_with_topic(
+        object: &'static str,
+        state_topic: &'static str,
+        name: &'static str,
+        unit: &'static str,
+    ) -> Self {
+        Self {
+            state_topic,
+            ..Self::main(object, name, unit)
         }
     }
 
@@ -616,6 +666,25 @@ impl Sensor {
 
 fn per_mille_as_percent(per_mille: u16) -> String {
     format!("{:.1}", f64::from(per_mille) / 10.0)
+}
+
+fn sensor_unique_id(sensor: &Sensor, outlet_topic: &str) -> String {
+    format!(
+        "plestev_{}_{}_{}",
+        sensor.object,
+        outlet_topic.replace('/', "_"),
+        sensor.object
+    )
+}
+
+fn home_assistant_state(state: &OutletState) -> &'static str {
+    match state {
+        OutletState::Off => "idle",
+        OutletState::ProvingColdFlow => "starting",
+        OutletState::Regulating => "running",
+        OutletState::Stopping => "stopping",
+        OutletState::Faulted { .. } => "fault",
+    }
 }
 
 async fn run_event_loop(
@@ -717,13 +786,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ignores_retained_start_and_targets_but_always_honors_stop() {
+    async fn ignores_retained_run_and_targets_but_always_honors_stop() {
         let mut config = config();
         config.mqtt.allow_retained_presence = true;
         let mut bridge = MqttBridge::new(&config).unwrap();
         assert_eq!(
             bridge
-                .handle_publish(&message("plestev/house/shower/start/set", "ON", true))
+                .handle_publish(&message("plestev/house/shower/run/set", "ON", true))
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            bridge
+                .handle_publish(&message("plestev/house/shower/start/set", "ON", false))
                 .unwrap(),
             None
         );
@@ -739,13 +814,13 @@ mod tests {
         );
         assert_eq!(
             bridge
-                .handle_publish(&message("plestev/house/shower/start/set", "OFF", true))
+                .handle_publish(&message("plestev/house/shower/run/set", "OFF", true))
                 .unwrap(),
             Some(MqttCommand::Stop(0))
         );
         assert_eq!(
             bridge
-                .handle_publish(&message("plestev/house/shower/start/set", "ON", false))
+                .handle_publish(&message("plestev/house/shower/run/set", "ON", false))
                 .unwrap(),
             Some(MqttCommand::Start(0))
         );
@@ -778,6 +853,12 @@ mod tests {
                 .routes
                 .contains_key("plestev/house/shower/target_flow/set")
         );
+        assert!(
+            bridge
+                .routes
+                .contains_key("plestev/house/shower/reset_fault/set")
+        );
+        assert!(!bridge.routes.contains_key("plestev/house/shower/reset/set"));
     }
 
     #[tokio::test]
@@ -807,7 +888,7 @@ mod tests {
         let mut bridge = MqttBridge::new(&config()).unwrap();
         bridge.connected = true;
         bridge
-            .handle_publish(&message("plestev/house/shower/start/set", "OFF", true))
+            .handle_publish(&message("plestev/house/shower/run/set", "OFF", true))
             .unwrap();
         assert!(!bridge.is_ha_online());
         bridge
@@ -832,6 +913,35 @@ mod tests {
                     false
                 ))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn publishes_simple_controller_states_for_home_assistant() {
+        let states = [
+            (OutletState::Off, "idle"),
+            (OutletState::ProvingColdFlow, "starting"),
+            (OutletState::Regulating, "running"),
+            (OutletState::Stopping, "stopping"),
+            (
+                OutletState::Faulted {
+                    reason: "fault".to_owned(),
+                    flowmeter_reports_stopped: false,
+                },
+                "fault",
+            ),
+        ];
+        for (state, expected) in states {
+            assert_eq!(home_assistant_state(&state), expected);
+        }
+    }
+
+    #[test]
+    fn keeps_existing_discovery_ids_when_a_sensor_topic_is_renamed() {
+        let sensor = Sensor::main_with_topic("flow_total", "actual_flow", "Actual flow", "L/min");
+        assert_eq!(
+            sensor_unique_id(&sensor, "plestev/mac-dev/shower"),
+            "plestev_flow_total_plestev_mac-dev_shower_flow_total"
         );
     }
 }

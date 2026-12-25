@@ -85,16 +85,30 @@ That document is an efficiency benchmark, not a plumbing safety code.
 
 Set up the Home Assistant MQTT integration and a private local broker. Plestev
 publishes an MQTT Discovery device named after each configured outlet. Its
-controls are **Run**, **Set flow** and, for mixing outlets, **Set temperature**;
-**Reset fault** sits under configuration. **Set flow** spans the outlet's
+controls are **Run**, **Target flow**, and, for mixing outlets,
+**Target temperature**. **Reset fault** is a configuration entity.
+**Target flow** spans the outlet's
 `min_flow_lpm` to `max_flow_lpm`; below the minimum a mixing outlet's cold
 share falls under the valve's first-flow opening, the cold meter reads zero and
-the outlet trips. The main sensors are **Flow**,
-**Status**, **Fault** and, for mixing outlets, **Temperature**. Branch flows,
-valve targets and positions (in percent), the flow shortfall, sensor and stop
-checks, and the latched fault are diagnostic entities. Home Assistant sorts each
-group by name, so the names keep hot and cold entities together. Entities
-follow the service's availability.
+the outlet trips. The main sensors are **Actual flow**, **Controller state**,
+**Fault reason**, and, for mixing outlets, **Mixed-water temperature**. Target
+number entities step by 0.5. Branch flows, valve targets and positions (in
+percent), the flow shortfall, sensor and stop checks, and the latched fault are
+diagnostic entities. Home Assistant sorts each group by name, so the names keep
+hot and cold entities together. Entities follow the service's availability.
+
+Outlet topics are rooted at
+`plestev/{installation_id}/{outlet_id}`. `run/set` accepts `ON` or `OFF`, and
+`run/state` reports the switch state. `target_temperature/set|state` (mixing
+outlets only) and `target_flow/set|state` carry their respective setpoints.
+`actual_temperature` (mixing outlets) and `actual_flow` are measured values.
+`state` reports `idle`, `starting`, `running`, `stopping`, or `fault`;
+`fault` carries the detailed fault reason, and the momentary
+`reset_fault/set` command accepts `RESET`. Diagnostic topics include
+`flow_shortfall`, `sensor_status`, `closure`, `fault_latched`, branch flows,
+and valve targets and feedback. The service clears retained values from the
+renamed `start/state`, `temperature`, and `flow_total` telemetry topics when it
+connects.
 
 The service subscribes to `homeassistant/status` by default. It blocks new
 starts, targets and resets until Home Assistant is known to be online, but
@@ -111,7 +125,7 @@ stale after a broker outage or a clean Home Assistant shutdown and is not
 proof Home Assistant is live.
 
 Plestev uses MQTT 5 with retain-as-published subscriptions and a clean session.
-It ignores retained start, target and reset commands, including retained
+It ignores retained Run, target and reset commands, including retained
 commands published while already connected; a retained `OFF` is still honored.
 It never restores an active run or replays a start after reconnect. Discovery
 and state are retained. For a broker outside the local machine, enable TLS

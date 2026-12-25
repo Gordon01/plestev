@@ -35,8 +35,8 @@ cold = { model = "inventory", valve = "valve-71" }
 # It writes only when a setting differs, and carries on if a gateway cannot be set up.
 # Omitted settings are left alone.
 
-# The valves alone need no quiet time between them, so a 20 ms bus idle time is enough; use at
-# least 200 ms if a meter joins this bus. See docs/gateway/README.md.
+# Valve reads alone would work with a 20 ms bus idle time, but a valve ignores requests for up
+# to ~200 ms after the other valve's write. See docs/gateway/README.md.
 [[gateways]]
 id = "waveshare"
 modbus_endpoint = "192.168.1.200:502"
@@ -56,7 +56,7 @@ stop_bits = 1
 protocol = "modbus-tcp"
 mode = "multi-host"
 multi_host_wait_ms = 512
-bus_idle_ms = 20
+bus_idle_ms = 200
 packet_interval_ms = 3
 
 [[gateways]]

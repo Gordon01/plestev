@@ -28,15 +28,14 @@ matters and what it is waiting for.
   when both valves are commanded closed together, below one K24 volume pulse.
   Measure the branch flow and valve readback on the bench at the fastest
   reliable cadence; add a closing guard only if a hot-only tail is confirmed.
-- **Learned no-flow parking.** Normal Stops now emit trace-only candidates
-  after the branch counters stay flat through verified zero closure. Replaying
-  three live stops yielded 6.3–13.8% hot and 0–9.2% cold after the margin;
-  these estimates are not proof of stopped flow at those openings. One
-  [supervised cold trial](bench.md#adaptive-shut-position-rehearsal) at 5%
-  had an empty 45 s catch, but every move needed a target resend. Compare
-  more Stop observations, repeat the cold catch with a recorded detection
-  limit, test the hot branch separately, and establish reliable target
-  writes before persisting a position or enabling live parking.
+- **Learned no-flow parking.** The service persists Stop candidates and
+  parks valves that opt in, lowering a position when a parked valve passes
+  water. Only valve 71 opts in. Before trusting it live: diagnose and reset
+  the latched unit 71 target-write timeout (every move in the cold trial
+  needed a resend), supervise the first parked cold Stop, and run a hot
+  container catch before enabling valve 70. Hours of flat parked counters
+  are recorded but do not yet raise confidence; a jammed meter remains the
+  residual risk.
 - **Dashboard response.** Measure click-to-confirmed-state latency on a live
   run, separately from valve motion and probe response. The service now
   coalesces pending same-type setpoints per outlet and records MQTT receipt

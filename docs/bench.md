@@ -121,8 +121,9 @@ Replaying three normal Stops from live service traces gave hot/cold
 `closing_edge_candidate` pairs of 13.8% / 9.2%, 9.2% / 0%, and 6.3% / 2.9%
 after the margin. Each had at least five seconds of flat counters while
 closing to zero or once closed. These moving observations do not verify
-stopped flow at the candidate positions. The service still targets zero and
-does not persist or apply the candidates.
+stopped flow at the candidate positions. The service now persists them and
+parks valves that opt in; see the [README](../README.md#run-on-mac-with-home-assistant-on-wsl)
+for the rules. Only valve 71 opts in. Hot needs its own container catch first.
 
 ### Before a live run
 

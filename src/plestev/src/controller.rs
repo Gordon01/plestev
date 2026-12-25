@@ -10,6 +10,9 @@ use crate::config::{OutletConfig, SupplyConfig};
 pub const MIN_SUPPLY_PRESSURE_KPA: f64 = 100.0;
 const MIN_INLET_SPAN_C: f64 = 5.0;
 const MIN_STOPPED_FLOW_LPM: f64 = 0.1;
+/// The bench buses drop an isolated reply about once a minute; hold the last demand
+/// through shorter gaps instead of tripping.
+const MAX_MISSED_SAMPLES: u8 = 3;
 const MAX_VALVE_STEP_PER_CYCLE: u16 = 100;
 const SHORTFALL_THRESHOLD_LPM: f64 = 0.3;
 const SHORTFALL_DELAY: Duration = Duration::from_secs(1);
@@ -173,6 +176,7 @@ pub struct OutletController {
     expected_hot_flow_lpm: f64,
     expected_cold_flow_lpm: f64,
     stopped_flow_verified: bool,
+    missed_samples: u8,
 }
 
 impl OutletController {
@@ -202,6 +206,7 @@ impl OutletController {
             expected_hot_flow_lpm: 0.0,
             expected_cold_flow_lpm: 0.0,
             stopped_flow_verified: false,
+            missed_samples: 0,
         }
     }
 
@@ -305,6 +310,7 @@ impl OutletController {
         }
         self.deadline = Some(now + Duration::from_secs(self.config.max_run_seconds));
         self.stopped_flow_verified = false;
+        self.missed_samples = 0;
         self.state = if mixer {
             OutletState::ProvingColdFlow
         } else {
@@ -396,6 +402,7 @@ impl OutletController {
             OutletState::ProvingColdFlow | OutletState::Regulating | OutletState::Stopping
         );
         if let Some(reading) = reading {
+            self.missed_samples = 0;
             let mixer = self.config.temperature_limits().is_some();
             if self.has_fault() {
                 if reading.is_valid(&self.config)
@@ -424,7 +431,13 @@ impl OutletController {
                 self.stopped_flow_verified = false;
             }
         } else if active {
-            self.trip(now, "Modbus sensor data is unavailable");
+            self.missed_samples = self.missed_samples.saturating_add(1);
+            if self.missed_samples >= MAX_MISSED_SAMPLES {
+                self.trip(
+                    now,
+                    format!("Modbus sensor data was unavailable for {MAX_MISSED_SAMPLES} samples"),
+                );
+            }
         } else if matches!(self.state, OutletState::Off) {
             self.stopped_flow_verified = false;
         }
@@ -766,6 +779,33 @@ mod tests {
         );
         assert_eq!(controller.state_name(), "regulating");
         assert!(controller.demand().hot_per_mille > 0);
+    }
+
+    #[test]
+    fn holds_demand_through_missed_samples_and_trips_on_the_third() {
+        let now = Instant::now();
+        let mut controller = OutletController::new(config(), now, None);
+        controller
+            .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 1.0))
+            .unwrap();
+        let demand = controller.demand();
+        for second in [1, 2] {
+            controller.step(now + Duration::from_secs(second), Some(supply()), None);
+            assert_eq!(controller.state_name(), "proving_cold_flow");
+            assert_eq!(controller.demand(), demand);
+        }
+        controller.step(
+            now + Duration::from_secs(3),
+            Some(supply()),
+            Some(mixing_reading(0.0, 1.0, 12.0, 1.01)),
+        );
+        for second in [4, 5] {
+            controller.step(now + Duration::from_secs(second), Some(supply()), None);
+            assert!(!controller.has_fault());
+        }
+        controller.step(now + Duration::from_secs(6), Some(supply()), None);
+        assert!(controller.has_fault());
+        assert_eq!(controller.demand(), ValveDemand::closed());
     }
 
     #[test]

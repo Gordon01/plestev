@@ -22,6 +22,8 @@ use crate::{
 
 const STOPPED_FLOW_LPM: f64 = 0.1;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(60);
+const READ_BACKOFF: Duration = Duration::from_millis(250);
+const MAX_READ_BACKOFF: Duration = Duration::from_secs(1);
 
 pub struct OutletRunner {
     io: ModbusAdapter,
@@ -29,6 +31,8 @@ pub struct OutletRunner {
     supply: Option<SupplyReading>,
     samples: Vec<Result<OutletSample, ReadError>>,
     progress: Vec<[MeterProgress; 2]>,
+    missed_reads: u32,
+    next_read: Option<TokioInstant>,
 }
 
 impl OutletRunner {
@@ -56,6 +60,8 @@ impl OutletRunner {
             progress: (0..config.outlets.len())
                 .map(|_| Default::default())
                 .collect(),
+            missed_reads: 0,
+            next_read: None,
         };
         for (index, controller) in runner.controllers.iter_mut().enumerate() {
             if let Err(error) = runner.io.write_valves(index, ValveDemand::default()).await {
@@ -174,7 +180,23 @@ impl OutletRunner {
         step: &str,
         mut check: impl FnMut(&OutletController, &Result<OutletSample, ReadError>) -> Result<()>,
     ) -> Result<()> {
+        if self
+            .next_read
+            .is_some_and(|next_read| TokioInstant::now() < next_read)
+        {
+            return Ok(());
+        }
         self.samples = self.io.read_all().await;
+        if self.samples.iter().any(Result::is_err) {
+            self.missed_reads += 1;
+            let backoff = READ_BACKOFF
+                .saturating_mul(1 << (self.missed_reads - 1).min(8))
+                .min(MAX_READ_BACKOFF);
+            self.next_read = Some(TokioInstant::now() + backoff);
+        } else {
+            self.missed_reads = 0;
+            self.next_read = None;
+        }
         let now = TokioInstant::now().into_std();
         if let Some(supply) = self.supply.filter(|supply| !supply.is_healthy()) {
             warn!(
@@ -189,18 +211,11 @@ impl OutletRunner {
             let was_faulted = controller.has_fault();
             let progress = &mut self.progress[index];
             if let Err(error) = sample {
-                progress.iter_mut().for_each(MeterProgress::invalidate);
                 warn!(
                     channel = index,
                     error = format_args!("{error:#}"),
-                    "outlet sensor read failed"
+                    "outlet sensor read failed; holding valve targets"
                 );
-                if matches!(
-                    controller.state(),
-                    OutletState::ProvingColdFlow | OutletState::Regulating | OutletState::Stopping
-                ) {
-                    controller.trip(now, format!("outlet sensor read failed: {error:#}"));
-                }
             } else if let Ok(sample) = sample {
                 observe_meters(progress, sample);
                 trip_on_valve_error(controller, sample.valves, now);
@@ -212,8 +227,11 @@ impl OutletRunner {
             );
             if let Some(trace) = trace.as_deref_mut() {
                 let outlet = &controller.config().id;
-                if let Ok(sample) = sample {
-                    trace.sample(outlet, step, sample, &[])?;
+                match sample {
+                    Ok(sample) => trace.sample(outlet, step, sample, &[])?,
+                    Err(error) => {
+                        trace.event(outlet, step, Event::ReadFailed, &format!("{error:#}"))?;
+                    }
                 }
                 if !was_faulted && let OutletState::Faulted { reason, .. } = controller.state() {
                     trace.event(outlet, step, Event::Trip, reason)?;
@@ -427,7 +445,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_failure_faults_only_its_outlet_and_sends_zero() {
+    async fn repeated_read_failures_fault_only_their_outlet_and_send_zero() {
         let mut config = config();
         let mut valve = config.valves[0].clone();
         valve.id = "test-valve".into();
@@ -464,10 +482,18 @@ mod tests {
             .io
             .simulator()
             .unwrap()
-            .leave_flowmeter_reads_unanswered(&meter.gateway, meter.unit, 1)
+            .leave_flowmeter_reads_unanswered(&meter.gateway, meter.unit, 3)
             .unwrap();
 
+        let held = runner.controllers()[0].demand();
         runner.cycle::<Vec<u8>>(None).await.unwrap();
+        assert!(runner.samples()[0].is_err());
+        assert!(!runner.controllers()[0].has_fault());
+        assert_eq!(runner.controllers()[0].demand(), held);
+        for _ in 0..2 {
+            tokio::time::sleep(MAX_READ_BACKOFF).await;
+            runner.cycle::<Vec<u8>>(None).await.unwrap();
+        }
         assert!(runner.samples()[0].is_err());
         assert!(runner.controllers()[0].has_fault());
         assert_eq!(runner.controllers()[0].demand(), ValveDemand::default());

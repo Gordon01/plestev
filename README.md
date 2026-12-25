@@ -66,7 +66,8 @@ meterless operation: an outlet without a complete, fresh sensor sample cannot
 start, and a sensor failure faults only its active outlet. Other outlets keep
 running. A mixing outlet still proves cold flow before opening hot and
 monitors both branch meters while regulating. A valve error faults the
-outlet. Start and explicit fault reset require the valves to report zero
+outlet. A missed Modbus reading holds the valve targets and backs off the next
+read (250 ms, doubling to 1 s); a third consecutive miss faults the outlet. Start and explicit fault reset require the valves to report zero
 targets, closed feedback, and no errors. Recovery never restarts the outlet
 automatically. On a normal mixing stop, the cold valve stays open until the
 hot valve reports closed and the hot meter reports stopped flow. The outlet

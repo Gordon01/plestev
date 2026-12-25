@@ -1,5 +1,5 @@
-# Installation inventory. `plestev --simulate` runs this configuration against
-# loopback gateway stand-ins; the service refuses to run without the explicit flag.
+# Installation inventory. The service controls this hardware; `plestev --simulate`
+# runs the same configuration against loopback gateway stand-ins.
 installation_id = "mac-dev"
 
 [mqtt]

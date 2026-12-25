@@ -395,9 +395,12 @@ impl MqttBridge {
         let object_id = outlet.id.replace('-', "_");
         let device = json!({
             "identifiers": [format!("plestev_{}_{}", config.installation_id, outlet.id)],
-            "name": format!("{} (simulation)", outlet.name),
+            "name": outlet.name,
             "manufacturer": "Plestev",
-            "model": "Loopback simulator only"
+            "model": match outlet.kind {
+                OutletKind::Mixing { .. } => "Mixing outlet",
+                OutletKind::Clean { .. } => "Clean-water outlet",
+            }
         });
         let common = json!({
             "availability_topic": self.availability_topic,
@@ -675,7 +678,7 @@ mod tests {
             branches: Vec::new(),
             outlets: vec![OutletConfig {
                 id: "shower".to_owned(),
-                name: "Shower (simulation)".to_owned(),
+                name: "Shower".to_owned(),
                 default_flow_lpm: 7.0,
                 max_flow_lpm: 8.0,
                 max_run_seconds: 900,

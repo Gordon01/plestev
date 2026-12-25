@@ -10,7 +10,9 @@ mod meter_progress;
 pub mod modbus;
 pub mod mqtt;
 mod net;
+pub mod parking;
 pub mod runner;
+pub mod state;
 pub mod trace;
 
 #[cfg(test)]

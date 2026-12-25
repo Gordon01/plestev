@@ -196,6 +196,21 @@ cancels the close, reopens cold and repeats the cold-flow proof before hot can
 open. A fault commands both valves closed immediately; sensor readings do not
 prove physical closure.
 
+A valve with `parking = true` in its `[[valves]]` entry closes on a normal
+Stop only to its learned no-flow position instead of zero, approaching from
+above, and Start accepts it there. The position is learned per valve in
+`parking.json` next to `faults.json`: each normal Stop whose counters stay
+flat while closing adds a candidate, and the valve parks at the lowest of
+its latest five candidates younger than 14 days, capped at 15%. It parks
+only after two Stop candidates, and only while its meter has proven it
+counts in the current run; otherwise it closes to zero. If the branch meter
+counts volume or flow after the valve settles at its parking position, the
+service closes it to zero and records a position 3% lower. Flat parked time
+is recorded as evidence. Startup, faults, resets and service shutdown still
+close to zero. Records are tied to the valve gateway and unit; after
+replacing a valve at the same address, delete its entry from
+`parking.json`.
+
 ## NixOS service
 
 Add the Plestev flake as an input in the NixOS configuration and import its

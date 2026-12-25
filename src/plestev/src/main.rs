@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    fs::{self, File, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -15,7 +14,9 @@ use plestev::{
     installation::Mode,
     modbus::{ModbusAdapter, SampleUpdate},
     mqtt::{MqttBridge, MqttCommand, ReceivedEvent, coalesce_setpoints},
+    parking::ParkingStore,
     runner::{OutletRunner, SamplePoller},
+    state,
     trace::{Event as TraceEvent, Trace},
 };
 use rumqttc::v5::{Event, Incoming as Packet};
@@ -112,7 +113,9 @@ async fn run(
         .context("register SIGTERM handler")?;
 
     let reader = modbus.reader();
+    let parking = ParkingStore::load(&state_directory.join("parking.json"), &config)?;
     let mut runner = OutletRunner::start(&config, modbus, &persisted_faults).await;
+    runner.use_parking(parking);
     let mut poller = SamplePoller::spawn(reader);
     let result: Result<()> = async {
         persist_faults_if_changed(&state_path, runner.controllers(), &mut persisted_faults)?;
@@ -401,26 +404,7 @@ fn persist_faults_if_changed(
     if faults != *previous {
         let serialized = serde_json::to_vec_pretty(&BTreeMap::from_iter(faults.iter()))
             .context("serialize persistent fault state")?;
-        let temporary_path = path.with_extension("json.tmp");
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temporary_path)
-            .with_context(|| {
-                format!("create temporary fault state {}", temporary_path.display())
-            })?;
-        file.write_all(&serialized)
-            .with_context(|| format!("write temporary fault state {}", temporary_path.display()))?;
-        file.sync_all()
-            .with_context(|| format!("sync temporary fault state {}", temporary_path.display()))?;
-        fs::rename(&temporary_path, path)
-            .with_context(|| format!("atomically replace fault state {}", path.display()))?;
-        if let Some(parent) = path.parent() {
-            File::open(parent)
-                .and_then(|directory| directory.sync_all())
-                .with_context(|| format!("sync fault-state directory {}", parent.display()))?;
-        }
+        state::write_atomically(path, &serialized).context("save fault state")?;
         *previous = faults;
     }
     Ok(())

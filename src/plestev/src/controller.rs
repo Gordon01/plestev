@@ -68,7 +68,8 @@ pub struct OutletReading {
     pub clean_flow_lpm: Option<f64>,
     pub hot_measured_liters: Option<f64>,
     pub cold_measured_liters: Option<f64>,
-    pub valves_closed: bool,
+    /// Every valve holds its rest target: zero, or a learned parking position while off.
+    pub valves_at_rest: bool,
 }
 
 impl OutletReading {
@@ -148,8 +149,8 @@ pub enum CommandError {
     InvalidReadings,
     #[error("valve {0} feedback predates its latest acknowledged target")]
     ValveFeedbackStale(u16),
-    #[error("valve {0} has not confirmed a zero target, closed feedback and no error")]
-    ValveNotClosed(u16),
+    #[error("valve {0} has not confirmed its rest target, feedback there and no error")]
+    ValveNotAtRest(u16),
     #[error("fault reset requires healthy supply and meter-reported stopped flow")]
     FaultNotRecoverable,
 }
@@ -160,6 +161,8 @@ pub struct OutletController {
     target_flow_lpm: f64,
     state: OutletState,
     demand: ValveDemand,
+    /// Where a normal Stop parks each channel, per mille; zero closes it.
+    park: [u16; 2],
     deadline: Option<Instant>,
     state_since: Instant,
     shortfall_since: Option<Instant>,
@@ -192,6 +195,7 @@ impl OutletController {
             config,
             state,
             demand: ValveDemand::closed(),
+            park: [0; 2],
             deadline: None,
             state_since: now,
             shortfall_since: None,
@@ -224,6 +228,46 @@ impl OutletController {
 
     pub fn demand(&self) -> ValveDemand {
         self.demand
+    }
+
+    /// Each channel's demanded rest target while off or stopping; zero otherwise.
+    pub fn rest_targets(&self) -> [u16; 2] {
+        if matches!(self.state, OutletState::Off | OutletState::Stopping) {
+            [0, 1].map(|channel| self.channel(channel))
+        } else {
+            [0; 2]
+        }
+    }
+
+    /// Sets where the next normal Stop parks each channel. Startup, faults and shutdown
+    /// always close to zero.
+    pub fn set_park(&mut self, park: [u16; 2]) {
+        self.park = park;
+    }
+
+    /// Closes a parked channel to zero.
+    pub fn release_park(&mut self, channel: usize) {
+        if matches!(self.state, OutletState::Off | OutletState::Stopping) {
+            *self.channel_mut(channel) = 0;
+        }
+    }
+
+    fn channel(&self, channel: usize) -> u16 {
+        match (self.config.temperature_limits().is_some(), channel) {
+            (true, 0) => self.demand.hot_per_mille,
+            (true, _) => self.demand.cold_per_mille,
+            (false, 0) => self.demand.clean_per_mille,
+            (false, _) => 0,
+        }
+    }
+
+    fn channel_mut(&mut self, channel: usize) -> &mut u16 {
+        match (self.config.temperature_limits().is_some(), channel) {
+            (true, 0) => &mut self.demand.hot_per_mille,
+            (true, _) => &mut self.demand.cold_per_mille,
+            (false, 0) => &mut self.demand.clean_per_mille,
+            (false, _) => unreachable!("a clean outlet has a single valve channel"),
+        }
     }
 
     pub fn target_temperature_c(&self) -> Option<f64> {
@@ -352,11 +396,16 @@ impl OutletController {
         ) {
             self.state = OutletState::Stopping;
             self.state_since = now;
-            if self.config.temperature_limits().is_some() {
-                self.demand.hot_per_mille = 0;
-                self.demand.cold_per_mille = 0;
+            let channels = if self.config.temperature_limits().is_some() {
+                0..2
             } else {
-                self.demand.clean_per_mille = 0;
+                0..1
+            };
+            for channel in channels {
+                let park = self.park[channel];
+                let demand = self.channel_mut(channel);
+                // Park only by closing onto the position; a valve already below it closes.
+                *demand = if *demand > park { park } else { 0 };
             }
         }
     }
@@ -547,13 +596,7 @@ impl OutletController {
         }
 
         if matches!(self.state, OutletState::Stopping) {
-            if self.target_temperature_c.is_some() {
-                self.demand.hot_per_mille = 0;
-                self.demand.cold_per_mille = 0;
-            } else {
-                self.demand.clean_per_mille = 0;
-            }
-            if reading.valves_closed && reading.total_flow_lpm() <= MIN_STOPPED_FLOW_LPM {
+            if reading.valves_at_rest && reading.total_flow_lpm() <= MIN_STOPPED_FLOW_LPM {
                 self.state = OutletState::Off;
                 self.stopped_flow_verified = true;
                 self.state_since = now;
@@ -752,7 +795,7 @@ mod tests {
             clean_flow_lpm: None,
             hot_measured_liters: Some(cold_measured_liters),
             cold_measured_liters: Some(cold_measured_liters),
-            valves_closed: false,
+            valves_at_rest: false,
         }
     }
 
@@ -961,7 +1004,7 @@ mod tests {
                 clean_flow_lpm: None,
                 hot_measured_liters: Some(1.01),
                 cold_measured_liters: Some(1.02),
-                valves_closed: false,
+                valves_at_rest: false,
             }),
         );
         assert!(!controller.has_fault());
@@ -976,7 +1019,7 @@ mod tests {
                 clean_flow_lpm: None,
                 hot_measured_liters: Some(1.01),
                 cold_measured_liters: Some(1.02),
-                valves_closed: false,
+                valves_at_rest: false,
             }),
         );
         assert!(controller.has_fault());
@@ -1113,6 +1156,23 @@ mod tests {
     }
 
     #[test]
+    fn a_normal_stop_parks_only_by_closing_onto_the_position() {
+        let now = Instant::now();
+        for (park, parked) in [([400, 30], [0, 30]), ([0, 300], [0, 0])] {
+            let mut controller = OutletController::new(config(), now, None);
+            controller.set_park(park);
+            controller
+                .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 0.0))
+                .unwrap();
+            assert_eq!(controller.demand().cold_per_mille, 200);
+            controller.stop(now);
+            assert_eq!(controller.rest_targets(), parked);
+            controller.trip(now, "test");
+            assert_eq!(controller.demand(), ValveDemand::closed());
+        }
+    }
+
+    #[test]
     fn normal_stop_requests_both_valves_closed_and_waits_for_feedback() {
         let now = Instant::now();
         let mut controller = OutletController::new(config(), now, None);
@@ -1167,7 +1227,7 @@ mod tests {
                 mixed_temperature_c: Some(12.0),
                 hot_measured_liters: Some(0.02),
                 cold_measured_liters: Some(0.03),
-                valves_closed: false,
+                valves_at_rest: false,
                 ..Default::default()
             }),
         );
@@ -1182,7 +1242,7 @@ mod tests {
             now + Duration::from_millis(700),
             Some(supply()),
             Some(OutletReading {
-                valves_closed: true,
+                valves_at_rest: true,
                 ..mixing_reading(0.0, 0.0, 12.0, 0.03)
             }),
         );

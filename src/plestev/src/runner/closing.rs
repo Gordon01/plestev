@@ -6,7 +6,7 @@ use tokio::time::Instant;
 use super::{BranchSample, branch_samples};
 use crate::{
     controller::OutletState,
-    device_io::{CLOSED_FEEDBACK_TOLERANCE, valve_reports_closed},
+    device_io::{CLOSED_FEEDBACK_TOLERANCE, valve_at_rest},
     meter_progress::MeterProgress,
     modbus::OutletSample,
 };
@@ -36,6 +36,7 @@ impl ClosingEdges {
         sample: Option<&OutletSample>,
         last_write: [Option<Instant>; 2],
         progress: &[MeterProgress; 2],
+        rest: [u16; 2],
     ) -> [Option<Evidence>; 2] {
         let mut evidence = [None, None];
         let off = matches!(state, OutletState::Off);
@@ -71,7 +72,7 @@ impl ClosingEdges {
                 pass.interrupt();
             }
             if closing || pass.previous.is_some() {
-                evidence[index] = pass.observe(branch, off);
+                evidence[index] = pass.observe(branch, off, rest[index]);
             }
         }
         evidence
@@ -100,7 +101,7 @@ impl ClosingPass {
         }
     }
 
-    fn observe(&mut self, branch: BranchSample, off: bool) -> Option<Evidence> {
+    fn observe(&mut self, branch: BranchSample, off: bool, rest: u16) -> Option<Evidence> {
         if self.reported {
             return None;
         }
@@ -109,7 +110,7 @@ impl ClosingPass {
             valve_at,
             meter,
         } = branch;
-        if valve.target != 0
+        if u32::from(valve.target) != u32::from(rest) * u32::from(a20::FULL_SCALE / 1000)
             || valve.error != 0
             || !(-CLOSED_FEEDBACK_TOLERANCE..=a20::FULL_SCALE as i16).contains(&valve.feedback)
         {
@@ -156,7 +157,7 @@ impl ClosingPass {
         }
         let flat_for = meter.received_at.duration_since(tail.since);
         if off
-            && valve_reports_closed(valve)
+            && valve_at_rest(valve, rest)
             && reading.flow_lpm == 0.0
             && flat_for >= FLAT_WINDOW
             && reading.timestamp - tail.clock >= 3

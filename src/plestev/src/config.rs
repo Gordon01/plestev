@@ -141,6 +141,9 @@ pub struct ValveInventory {
     pub nominal_diameter_mm: u16,
     pub v_port_angle_degrees: u16,
     pub curve: Option<PathBuf>,
+    /// Park at the learned no-flow position after a normal Stop instead of at zero.
+    #[serde(default)]
+    pub parking: bool,
     #[serde(skip, default = "linear_flow_model")]
     pub(crate) flow_model: ValveFlowModel,
 }

@@ -61,6 +61,8 @@ unit = 71
 nominal_diameter_mm = 25
 v_port_angle_degrees = 30
 curve = "docs/a20/calibrations/valve-71.toml"
+# Cold passed a supervised container catch at 5%; hot parks only after its own check.
+parking = true
 
 [[flowmeters]]
 id = "flowmeter-50"

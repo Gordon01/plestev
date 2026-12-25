@@ -24,9 +24,15 @@ pub(crate) struct CloseBranch {
 }
 
 pub(crate) fn valve_reports_closed(status: a20::Status) -> bool {
-    status.target == 0
+    valve_at_rest(status, 0)
+}
+
+/// Whether a valve holds `per_mille` as its target, sits there and reports no error.
+pub(crate) fn valve_at_rest(status: a20::Status, per_mille: u16) -> bool {
+    let target = i32::from(per_mille) * i32::from(a20::FULL_SCALE / 1000);
+    i32::from(status.target) == target
         && status.error == 0
-        && status.feedback.unsigned_abs() <= CLOSED_FEEDBACK_TOLERANCE as u16
+        && (i32::from(status.feedback) - target).abs() <= i32::from(CLOSED_FEEDBACK_TOLERANCE)
 }
 
 #[derive(Default)]

@@ -24,7 +24,7 @@ use crate::config::{OutletKind, ServiceConfig};
 use crate::controller::{OutletReading, ValveDemand};
 use crate::device_io::{
     BranchHandle, CloseBranch, DeviceHandle, MixingHandle, MixingSample, close_and_verify,
-    valve_reports_closed,
+    valve_at_rest, valve_reports_closed,
 };
 use crate::installation::{Installation, Mode};
 use crate::meter_progress::MeterProgress;
@@ -425,7 +425,7 @@ impl From<MixingSample> for OutletSample {
                 clean_flow_lpm: None,
                 hot_measured_liters: Some(hot.measured_liters),
                 cold_measured_liters: Some(cold.measured_liters),
-                valves_closed: valves.all_closed(),
+                valves_at_rest: valves.all_closed(),
             },
             valves,
             meters: MeterFeedback::Mixing {
@@ -459,6 +459,13 @@ pub enum ValveFeedback {
 impl ValveFeedback {
     pub(crate) fn all_closed(self) -> bool {
         self.statuses().all(valve_reports_closed)
+    }
+
+    /// Whether each valve holds its rest target, per mille by channel (hot or clean, cold).
+    pub(crate) fn at_rest(self, targets: [u16; 2]) -> bool {
+        self.statuses()
+            .zip(targets)
+            .all(|(status, target)| valve_at_rest(status, target))
     }
 
     pub(crate) fn statuses(self) -> impl Iterator<Item = a20::Status> {
@@ -740,7 +747,7 @@ impl ModbusReader {
                                     clean_flow_lpm: Some(meter.flow_lpm),
                                     hot_measured_liters: None,
                                     cold_measured_liters: None,
-                                    valves_closed: valves.all_closed(),
+                                    valves_at_rest: valves.all_closed(),
                                 },
                                 valves,
                                 meters: MeterFeedback::Clean {
@@ -1144,7 +1151,7 @@ mod tests {
         );
         let cold_only = adapter.read_all().await;
         let cold_only = cold_only[0].as_ref().unwrap();
-        assert!(!cold_only.reading.valves_closed);
+        assert!(!cold_only.reading.valves_at_rest);
         assert_eq!(
             adapter
                 .apply_valves(0, ValveDemand::default(), Some(cold_only))
@@ -1154,7 +1161,7 @@ mod tests {
         );
 
         let closed = adapter.read_all().await;
-        assert!(closed[0].as_ref().unwrap().reading.valves_closed);
+        assert!(closed[0].as_ref().unwrap().reading.valves_at_rest);
         assert!(matches!(
             closed[0].as_ref().unwrap().valves,
             ValveFeedback::Mixing {
@@ -1264,6 +1271,7 @@ mod tests {
             nominal_diameter_mm: 15,
             v_port_angle_degrees: 30,
             curve: None,
+            parking: false,
             flow_model: plestev_devices::curve::ValveFlowModel::Linear,
         });
         config.flowmeters.push(FlowmeterInventory {

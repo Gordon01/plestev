@@ -1,9 +1,10 @@
 mod closing;
+mod park_watch;
 
 use std::{
     collections::HashMap,
     io::Write,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result};
@@ -14,20 +15,24 @@ use tokio::{
     task::JoinHandle,
     time::{Instant as TokioInstant, sleep},
 };
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
-use self::closing::ClosingEdges;
+use self::{
+    closing::ClosingEdges,
+    park_watch::{ParkWatch, Verdict},
+};
 use crate::{
     config::ServiceConfig,
     controller::{
         CommandError, OutletController, OutletReading, OutletState, SupplyReading, ValveDemand,
     },
-    device_io::{CloseError, valve_reports_closed},
+    device_io::{CloseError, valve_at_rest},
     meter_progress::MeterProgress,
     modbus::{
         MeterFeedback, ModbusAdapter, ModbusReader, OutletSample, ReadError, SampleUpdate,
         TimedMeterReading, ValveFeedback,
     },
+    parking::ParkingStore,
     trace::{Event, Trace},
 };
 
@@ -95,6 +100,8 @@ pub struct OutletRunner {
     samples: Vec<Result<OutletSample, ReadError>>,
     progress: Vec<[MeterProgress; 2]>,
     closing_edges: Vec<ClosingEdges>,
+    parking: ParkingStore,
+    park_watches: Vec<[ParkWatch; 2]>,
     missed_reads: u32,
     next_read: Option<TokioInstant>,
     last_write_at: Vec<[Option<TokioInstant>; 2]>,
@@ -126,6 +133,10 @@ impl OutletRunner {
                 .map(|_| Default::default())
                 .collect(),
             closing_edges: (0..config.outlets.len())
+                .map(|_| Default::default())
+                .collect(),
+            parking: ParkingStore::default(),
+            park_watches: (0..config.outlets.len())
                 .map(|_| Default::default())
                 .collect(),
             missed_reads: 0,
@@ -179,6 +190,11 @@ impl OutletRunner {
         runner
     }
 
+    /// Parks valves at learned positions after normal Stops and learns from what follows.
+    pub fn use_parking(&mut self, parking: ParkingStore) {
+        self.parking = parking;
+    }
+
     pub fn controllers(&self) -> &[OutletController] {
         &self.controllers
     }
@@ -219,12 +235,11 @@ impl OutletRunner {
     pub fn reading(&self, index: usize) -> Result<OutletReading> {
         let sample = self.sample(index)?;
         let mut reading = sample.reading;
-        if sample
-            .valve_feedback_fresh(self.last_write_at[index])
-            .contains(&false)
-        {
-            reading.valves_closed = false;
-        }
+        reading.valves_at_rest = rest_reached(
+            sample,
+            self.controllers[index].rest_targets(),
+            self.last_write_at[index],
+        );
         Ok(reading)
     }
 
@@ -239,12 +254,13 @@ impl OutletRunner {
         {
             return Err(CommandError::ValveFeedbackStale(valve.address).into());
         }
-        if let Some(valve) = sample
+        if let Some((valve, _)) = sample
             .valves
             .statuses()
-            .find(|&status| !valve_reports_closed(status))
+            .zip(self.controllers[index].rest_targets())
+            .find(|&(status, rest)| !valve_at_rest(status, rest))
         {
-            return Err(CommandError::ValveNotClosed(valve.address).into());
+            return Err(CommandError::ValveNotAtRest(valve.address).into());
         }
         self.reading(index)
     }
@@ -315,15 +331,17 @@ impl OutletRunner {
     ) -> Result<()> {
         self.samples = samples;
         for (index, sample) in self.samples.iter_mut().enumerate() {
-            if let Ok(sample) = sample
-                && sample
-                    .valve_feedback_fresh(self.last_write_at[index])
-                    .contains(&false)
-            {
-                sample.reading.valves_closed = false;
+            if let Ok(sample) = sample {
+                sample.reading.valves_at_rest = rest_reached(
+                    sample,
+                    self.controllers[index].rest_targets(),
+                    self.last_write_at[index],
+                );
             }
         }
-        let now = TokioInstant::now().into_std();
+        let tokio_now = TokioInstant::now();
+        let now = tokio_now.into_std();
+        let wall_clock = SystemTime::now();
         if let Some(supply) = self.supply.filter(|supply| !supply.is_healthy()) {
             warn!(
                 hot_pressure_kpa = supply.hot_pressure_kpa,
@@ -348,10 +366,77 @@ impl OutletRunner {
                 observe_meters(progress, sample, feedback_fresh);
                 trip_on_valve_error(controller, sample.valves, feedback_fresh, now);
             }
+            controller.set_park([0, 1].map(|channel| {
+                if progress[channel].can_verify_stopped_flow() {
+                    self.parking.position(index, channel, wall_clock)
+                } else {
+                    0
+                }
+            }));
             let reading = sample.as_ref().ok().map(|sample| sample.reading);
             controller.step(now, self.supply, reading);
+            let outlet = controller.config().id.clone();
+            let evidence = self.closing_edges[index].observe(
+                was_stopping,
+                controller.state(),
+                sample.as_ref().ok(),
+                self.last_write_at[index],
+                progress,
+                controller.rest_targets(),
+            );
+            for (channel, evidence) in evidence.iter().enumerate() {
+                let Some(evidence) = evidence else { continue };
+                match self.parking.record_stop(
+                    index,
+                    channel,
+                    evidence.candidate_per_mille,
+                    wall_clock,
+                ) {
+                    Ok(true) => info!(
+                        outlet,
+                        valve = evidence.valve,
+                        candidate_per_mille = evidence.candidate_per_mille,
+                        "learned a closing-edge candidate for parking"
+                    ),
+                    Ok(false) => {}
+                    Err(error) => warn!(
+                        error = format_args!("{error:#}"),
+                        "could not save a learned parking candidate; control continues"
+                    ),
+                }
+            }
+            let verdicts = self.park_watches[index]
+                .iter_mut()
+                .zip(parking_branches(sample.as_ref().ok()))
+                .enumerate()
+                .map(|(channel, (watch, branch))| {
+                    watch.observe(
+                        tokio_now,
+                        controller.rest_targets()[channel],
+                        branch,
+                        branch.is_none_or(|branch| {
+                            self.last_write_at[index][channel].is_none_or(|at| {
+                                at <= branch.valve_at && at <= branch.meter.received_at
+                            })
+                        }),
+                        progress[channel].can_verify_stopped_flow(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let mut park_events = Vec::new();
+            for (channel, verdict) in verdicts.into_iter().enumerate() {
+                let Some(verdict) = verdict else { continue };
+                park_events.push(settle_parking(
+                    controller,
+                    &mut self.parking,
+                    index,
+                    channel,
+                    verdict,
+                    wall_clock,
+                ));
+            }
             if let Some(trace) = trace.as_deref_mut() {
-                let outlet = &controller.config().id;
+                let outlet = &outlet;
                 match sample {
                     Ok(sample) => trace.sample(outlet, step, sample, &[])?,
                     Err(error) => {
@@ -361,17 +446,7 @@ impl OutletRunner {
                 if !was_faulted && let OutletState::Faulted { reason, .. } = controller.state() {
                     trace.event(outlet, step, Event::Trip, reason)?;
                 }
-                for (index, evidence) in self.closing_edges[index]
-                    .observe(
-                        was_stopping,
-                        controller.state(),
-                        sample.as_ref().ok(),
-                        self.last_write_at[index],
-                        progress,
-                    )
-                    .into_iter()
-                    .enumerate()
-                {
+                for (index, evidence) in evidence.into_iter().enumerate() {
                     if let Some(evidence) = evidence {
                         trace.event(
                             outlet,
@@ -386,6 +461,9 @@ impl OutletRunner {
                             ),
                         )?;
                     }
+                }
+                for (event, detail) in &park_events {
+                    trace.event(outlet, step, *event, detail)?;
                 }
                 check(controller, sample)?;
             }
@@ -411,12 +489,8 @@ impl OutletRunner {
         if let Some(Ok(sample)) = self.samples.get(index) {
             let was_faulted = controller.has_fault();
             let mut reading = sample.reading;
-            if sample
-                .valve_feedback_fresh(self.last_write_at[index])
-                .contains(&false)
-            {
-                reading.valves_closed = false;
-            }
+            reading.valves_at_rest =
+                rest_reached(sample, controller.rest_targets(), self.last_write_at[index]);
             controller.step(TokioInstant::now().into_std(), self.supply, Some(reading));
             if let Some(trace) = trace.as_deref_mut()
                 && !was_faulted
@@ -467,8 +541,8 @@ impl OutletRunner {
         let feedback_fresh = feedback.feedback_fresh(self.last_write_at[index]);
         if let Some(Ok(sample)) = self.samples.get_mut(index) {
             sample.valves = sample.valves.merge_fresh(feedback, feedback_fresh);
-            sample.reading.valves_closed =
-                feedback_fresh.iter().all(|fresh| *fresh) && sample.valves.all_closed();
+            sample.reading.valves_at_rest = feedback_fresh.iter().all(|fresh| *fresh)
+                && sample.valves.at_rest(controller.rest_targets());
         }
         trip_on_valve_error(
             controller,
@@ -617,6 +691,101 @@ impl OutletRunner {
                 Err(error.context(format!("shutdown trace also failed: {trace:#}")))
             }
             (result, trace) => result.and(trace),
+        }
+    }
+}
+
+fn rest_reached(
+    sample: &OutletSample,
+    rest: [u16; 2],
+    last_write: [Option<TokioInstant>; 2],
+) -> bool {
+    !sample.valve_feedback_fresh(last_write).contains(&false) && sample.valves.at_rest(rest)
+}
+
+/// Each channel's branch sample, or `None` when the outlet read failed.
+fn parking_branches(sample: Option<&OutletSample>) -> [Option<BranchSample>; 2] {
+    let mut branches = [None, None];
+    if let Some(sample) = sample {
+        for (channel, branch) in branch_samples(sample).enumerate() {
+            branches[channel] = Some(branch);
+        }
+    }
+    branches
+}
+
+/// Acts on what a parked channel's meter showed and returns the trace event for it.
+fn settle_parking(
+    controller: &mut OutletController,
+    parking: &mut ParkingStore,
+    index: usize,
+    channel: usize,
+    verdict: Verdict,
+    now: SystemTime,
+) -> (Event, String) {
+    let outlet = controller.config().id.clone();
+    match verdict {
+        Verdict::Leak {
+            parked_per_mille,
+            grew_liters,
+            flow_lpm,
+        } => {
+            controller.release_park(channel);
+            let lowered = parking
+                .record_leak(index, channel, parked_per_mille, now)
+                .unwrap_or_else(|error| {
+                    warn!(
+                        error = format_args!("{error:#}"),
+                        "could not save a lowered parking position; control continues"
+                    );
+                    0
+                });
+            warn!(
+                outlet,
+                channel,
+                parked_per_mille,
+                lowered_per_mille = lowered,
+                grew_liters,
+                flow_lpm,
+                "parked valve passed water; closing it and lowering its parking position"
+            );
+            (
+                Event::ParkLeak,
+                format!(
+                    "channel={channel}; parked_per_mille={parked_per_mille}; lowered_per_mille={lowered}; grew_l={grew_liters:.4}; flow_lpm={flow_lpm:.2}"
+                ),
+            )
+        }
+        Verdict::Unverified => {
+            controller.release_park(channel);
+            warn!(
+                outlet,
+                channel, "meter can no longer watch the parked valve; closing it"
+            );
+            (Event::ParkReleased, format!("channel={channel}"))
+        }
+        Verdict::Held { flat_for } => {
+            if let Err(error) = parking.record_flat(index, channel, flat_for) {
+                warn!(
+                    error = format_args!("{error:#}"),
+                    "could not save parked flat time; control continues"
+                );
+            }
+            let total = parking.flat_seconds(index, channel);
+            info!(
+                outlet,
+                channel,
+                flat_s = flat_for.as_secs(),
+                total_flat_s = total,
+                "parked valve held with flat meters"
+            );
+            (
+                Event::ParkHeld,
+                format!(
+                    "channel={channel}; flat_s={:.1}; total_flat_s={total}",
+                    flat_for.as_secs_f64()
+                ),
+            )
         }
     }
 }
@@ -794,7 +963,7 @@ mod tests {
                 received_at: now,
             },
         };
-        sample.reading.valves_closed = sample.valves.all_closed();
+        sample.reading.valves_at_rest = sample.valves.all_closed();
         sample.reading.hot_measured_liters = Some(volumes[0]);
         sample.reading.cold_measured_liters = Some(volumes[1]);
         sample
@@ -943,6 +1112,7 @@ mod tests {
                     sample,
                     last_write,
                     &progress,
+                    [0; 2],
                 );
                 assert!(
                     result.iter().all(Option::is_none),
@@ -1004,7 +1174,7 @@ mod tests {
             .ingest(samples, None::<&mut Trace<Vec<u8>>>)
             .await
             .unwrap();
-        assert!(!runner.samples()[0].as_ref().unwrap().reading.valves_closed);
+        assert!(!runner.samples()[0].as_ref().unwrap().reading.valves_at_rest);
         poller.stop().await.unwrap();
 
         let readback = runner.io.read_all().await;
@@ -1035,7 +1205,7 @@ mod tests {
             .address;
         runner.last_write_at[0][0] = Some(TokioInstant::now() + Duration::from_secs(1));
 
-        assert!(!runner.reading(0).unwrap().valves_closed);
+        assert!(!runner.reading(0).unwrap().valves_at_rest);
         let error = runner
             .start_outlet(0, TokioInstant::now().into_std(), true)
             .unwrap_err();
@@ -1161,7 +1331,7 @@ mod tests {
         crate::advance_test_time(Duration::from_millis(100)).await;
         runner.cycle::<Vec<u8>>(None).await.unwrap();
         assert_eq!(runner.controllers()[0].state_name(), "stopping");
-        assert!(!runner.samples()[0].as_ref().unwrap().reading.valves_closed);
+        assert!(!runner.samples()[0].as_ref().unwrap().reading.valves_at_rest);
 
         runner
             .start_outlet(0, TokioInstant::now().into_std(), true)
@@ -1254,6 +1424,82 @@ mod tests {
             panic!("expected mixing feedback");
         };
         assert_eq!((hot.target, cold.target), (0, 0));
+    }
+
+    async fn run_for(runner: &mut OutletRunner, duration: Duration) {
+        let step = Duration::from_millis(250);
+        let mut elapsed = Duration::ZERO;
+        while elapsed < duration {
+            crate::advance_test_time(step).await;
+            runner.cycle::<Vec<u8>>(None).await.unwrap();
+            elapsed += step;
+        }
+    }
+
+    /// A shower whose cold valve has learned `candidates` from earlier Stops.
+    async fn parking_shower(candidates: [u16; 2]) -> OutletRunner {
+        let mut config = config();
+        for valve in &mut config.valves {
+            valve.parking = valve.id == "valve-71";
+        }
+        let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+            .await
+            .unwrap();
+        let mut runner = OutletRunner::start(&config, adapter, &HashMap::new()).await;
+        let mut parking = ParkingStore::for_test(&config);
+        for candidate in candidates {
+            parking
+                .record_stop(0, 1, candidate, SystemTime::now())
+                .unwrap();
+        }
+        runner.use_parking(parking);
+        start(&mut runner, 0);
+        run_for(&mut runner, Duration::from_secs(15)).await;
+        assert_eq!(runner.controllers()[0].state_name(), "regulating");
+        runner
+            .controller(0)
+            .unwrap()
+            .stop(TokioInstant::now().into_std());
+        runner.react::<Vec<u8>>(0, None).await.unwrap();
+        runner
+    }
+
+    fn valve_targets(sample: &OutletSamples) -> (u16, u16) {
+        let ValveFeedback::Mixing { hot, cold, .. } = sample[0].as_ref().unwrap().valves else {
+            panic!("expected mixing feedback");
+        };
+        (hot.target, cold.target)
+    }
+
+    #[tokio::test]
+    async fn a_normal_stop_parks_a_learned_valve_and_start_accepts_it_there() {
+        let mut runner = parking_shower([50, 60]).await;
+        run_for(&mut runner, Duration::from_secs(45)).await;
+
+        let controller = &runner.controllers()[0];
+        assert_eq!(controller.state_name(), "off");
+        assert!(controller.flowmeter_reports_stopped());
+        assert_eq!(controller.rest_targets(), [0, 50]);
+        assert!(runner.reading(0).unwrap().valves_at_rest);
+        assert_eq!(valve_targets(&runner.io.read_all().await), (0, 500));
+
+        start(&mut runner, 0);
+        assert_eq!(runner.controllers()[0].state_name(), "proving_cold_flow");
+        runner.finish::<Vec<u8>>(None, Ok(())).await.unwrap();
+        assert_eq!(valve_targets(&runner.io.read_all().await), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_parked_valve_that_passes_water_closes_and_lowers_its_position() {
+        let mut runner = parking_shower([150, 160]).await;
+        run_for(&mut runner, Duration::from_secs(15)).await;
+
+        let controller = &runner.controllers()[0];
+        assert_eq!(controller.state_name(), "off");
+        assert_eq!(controller.rest_targets(), [0, 0]);
+        assert_eq!(valve_targets(&runner.io.read_all().await), (0, 0));
+        // Lowered to 120 by the leak, then to 87 by the edge seen while closing to zero.
+        assert_eq!(runner.parking.position(0, 1, SystemTime::now()), 87);
     }
 
     #[tokio::test(start_paused = true)]

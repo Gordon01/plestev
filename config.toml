@@ -50,6 +50,7 @@ gateway = "waveshare"
 unit = 70
 nominal_diameter_mm = 20
 v_port_angle_degrees = 30
+curve = "docs/a20/calibrations/valve-70.toml"
 
 [[valves]]
 id = "valve-71"

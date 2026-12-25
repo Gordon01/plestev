@@ -567,7 +567,7 @@ async fn close(
             let (valve, meter) = branches[index];
             CloseBranch {
                 valve,
-                meter,
+                meter: Some(meter),
                 last_proven: progress[index]
                     .last_proven()
                     .filter(|_| failed_meter != Some(meter.unit())),
@@ -727,6 +727,7 @@ hold_s = 8
         let (_, flow) = sample("reduce flow");
         assert!((flow - 5.0).abs() <= 0.5, "{flow} L/min");
         assert_eq!(sample("stop").1, 0.0);
+        assert!(content.contains(",closed_verified,"), "{content}");
     }
 
     #[tokio::test]

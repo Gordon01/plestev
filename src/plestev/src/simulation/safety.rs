@@ -36,12 +36,10 @@ async fn cold_supply_loss_at_bench_cadence_reaches_trip_temperature_before_zero_
         .await
         .unwrap();
     let mut runner = OutletRunner::start(&config, adapter, &Default::default()).await;
-    let supply = runner.supply().unwrap();
-    let reading = runner.reading(0).unwrap();
     let controller = runner.controller(0).unwrap();
     controller.set_flow_target(6.0).unwrap();
-    controller
-        .start(Instant::now().into_std(), true, supply, reading)
+    runner
+        .start_outlet(0, Instant::now().into_std(), true)
         .unwrap();
 
     for _ in 0..60 {

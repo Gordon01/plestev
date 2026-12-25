@@ -12,8 +12,11 @@ use tokio_modbus::{
 
 use crate::config::{OutletKind, ServiceConfig};
 use crate::controller::{OutletReading, ValveDemand};
-use crate::device_io::{BranchHandle, DeviceHandle, MixingHandle, MixingSample};
+use crate::device_io::{
+    BranchHandle, CloseBranch, DeviceHandle, MixingHandle, MixingSample, close_and_verify,
+};
 use crate::installation::{Installation, Mode};
+use crate::meter_progress::MeterProgress;
 use plestev_devices::{
     RegisterRange, a20,
     k24::{self, INSTANTANEOUS_FLOW_RANGE, decode_flow_lpm},
@@ -540,6 +543,7 @@ impl ModbusAdapter {
                     .context("clean-water valve demand exceeds 1000 per mille")?;
                 valve.set_target(&self.installation, position).await
             }
+
             ChannelLayout::Mixing { outlet, .. } => {
                 let hot = a20::encode_per_mille(demand.hot_per_mille)
                     .context("hot valve demand exceeds 1000 per mille")?;
@@ -561,6 +565,52 @@ impl ModbusAdapter {
                     }
                     (hot, cold) => hot.and(cold),
                 }
+            }
+        }
+    }
+
+    pub(crate) async fn close_outlet(
+        &self,
+        index: usize,
+        progress: &[MeterProgress; 2],
+        limit: Duration,
+    ) -> Result<()> {
+        let layout = self
+            .outlets
+            .get(index)
+            .context("outlet index is out of range")?;
+        let branch = |valve, meter, last_proven| CloseBranch {
+            valve,
+            meter,
+            last_proven,
+        };
+        match &layout.channels {
+            ChannelLayout::Clean { valve, meter, .. } => {
+                close_and_verify(
+                    &self.installation,
+                    [branch(*valve, *meter, progress[0].last_proven())],
+                    limit,
+                )
+                .await
+            }
+            ChannelLayout::Mixing { outlet, .. } => {
+                close_and_verify(
+                    &self.installation,
+                    [
+                        branch(
+                            outlet.hot.valve(),
+                            outlet.hot.meter(),
+                            progress[0].last_proven(),
+                        ),
+                        branch(
+                            outlet.cold.valve(),
+                            outlet.cold.meter(),
+                            progress[1].last_proven(),
+                        ),
+                    ],
+                    limit,
+                )
+                .await
             }
         }
     }

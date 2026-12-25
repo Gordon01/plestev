@@ -55,7 +55,8 @@ Controller plans use `temperature_c` and `flow_lpm` instead of openings.
 Set `start = true` on the first target step, omit it for target changes,
 and end with `stop = true` and a hold to observe shutdown. Do not mix
 manual and controller steps in one plan. Controller plans use the service
-runner without Home Assistant and do not yet verify stopped flow on shutdown.
+runner without Home Assistant and report verified closure only if both
+meters demonstrated progress during the run.
 
 `--max-flow-lpm` and `--max-seconds` can only lower the configured branch
 limits. Every plan step must also fit both branches' configured opening cap,

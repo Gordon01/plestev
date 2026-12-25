@@ -58,12 +58,11 @@ async fn run_steps(
                 flow_lpm,
                 start,
             } => {
-                let reading = runner.reading(0)?;
                 let controller = runner.controller(0)?;
                 controller.set_temperature_target(temperature_c, supply)?;
                 controller.set_flow_target(flow_lpm)?;
                 if start {
-                    controller.start(now, true, supply, reading)?;
+                    runner.start_outlet(0, now, true)?;
                 }
             }
             Demand::Stop => runner.controller(0)?.stop(now),

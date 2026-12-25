@@ -230,11 +230,7 @@ fn apply_command(command: &MqttCommand, ha_online: bool, runner: &mut OutletRunn
             runner.controller(index)?.stop(now);
         }
         MqttCommand::Start(index) => {
-            let reading = runner.reading(index)?;
-            let supply = runner.supply().unwrap_or_default();
-            runner
-                .controller(index)?
-                .start(now, ha_online, supply, reading)?;
+            runner.start_outlet(index, now, ha_online)?;
         }
         MqttCommand::SetTemperature(index, temperature) => {
             let supply = runner

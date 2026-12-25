@@ -5,23 +5,27 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use futures_util::future::join_all;
 use tracing::{error, warn};
 
 use crate::{
     config::ServiceConfig,
     controller::{OutletController, OutletReading, OutletState, SupplyReading, ValveDemand},
-    modbus::{ModbusAdapter, OutletSample, ReadError},
+    device_io::CloseError,
+    meter_progress::MeterProgress,
+    modbus::{MeterFeedback, ModbusAdapter, OutletSample, ReadError, ValveFeedback},
     trace::{Event, Trace},
 };
 
 const STOPPED_FLOW_LPM: f64 = 0.1;
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct OutletRunner {
     io: ModbusAdapter,
     controllers: Vec<OutletController>,
     supply: Option<SupplyReading>,
     samples: Vec<Result<OutletSample, ReadError>>,
+    progress: Vec<[MeterProgress; 2]>,
 }
 
 impl OutletRunner {
@@ -46,6 +50,9 @@ impl OutletRunner {
                 .collect(),
             supply: config.supply.map(SupplyReading::from),
             samples: Vec::new(),
+            progress: (0..config.outlets.len())
+                .map(|_| Default::default())
+                .collect(),
         };
         for (index, controller) in runner.controllers.iter_mut().enumerate() {
             if let Err(error) = runner.io.write_valves(index, ValveDemand::default()).await {
@@ -96,6 +103,15 @@ impl OutletRunner {
             .with_context(|| format!("unknown outlet index {index}"))
     }
 
+    pub fn start_outlet(&mut self, index: usize, now: Instant, online: bool) -> Result<()> {
+        let reading = self.reading(index)?;
+        let supply = self.supply.unwrap_or_default();
+        self.controller(index)?
+            .start(now, online, supply, reading)?;
+        self.progress[index] = Default::default();
+        Ok(())
+    }
+
     pub fn samples(&self) -> &[Result<OutletSample, ReadError>] {
         &self.samples
     }
@@ -143,7 +159,9 @@ impl OutletRunner {
             self.controllers.iter_mut().zip(&self.samples).enumerate()
         {
             let was_faulted = controller.has_fault();
+            let progress = &mut self.progress[index];
             if let Err(error) = sample {
+                progress.iter_mut().for_each(MeterProgress::invalidate);
                 warn!(
                     channel = index,
                     error = format_args!("{error:#}"),
@@ -155,6 +173,8 @@ impl OutletRunner {
                 ) {
                     controller.trip(now, format!("outlet sensor read failed: {error:#}"));
                 }
+            } else if let Ok(sample) = sample {
+                observe_meters(progress, sample);
             }
             controller.step(
                 now,
@@ -166,10 +186,10 @@ impl OutletRunner {
                 if let Ok(sample) = sample {
                     trace.sample(outlet, step, sample, &[])?;
                 }
-                check(controller, sample)?;
                 if !was_faulted && let OutletState::Faulted { reason, .. } = controller.state() {
                     trace.event(outlet, step, Event::Trip, reason)?;
                 }
+                check(controller, sample)?;
             }
         }
         self.apply_demands(trace, step).await
@@ -231,76 +251,6 @@ impl OutletRunner {
         Ok(())
     }
 
-    async fn shutdown(&mut self) -> Result<()> {
-        let now = Instant::now();
-        for controller in &mut self.controllers {
-            controller.stop(now);
-        }
-        for (index, controller) in self.controllers.iter_mut().enumerate() {
-            if let Err(error) = self.io.write_valves(index, controller.demand()).await {
-                controller.trip(
-                    now,
-                    format!("orderly shutdown valve write failed: {error:#}"),
-                );
-            }
-        }
-        let deadline = tokio::time::Instant::now() + SHUTDOWN_TIMEOUT;
-        while tokio::time::Instant::now() < deadline {
-            self.samples = self.io.read_all().await;
-            let stopped = !self.samples.is_empty()
-                && self.samples.iter().all(|sample| {
-                    sample
-                        .as_ref()
-                        .is_ok_and(|sample| sample.reading.total_flow_lpm() <= STOPPED_FLOW_LPM)
-                });
-            for (index, (controller, sample)) in
-                self.controllers.iter_mut().zip(&self.samples).enumerate()
-            {
-                if let Err(error) = sample {
-                    warn!(
-                        channel = index,
-                        error = format_args!("{error:#}"),
-                        "could not verify outlet flow during shutdown"
-                    );
-                }
-                controller.step(
-                    Instant::now(),
-                    self.supply,
-                    sample.as_ref().ok().map(|sample| sample.reading),
-                );
-            }
-            self.apply_demands::<std::fs::File>(None, "").await?;
-            if stopped {
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let now = Instant::now();
-        for controller in &mut self.controllers {
-            if !controller.has_fault() {
-                controller.trip(now, "shutdown ended before zero flow was verified");
-            }
-        }
-        anyhow::bail!("shutdown completed without confirmed zero flow");
-    }
-
-    async fn emergency_close(&mut self) -> Result<()> {
-        let now = Instant::now();
-        let mut failed = Vec::new();
-        for (index, controller) in self.controllers.iter_mut().enumerate() {
-            controller.trip(now, "service aborted; emergency closure requested");
-            if let Err(error) = self.io.write_valves(index, ValveDemand::default()).await {
-                failed.push(format!("{}: {error:#}", controller.config().id));
-            }
-        }
-        anyhow::ensure!(
-            failed.is_empty(),
-            "zero target writes failed: {}",
-            failed.join("; ")
-        );
-        Ok(())
-    }
-
     pub async fn finish<W: Write>(
         &mut self,
         mut trace: Option<&mut Trace<W>>,
@@ -310,32 +260,50 @@ impl OutletRunner {
             Some(trace) => trace.event("", "", Event::Closing, "service shutting down"),
             None => Ok(()),
         });
-        let closure = if result.is_ok() {
-            self.shutdown().await
-        } else {
-            self.emergency_close().await
-        };
-        let trace_result = if let Some(trace) = trace {
-            let (event, detail) = match (&result, &closure) {
-                (_, Err(error)) => (Event::ClosureUnverified, format!("{error:#}")),
-                (Err(error), _) => (
-                    Event::ClosureUnverified,
-                    format!("emergency zero targets sent; stopped flow not confirmed: {error:#}"),
+        let closures = join_all(
+            self.progress
+                .iter()
+                .enumerate()
+                .map(|(index, progress)| self.io.close_outlet(index, progress, SHUTDOWN_TIMEOUT)),
+        )
+        .await;
+        let mut trace_result = Ok(());
+        let mut failures = Vec::new();
+        for (controller, closure) in self.controllers.iter_mut().zip(closures) {
+            let (event, detail) = match closure {
+                Ok(()) => (
+                    Event::ClosedVerified,
+                    "feedback closed, flow stopped, volume stationary".to_owned(),
                 ),
-                (Ok(()), Ok(())) => (
-                    Event::FlowUnverified,
-                    "shutdown meters report stopped; this is not proof of closure".to_owned(),
-                ),
+                Err(error)
+                    if matches!(
+                        error.downcast_ref::<CloseError>(),
+                        Some(CloseError::FlowUnverified(_))
+                    ) =>
+                {
+                    warn!(outlet = %controller.config().id, error = format_args!("{error:#}"), "shutdown flow is unverified");
+                    (Event::FlowUnverified, format!("{error:#}"))
+                }
+                Err(error) => {
+                    let detail = format!("{error:#}");
+                    failures.push(format!("{}: {detail}", controller.config().id));
+                    controller.trip(Instant::now(), format!("shutdown closure failed: {detail}"));
+                    (Event::ClosureUnverified, detail)
+                }
             };
-            trace.event("", "", event, &detail)
-        } else {
-            Ok(())
-        };
-        let result = match (result, closure) {
-            (Err(error), Err(close)) => {
-                Err(error.context(format!("emergency closure also failed: {close:#}")))
+            if let Some(trace) = trace.as_deref_mut() {
+                trace_result =
+                    trace_result.and(trace.event(&controller.config().id, "", event, &detail));
             }
-            (result, closure) => result.and(closure),
+        }
+        let result = if failures.is_empty() {
+            result
+        } else {
+            let detail = format!("shutdown closure unverified: {}", failures.join("; "));
+            match result {
+                Ok(()) => Err(anyhow::anyhow!(detail)),
+                Err(error) => Err(error.context(detail)),
+            }
         };
         match (result, trace_result) {
             (Err(error), Err(trace)) => {
@@ -343,6 +311,42 @@ impl OutletRunner {
             }
             (result, trace) => result.and(trace),
         }
+    }
+}
+
+fn observe_meters(progress: &mut [MeterProgress; 2], sample: &OutletSample) {
+    use plestev_devices::a20::{DEAD_BAND, FULL_SCALE};
+
+    let mut observe = |index: usize,
+                       valve: plestev_devices::a20::Status,
+                       meter: crate::modbus::TimedMeterReading| {
+        let commanded_open = (DEAD_BAND + 1..=FULL_SCALE).contains(&valve.target)
+            && valve.feedback > DEAD_BAND as i16;
+        if progress[index]
+            .observe(meter.snapshot, commanded_open)
+            .is_err()
+        {
+            warn!(
+                unit = meter.snapshot.address,
+                "meter clock or volume moved backwards; stopped flow cannot be verified"
+            );
+        }
+    };
+    match (sample.valves, sample.meters) {
+        (
+            ValveFeedback::Mixing { hot, cold, .. },
+            MeterFeedback::Mixing {
+                hot: hot_meter,
+                cold: cold_meter,
+            },
+        ) => {
+            observe(0, hot, hot_meter);
+            observe(1, cold, cold_meter);
+        }
+        (ValveFeedback::Clean { valve }, MeterFeedback::Clean { meter }) => {
+            observe(0, valve, meter)
+        }
+        _ => unreachable!("outlet sample valve and meter layouts match"),
     }
 }
 
@@ -363,13 +367,7 @@ mod tests {
     }
 
     fn start(runner: &mut OutletRunner, index: usize) {
-        let reading = runner.reading(index).unwrap();
-        let supply = runner.supply().unwrap_or_default();
-        runner
-            .controller(index)
-            .unwrap()
-            .start(Instant::now(), true, supply, reading)
-            .unwrap();
+        runner.start_outlet(index, Instant::now(), true).unwrap();
     }
 
     #[tokio::test]
@@ -469,5 +467,20 @@ mod tests {
             panic!("expected mixing feedback");
         };
         assert_eq!((hot.target, cold.target), (0, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_from_idle_installs_zero_but_does_not_claim_flow_proof() {
+        let config = config();
+        let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+            .await
+            .unwrap();
+        let mut runner = OutletRunner::start(&config, adapter, &HashMap::new()).await;
+        let mut bytes = Vec::new();
+        let mut trace = Trace::new(&mut bytes).unwrap();
+        runner.finish(Some(&mut trace), Ok(())).await.unwrap();
+        let trace = String::from_utf8(bytes).unwrap();
+        assert!(trace.contains(",flow_unverified,"));
+        assert!(!trace.contains(",closed_verified,"));
     }
 }

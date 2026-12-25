@@ -34,6 +34,12 @@ enum Reliability {
 }
 
 impl MeterProgress {
+    pub(crate) fn invalidate(&mut self) {
+        self.reliability = Reliability::Failed;
+        self.previous = None;
+        self.growth_due = None;
+    }
+
     pub(crate) fn last_proven(&self) -> Option<k24::Snapshot> {
         self.previous.filter(|_| self.can_verify_stopped_flow())
     }
@@ -49,27 +55,41 @@ impl MeterProgress {
         meter: k24::Snapshot,
         now: Instant,
     ) -> Result<()> {
+        let grew = self
+            .observe(meter, opening_percent >= FLOW_BY_PERCENT)
+            .map_err(|()| MeterReset { unit })?;
+        if opening_percent < FLOW_BY_PERCENT {
+            self.growth_due = None;
+        } else {
+            let due = self.growth_due.get_or_insert(now + PROGRESS_TIMEOUT);
+            if grew {
+                *due = now + PROGRESS_TIMEOUT;
+            } else if now >= *due {
+                self.invalidate();
+                bail!(MeterStopped(unit));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        meter: k24::Snapshot,
+        commanded_open: bool,
+    ) -> Result<bool, ()> {
         let previous = self.previous.replace(meter);
         if previous.is_some_and(|previous| {
             meter.measured_liters < previous.measured_liters
                 || meter.total_liters < previous.total_liters
                 || meter.timestamp < previous.timestamp
         }) {
-            self.reliability = Reliability::Failed;
-            bail!(MeterReset { unit });
+            self.invalidate();
+            return Err(());
         }
-        if opening_percent < FLOW_BY_PERCENT {
-            self.growth_due = None;
-        } else {
-            let due = self.growth_due.get_or_insert(now + PROGRESS_TIMEOUT);
-            if previous.is_some_and(|previous| meter.measured_liters > previous.measured_liters) {
-                *due = now + PROGRESS_TIMEOUT;
-                self.reliability = Reliability::Proven;
-            } else if now >= *due {
-                self.reliability = Reliability::Failed;
-                bail!(MeterStopped(unit));
-            }
+        let grew = previous.is_some_and(|before| meter.measured_liters > before.measured_liters);
+        if grew && commanded_open {
+            self.reliability = Reliability::Proven;
         }
-        Ok(())
+        Ok(grew)
     }
 }

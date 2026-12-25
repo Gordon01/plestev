@@ -19,7 +19,7 @@ pub(crate) enum CloseError {
 #[derive(Clone, Copy)]
 pub(crate) struct CloseBranch {
     pub valve: DeviceHandle,
-    pub meter: DeviceHandle,
+    pub meter: Option<DeviceHandle>,
     pub last_proven: Option<k24::Snapshot>,
 }
 
@@ -102,9 +102,14 @@ async fn close<const N: usize>(
         if valves_closed {
             let mut all_stopped = true;
             for (index, branch) in branches.iter().enumerate() {
-                let unit = branch.meter.unit();
-                let (meter, _) = branch
-                    .meter
+                let device = branch.meter.with_context(|| {
+                    format!(
+                        "valve {} has no meter to verify stopped flow",
+                        branch.valve.unit()
+                    )
+                })?;
+                let unit = device.unit();
+                let (meter, _) = device
                     .read_meter(installation)
                     .await
                     .with_context(|| format!("could not verify stopped flow on K24 unit {unit}"))?;
@@ -120,8 +125,10 @@ async fn close<const N: usize>(
                 all_stopped &= confirmation[index].observe(meter);
             }
             if all_stopped {
-                if let Some(index) = reliable.iter().position(|proven| !proven) {
-                    return Err(CloseError::FlowUnverified(branches[index].meter.unit()).into());
+                for (branch, proven) in branches.iter().zip(reliable) {
+                    if !proven && let Some(meter) = branch.meter {
+                        return Err(CloseError::FlowUnverified(meter.unit()).into());
+                    }
                 }
                 return Ok(());
             }

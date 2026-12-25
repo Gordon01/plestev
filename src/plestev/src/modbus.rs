@@ -11,9 +11,10 @@ use tokio_modbus::{
 };
 
 use crate::config::{OutletKind, ServiceConfig};
-use crate::controller::{OutletReading, ValveDemand};
+use crate::controller::{OutletReading, ValveClosure, ValveDemand};
 use crate::device_io::{
     BranchHandle, CloseBranch, DeviceHandle, MixingHandle, MixingSample, close_and_verify,
+    valve_reports_closed,
 };
 use crate::installation::{Installation, Mode};
 use crate::meter_progress::MeterProgress;
@@ -372,6 +373,11 @@ impl From<MixingSample> for OutletSample {
                     probe_at,
                 ],
         } = sample;
+        let valves = ValveFeedback::Mixing {
+            hot: hot_valve,
+            cold: cold_valve,
+            received_at: [hot_valve_at, cold_valve_at],
+        };
         Self {
             reading: OutletReading {
                 hot_flow_lpm: hot.flow_lpm,
@@ -380,12 +386,9 @@ impl From<MixingSample> for OutletSample {
                 clean_flow_lpm: None,
                 hot_measured_liters: Some(hot.measured_liters),
                 cold_measured_liters: Some(cold.measured_liters),
+                valve_closure: valves.closure(),
             },
-            valves: ValveFeedback::Mixing {
-                hot: hot_valve,
-                cold: cold_valve,
-                received_at: [hot_valve_at, cold_valve_at],
-            },
+            valves,
             meters: MeterFeedback::Mixing {
                 hot: TimedMeterReading {
                     snapshot: hot,
@@ -414,6 +417,16 @@ pub enum ValveFeedback {
 }
 
 impl ValveFeedback {
+    fn closure(self) -> ValveClosure {
+        if self.statuses().all(valve_reports_closed) {
+            ValveClosure::AllClosed
+        } else if matches!(self, Self::Mixing { hot, .. } if valve_reports_closed(hot)) {
+            ValveClosure::HotClosed
+        } else {
+            ValveClosure::NotConfirmed
+        }
+    }
+
     pub(crate) fn statuses(self) -> impl Iterator<Item = a20::Status> {
         match self {
             Self::Clean { valve } => [Some(valve), None],
@@ -503,6 +516,9 @@ impl ModbusAdapter {
                             .as_ref()
                             .context("branch has no configured flowmeter")?;
                         let (meter, received_at) = meter.read_meter(installation).await?;
+                        let valves = ValveFeedback::Clean {
+                            valve: valve_status,
+                        };
                         Ok(OutletSample {
                             reading: OutletReading {
                                 hot_flow_lpm: 0.0,
@@ -511,10 +527,9 @@ impl ModbusAdapter {
                                 clean_flow_lpm: Some(meter.flow_lpm),
                                 hot_measured_liters: None,
                                 cold_measured_liters: None,
+                                valve_closure: valves.closure(),
                             },
-                            valves: ValveFeedback::Clean {
-                                valve: valve_status,
-                            },
+                            valves,
                             meters: MeterFeedback::Clean {
                                 meter: TimedMeterReading {
                                     snapshot: meter,
@@ -677,12 +692,19 @@ impl ModbusAdapter {
                     .context("hot valve demand exceeds 1000 per mille")?;
                 let cold = a20::encode_per_mille(demand.cold_per_mille)
                     .context("cold valve demand exceeds 1000 per mille")?;
-                let hot = outlet
-                    .hot
-                    .valve()
-                    .reconcile_target(installation, hot_status, hot, hot_resends)
-                    .await
-                    .context("reconcile hot valve target")?;
+                let hot_valve = outlet.hot.valve();
+                let hot = if hot == 0 && hot_status.target == a20::UNSET_TARGET {
+                    hot_valve
+                        .resend(installation, hot, hot_resends)
+                        .await
+                        .context("re-send zero target to hot valve")?;
+                    TargetOutcome::ResentAfterRestart
+                } else {
+                    hot_valve
+                        .reconcile_target(installation, hot_status, hot, hot_resends)
+                        .await
+                        .context("reconcile hot valve target")?
+                };
                 let cold = outlet
                     .cold
                     .valve()
@@ -885,9 +907,26 @@ mod tests {
                 ..
             }
         ));
+        let cold_only = ValveDemand {
+            cold_per_mille: demand.cold_per_mille,
+            ..ValveDemand::default()
+        };
         assert_eq!(
             adapter
-                .apply_valves(0, ValveDemand::default(), Some(initial))
+                .apply_valves(0, cold_only, Some(initial))
+                .await
+                .unwrap(),
+            [
+                TargetOutcome::ResentAfterRestart,
+                TargetOutcome::ResentAfterRestart
+            ]
+        );
+        let cold_only = adapter.read_all().await;
+        let cold_only = cold_only[0].as_ref().unwrap();
+        assert_eq!(cold_only.reading.valve_closure, ValveClosure::HotClosed);
+        assert_eq!(
+            adapter
+                .apply_valves(0, ValveDemand::default(), Some(cold_only))
                 .await
                 .unwrap(),
             [TargetOutcome::Written, TargetOutcome::Written]

@@ -57,7 +57,9 @@ matters and what it is waiting for.
   Have the installation and proposed failure policy reviewed separately
   before any live trial.
 - **Regulation and shutdown.** Rehearse changing supply at bench cadence,
-  including stable temperature and flow targets, verified closure through the
-  shared I/O, and Home Assistant command and fault recovery. The valve ignores
+  including stable temperature and flow targets. Normal stop now waits for
+  valve readback as well as meter-reported stopped flow; carry reliable
+  measured-volume evidence into stop and fault telemetry, and rehearse
+  Home Assistant commands and fault recovery. The valve ignores
   corrections of about 1.1 % or less and restarts at many reversals; nominal
   simulation does not establish physical control limits.

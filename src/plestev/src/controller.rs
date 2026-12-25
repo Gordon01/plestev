@@ -63,6 +63,15 @@ pub struct OutletReading {
     pub clean_flow_lpm: Option<f64>,
     pub hot_measured_liters: Option<f64>,
     pub cold_measured_liters: Option<f64>,
+    pub valve_closure: ValveClosure,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ValveClosure {
+    #[default]
+    NotConfirmed,
+    HotClosed,
+    AllClosed,
 }
 
 impl OutletReading {
@@ -516,19 +525,26 @@ impl OutletController {
         if matches!(self.state, OutletState::Stopping) {
             if self.target_temperature_c.is_some() {
                 self.demand.hot_per_mille = 0;
-                if reading.hot_flow_lpm <= MIN_STOPPED_FLOW_LPM {
+                if reading.valve_closure != ValveClosure::NotConfirmed
+                    && reading.hot_flow_lpm <= MIN_STOPPED_FLOW_LPM
+                {
                     self.demand.cold_per_mille = 0;
                 }
             } else {
                 self.demand.clean_per_mille = 0;
             }
-            if reading.total_flow_lpm() <= MIN_STOPPED_FLOW_LPM {
+            if reading.valve_closure == ValveClosure::AllClosed
+                && reading.total_flow_lpm() <= MIN_STOPPED_FLOW_LPM
+            {
                 self.state = OutletState::Off;
                 self.stopped_flow_verified = true;
                 self.state_since = now;
                 self.deadline = None;
             } else if now.duration_since(self.state_since) >= STOP_TIMEOUT {
-                self.trip(now, "flow did not stop after valves were commanded closed");
+                self.trip(
+                    now,
+                    "closed valve feedback or stopped flow was not confirmed",
+                );
             }
         }
     }
@@ -696,6 +712,7 @@ mod tests {
             clean_flow_lpm: None,
             hot_measured_liters: Some(cold_measured_liters),
             cold_measured_liters: Some(cold_measured_liters),
+            valve_closure: ValveClosure::NotConfirmed,
         }
     }
 
@@ -813,6 +830,7 @@ mod tests {
                 clean_flow_lpm: None,
                 hot_measured_liters: Some(1.01),
                 cold_measured_liters: Some(1.02),
+                valve_closure: ValveClosure::NotConfirmed,
             }),
         );
         assert!(!controller.has_fault());
@@ -827,6 +845,7 @@ mod tests {
                 clean_flow_lpm: None,
                 hot_measured_liters: Some(1.01),
                 cold_measured_liters: Some(1.02),
+                valve_closure: ValveClosure::NotConfirmed,
             }),
         );
         assert!(controller.has_fault());
@@ -963,7 +982,7 @@ mod tests {
     }
 
     #[test]
-    fn normal_stop_closes_hot_before_cold() {
+    fn normal_stop_waits_for_hot_valve_readback_even_if_both_meters_read_zero() {
         let now = Instant::now();
         let mut controller = OutletController::new(config(), now, None);
         controller
@@ -1003,19 +1022,40 @@ mod tests {
         controller.step(
             now + Duration::from_millis(400),
             Some(supply()),
+            Some(mixing_reading(0.0, 0.0, 30.0, 0.02)),
+        );
+        assert_eq!(controller.state_name(), "stopping");
+        assert_eq!(controller.demand().cold_per_mille, cold_demand);
+
+        controller.step(
+            now + Duration::from_millis(500),
+            Some(supply()),
             Some(OutletReading {
                 cold_flow_lpm: 3.0,
                 mixed_temperature_c: Some(12.0),
                 hot_measured_liters: Some(0.02),
                 cold_measured_liters: Some(0.03),
-                ..OutletReading::default()
+                valve_closure: ValveClosure::HotClosed,
+                ..Default::default()
             }),
         );
         assert_eq!(controller.demand(), ValveDemand::closed());
         controller.step(
-            now + Duration::from_millis(500),
+            now + Duration::from_millis(600),
             Some(supply()),
-            Some(mixing_reading(0.0, 0.0, 12.0, 0.03)),
+            Some(OutletReading {
+                valve_closure: ValveClosure::HotClosed,
+                ..mixing_reading(0.0, 0.0, 12.0, 0.03)
+            }),
+        );
+        assert_eq!(controller.state_name(), "stopping");
+        controller.step(
+            now + Duration::from_millis(700),
+            Some(supply()),
+            Some(OutletReading {
+                valve_closure: ValveClosure::AllClosed,
+                ..mixing_reading(0.0, 0.0, 12.0, 0.03)
+            }),
         );
         assert_eq!(controller.state_name(), "off");
     }

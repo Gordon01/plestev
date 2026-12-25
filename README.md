@@ -67,7 +67,10 @@ running. A mixing outlet still proves cold flow before opening hot and
 monitors both branch meters while regulating. A valve error faults the
 outlet. Start and explicit fault reset require the valves to report zero
 targets, closed feedback, and no errors. Recovery never restarts the outlet
-automatically. The `sensor_status` and `closure` MQTT entities distinguish
+automatically. On a normal mixing stop, the cold valve stays open until the
+hot valve reports closed and the hot meter reports stopped flow. The outlet
+does not report `off` until both valves report closed and the meters report
+stopped flow. The `sensor_status` and `closure` MQTT entities distinguish
 unavailable sensors and meter-reported stopped flow from verified physical
 closure.
 

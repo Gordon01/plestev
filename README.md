@@ -167,6 +167,16 @@ same outlet. A Modbus transaction already in flight is not cancelled. If a trace
 write fails, the runner stops and sends emergency zero targets. Drop `--simulate`
 to control the bench hardware.
 
+`closing_edge_candidate` is an observation from a normal Stop, not a valve
+command. It records the valve unit, the highest feedback sampled after the
+last meter volume increase (`tail_feedback`, signed raw counts), and a
+candidate with three percentage points subtracted (`candidate_per_mille`).
+The event requires confirmed zero closure, a ticking meter clock, and at
+least five seconds with neither volume counter increasing. A zero candidate
+means the pass did not support a positive position. These readings are taken
+while closing, not at a fixed opening; they do not prove a seal. The service
+still writes zero and does not use these observations for control.
+
 Or in VS Code, install CodeLLDB, open the workspace with Cargo from
 `nix develop` on `PATH` (for example, run `code .` from that shell), and
 select **Plestev simulator (Mac, WSL MQTT)**. Run only one copy at a time:

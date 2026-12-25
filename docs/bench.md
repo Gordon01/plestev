@@ -117,6 +117,13 @@ settled hold. This supports 5% as a cold-branch test candidate under these
 conditions, not an operating setting. Repeat the catch with a recorded
 detection limit, and verify the hot branch separately.
 
+Replaying three normal Stops from live service traces gave hot/cold
+`closing_edge_candidate` pairs of 13.8% / 9.2%, 9.2% / 0%, and 6.3% / 2.9%
+after the margin. Each had at least five seconds of flat counters while
+closing to zero or once closed. These moving observations do not verify
+stopped flow at the candidate positions. The service still targets zero and
+does not persist or apply the candidates.
+
 ### Before a live run
 
 The [bench valve](a20/README.md#bench-behaviour) has no working communication-loss

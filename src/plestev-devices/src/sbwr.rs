@@ -8,8 +8,11 @@
 //! - It serves only `0x0000-0x000f`. A read reaching past that, including the sheet's parity
 //!   register `0x0025`, gets [`Exception::IllegalDataValue`], and function 04 gets
 //!   [`Exception::IllegalFunction`].
-//! - The meanings of `0x0006`, `0x0007` and `0x0009-0x000b` are unknown; `0x0007` and `0x0009`
-//!   rise with temperature. They are kept raw.
+//! - The sensor is a Pt1000 element. [`reg::NOMINAL_RESISTANCE`] reads 1000 Ω,
+//!   [`reg::RESISTANCE`] the element's resistance in whole ohms, truncated, and
+//!   [`reg::RESISTANCE_COUNTS`] the resistance times [`reg::COUNTS_PER_KILOHM`]` / 1000`, 4.923
+//!   counts per ohm. The temperature follows from the resistance by the IEC 60751 curve, within
+//!   one 0.1 °C step. `0x000b` reads a constant 6816 of unknown meaning.
 //!
 //! Address and baud writes follow the sheet and have not been tried on the probe: function 06
 //! only, and the reply comes at the old address and baud rate.
@@ -25,6 +28,13 @@ pub mod reg {
     /// Decimal places of the temperature; see [`super::TEMPERATURE_DECIMALS`].
     pub const DECIMALS: usize = 0x03;
     pub const TEMPERATURE: usize = 0x04;
+    /// The element's resistance at 0 °C in ohms.
+    pub const NOMINAL_RESISTANCE: usize = 0x06;
+    /// The element's resistance in whole ohms, truncated.
+    pub const RESISTANCE: usize = 0x07;
+    /// The element's resistance in counts of [`COUNTS_PER_KILOHM`]` / 1000` per ohm.
+    pub const RESISTANCE_COUNTS: usize = 0x09;
+    pub const COUNTS_PER_KILOHM: usize = 0x0a;
     pub const COUNT: usize = 0x10;
 }
 
@@ -144,8 +154,16 @@ const BENCH_REGISTERS: [u16; reg::COUNT] = [
     30, 3, 0, 1, 265, 0, 1000, 1103, 0, 5431, 4923, 6816, 0, 0, 0, 0,
 ];
 
-/// A probe that answers like the bench probe. Its unknown registers keep the bench probe's
-/// values at 26.5 °C whatever the temperature.
+/// Resistance in ohms of the probe's Pt1000 element at a temperature, by the IEC 60751 curve
+/// above 0 °C.
+fn element_ohms(temperature_c: f64) -> f64 {
+    const A: f64 = 3.9083e-3;
+    const B: f64 = -5.775e-7;
+    1000.0 * (1.0 + A * temperature_c + B * temperature_c * temperature_c)
+}
+
+/// A probe that answers like the bench probe, with its resistance registers following the
+/// temperature.
 #[derive(Clone, Copy, Debug)]
 pub struct SbwrProbe {
     registers: [u16; reg::COUNT],
@@ -163,6 +181,11 @@ impl SbwrProbe {
             .round()
             .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
         self.registers[reg::TEMPERATURE] = counts as u16;
+        let ohms = element_ohms(temperature_c).clamp(0.0, f64::from(u16::MAX));
+        let counts_per_ohm = f64::from(self.registers[reg::COUNTS_PER_KILOHM]) / 1000.0;
+        self.registers[reg::RESISTANCE] = ohms as u16;
+        self.registers[reg::RESISTANCE_COUNTS] =
+            (ohms * counts_per_ohm).round().min(f64::from(u16::MAX)) as u16;
     }
 }
 
@@ -232,6 +255,26 @@ mod tests {
             Ok(vec![0xffd3])
         );
         assert_eq!(snapshot(&probe).temperature_c, -4.5);
+    }
+
+    #[test]
+    fn resistance_registers_follow_the_temperature_like_the_bench_probe() {
+        let mut probe = probe();
+        // Registers read together from the bench probe.
+        for (temperature_c, ohms, counts) in [(26.5, 1103, 5431), (51.7, 1200, 5910)] {
+            probe.set_temperature_c(temperature_c);
+            let registers = snapshot(&probe).registers;
+            assert_eq!(
+                (
+                    registers[reg::NOMINAL_RESISTANCE],
+                    registers[reg::RESISTANCE],
+                    registers[reg::RESISTANCE_COUNTS],
+                    registers[reg::COUNTS_PER_KILOHM]
+                ),
+                (1000, ohms, counts, 4923),
+                "{temperature_c} °C"
+            );
+        }
     }
 
     #[test]

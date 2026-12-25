@@ -30,11 +30,11 @@ probe actually does. Where they disagree, follow the probe.
 | `0x0003` | Pressure decimal places, 0–4 | 1, matching `0x0004` |
 | `0x0004` | Pressure | Temperature in 0.1 °C |
 | `0x0005` | Pressure (listed twice); temperature in the sheet's example | 0 |
-| `0x0006` | Temperature unit: 11 = °C, 12 = °F | 1000, constant |
-| `0x0007` | Temperature decimal places, 0–4 | 1099–1123, rises with temperature |
+| `0x0006` | Temperature unit: 11 = °C, 12 = °F | 1000, constant: the element's resistance in ohms at 0 °C |
+| `0x0007` | Temperature decimal places, 0–4 | The element's resistance in whole ohms, truncated |
 | `0x0008` | Not listed | 0 |
-| `0x0009` | Not listed | 5414–5532, rises with temperature |
-| `0x000a` | Not listed | 4923, constant |
+| `0x0009` | Not listed | The element's resistance times `0x000a` / 1000, rounded |
+| `0x000a` | Not listed | 4923, constant: counts of `0x0009` per kilohm |
 | `0x000b` | Not listed | 6816, constant |
 | `0x000c-0x000f` | Not listed | 0 |
 | `0x0025` | Parity: 0 = none, 1 = odd, 2 = even | Not served |
@@ -63,17 +63,34 @@ It was checked dry, in air, on 24 December 2026:
   was released, it cooled to 29.3 °C over the next two minutes. `0x0007` and
   `0x0009` followed it, and the other registers did not change.
 - `0x0006` and `0x0007` do not hold the unit and decimal codes the sheet
-  lists. The meaning of `0x0007`, `0x0009`, `0x000a` and `0x000b` is
-  unknown.
+  lists. The wet runs below showed what they and `0x0009` hold. The meaning
+  of `0x000b` is unknown.
+
+## Wet behaviour
+
+The [mixing runs](../mixing/README.md#results) of 25 December 2026 read the
+probe 1,224 times between 19 and 53 °C, with water flowing past it and
+standing:
+
+- The sensor is a Pt1000 element. `0x0006` reads its resistance at 0 °C,
+  1000 Ω. `0x0007` is its resistance in whole ohms, truncated, and `0x0009`
+  is its resistance times 4.923, the constant in `0x000a` divided by 1000,
+  rounded. The temperature in `0x0004` follows from the resistance by the
+  IEC 60751 curve, R = 1000 (1 + 3.9083 × 10⁻³ T − 5.775 × 10⁻⁷ T²),
+  within one 0.1 °C step. Only `0x0004`, `0x0007` and `0x0009` changed.
+- The probe follows the water as a first-order lag with a time constant of
+  about 11 s, whatever the flow from 2.7 to 12 L/min. It reaches 95 % of a
+  step after about 33 s.
 
 ## Plestev support
 
 `plestev-devices` models the probe in `sbwr`: the register map as the bench
 probe serves it, a decoder that reads the temperature only under one decimal
-place, and a simulated probe with the bench probe's exceptions. The simulator
-serves the configured probe, currently with fixed values for registers whose
-meaning is unknown. `plestev probe --temperature 30` decodes every register,
-naming the known ones and printing the rest raw. The
+place, and a simulated probe with the bench probe's exceptions and
+resistance registers. The simulator serves the configured probe and gives it
+the measured [mixing and lag](../mixing/README.md#results).
+`plestev probe --temperature 30` decodes every register, naming the known
+ones and printing the rest raw. The
 [installation inventory](../../config.toml) records unit 30 as
 `shower-mixed-temperature`, the shower's mixed-water probe. The service
 still reads mixed-water temperature from the loopback simulator.

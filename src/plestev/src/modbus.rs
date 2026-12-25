@@ -11,7 +11,7 @@ use tokio_modbus::{
 
 use crate::config::{OutletKind, ServiceConfig};
 use crate::controller::{OutletReading, ValveDemand};
-use crate::device_io::{BranchHandle, DeviceHandle, ProbeHandle};
+use crate::device_io::{BranchHandle, DeviceHandle, MixingHandle, MixingSample};
 use crate::installation::{Installation, Mode};
 use plestev_devices::{
     RegisterRange, a20,
@@ -327,11 +327,7 @@ impl Bus {
 
 enum ChannelLayout {
     Mixing {
-        hot_valve: DeviceHandle,
-        cold_valve: DeviceHandle,
-        hot_meter: Option<DeviceHandle>,
-        cold_meter: Option<DeviceHandle>,
-        probe: ProbeHandle,
+        outlet: MixingHandle,
         hot_resends: Resends,
         cold_resends: Resends,
     },
@@ -404,19 +400,11 @@ impl ModbusAdapter {
             let layout = match &outlet.kind {
                 OutletKind::Mixing {
                     hot, cold, probe, ..
-                } => {
-                    let hot = BranchHandle::new(&installation, hot)?;
-                    let cold = BranchHandle::new(&installation, cold)?;
-                    ChannelLayout::Mixing {
-                        hot_valve: hot.valve(),
-                        cold_valve: cold.valve(),
-                        hot_meter: hot.meter(),
-                        cold_meter: cold.meter(),
-                        probe: ProbeHandle::new(&installation, probe)?,
-                        hot_resends: Resends::default(),
-                        cold_resends: Resends::default(),
-                    }
-                }
+                } => ChannelLayout::Mixing {
+                    outlet: MixingHandle::new(&installation, hot, cold, probe)?,
+                    hot_resends: Resends::default(),
+                    cold_resends: Resends::default(),
+                },
                 OutletKind::Clean { branch } => {
                     let branch = BranchHandle::new(&installation, branch)?;
                     ChannelLayout::Clean {
@@ -456,25 +444,15 @@ impl ModbusAdapter {
                 Option<sbwr::Snapshot>,
             )> = async {
                 match &outlet.channels {
-                    ChannelLayout::Mixing {
-                        hot_valve,
-                        cold_valve,
-                        hot_meter,
-                        cold_meter,
-                        probe,
-                        ..
-                    } => {
-                        let hot_status = hot_valve.read_valve(installation).await?;
-                        let cold_status = cold_valve.read_valve(installation).await?;
-                        let hot_meter = hot_meter
-                            .as_ref()
-                            .context("hot branch has no configured flowmeter")?;
-                        let cold_meter = cold_meter
-                            .as_ref()
-                            .context("cold branch has no configured flowmeter")?;
-                        let (hot, hot_received_at) = hot_meter.read_meter(installation).await?;
-                        let (cold, cold_received_at) = cold_meter.read_meter(installation).await?;
-                        let probe = probe.read(installation).await?;
+                    ChannelLayout::Mixing { outlet, .. } => {
+                        let MixingSample {
+                            hot_valve,
+                            cold_valve,
+                            hot_meter: hot,
+                            cold_meter: cold,
+                            probe,
+                            received_at: [_, _, hot_received_at, cold_received_at, _],
+                        } = outlet.sample(installation, false).await?;
                         Ok((
                             OutletReading {
                                 hot_flow_lpm: hot.flow_lpm,
@@ -485,8 +463,8 @@ impl ModbusAdapter {
                                 cold_measured_liters: Some(cold.measured_liters),
                             },
                             ValveFeedback::Mixing {
-                                hot: hot_status,
-                                cold: cold_status,
+                                hot: hot_valve,
+                                cold: cold_valve,
                             },
                             MeterFeedback::Mixing {
                                 hot: TimedMeterReading {
@@ -548,7 +526,7 @@ impl ModbusAdapter {
         samples
     }
 
-    pub async fn write_valves(&mut self, index: usize, demand: ValveDemand) -> Result<()> {
+    pub async fn write_valves(&self, index: usize, demand: ValveDemand) -> Result<()> {
         let layout = self
             .outlets
             .get(index)
@@ -557,23 +535,23 @@ impl ModbusAdapter {
             ChannelLayout::Clean { valve, .. } => {
                 let position = a20::encode_per_mille(demand.clean_per_mille)
                     .context("clean-water valve demand exceeds 1000 per mille")?;
-                valve.set_target(&mut self.installation, position).await
+                valve.set_target(&self.installation, position).await
             }
-            ChannelLayout::Mixing {
-                hot_valve,
-                cold_valve,
-                ..
-            } => {
+            ChannelLayout::Mixing { outlet, .. } => {
                 let hot = a20::encode_per_mille(demand.hot_per_mille)
                     .context("hot valve demand exceeds 1000 per mille")?;
                 let cold = a20::encode_per_mille(demand.cold_per_mille)
                     .context("cold valve demand exceeds 1000 per mille")?;
-                let hot_result = hot_valve.set_target(&mut self.installation, hot).await;
+                let hot_result = outlet.hot.valve().set_target(&self.installation, hot).await;
                 if hot_result.is_err() && (hot != 0 || cold != 0) {
                     return hot_result;
                 }
                 // A close request should reach the cold valve even if the hot valve didn't respond.
-                let cold_result = cold_valve.set_target(&mut self.installation, cold).await;
+                let cold_result = outlet
+                    .cold
+                    .valve()
+                    .set_target(&self.installation, cold)
+                    .await;
                 match (hot_result, cold_result) {
                     (Err(hot), Err(cold)) => {
                         Err(hot.context(format!("both valve writes failed; cold: {cold:#}")))
@@ -628,8 +606,7 @@ impl ModbusAdapter {
             }
             (
                 ChannelLayout::Mixing {
-                    hot_valve,
-                    cold_valve,
+                    outlet,
                     hot_resends,
                     cold_resends,
                     ..
@@ -643,11 +620,15 @@ impl ModbusAdapter {
                     .context("hot valve demand exceeds 1000 per mille")?;
                 let cold = a20::encode_per_mille(demand.cold_per_mille)
                     .context("cold valve demand exceeds 1000 per mille")?;
-                let hot = hot_valve
+                let hot = outlet
+                    .hot
+                    .valve()
                     .reconcile_target(installation, hot_status, hot, hot_resends)
                     .await
                     .context("reconcile hot valve target")?;
-                let cold = cold_valve
+                let cold = outlet
+                    .cold
+                    .valve()
                     .reconcile_target(installation, cold_status, cold, cold_resends)
                     .await
                     .context("reconcile cold valve target")?;

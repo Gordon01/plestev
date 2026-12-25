@@ -12,20 +12,20 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
-use plestev_devices::{a20, k24, sbwr};
+use plestev_devices::{a20, sbwr};
 use plestev_sim::Simulator;
-use tokio::time::{Instant, sleep, timeout, timeout_at};
+use tokio::time::{Instant, timeout_at};
 
-use super::{Buses, load_config};
+use super::load_config;
 use crate::{
     config::{OutletKind, ServiceConfig},
     device_io::{
-        CLOSED_FEEDBACK_TOLERANCE, CLOSED_FLOW_LPM, PREFLIGHT_IDLE_WAIT,
-        validate_branch_preflight_sample,
+        CloseBranch, CloseError, DeviceHandle, MeterRead, MixingHandle, MixingSample,
+        close_and_verify,
     },
     installation::{Installation, Mode},
     meter_progress::{FLOW_BY_PERCENT, MeterProgress, MeterReset, MeterStopped},
-    modbus::{Bus, IO_TIMEOUT, NoReply, Resends, TargetOutcome, Unanswered},
+    modbus::{IO_TIMEOUT, Resends, TargetOutcome},
 };
 
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
@@ -63,18 +63,10 @@ pub struct Args {
     max_seconds: Option<u32>,
 }
 
-#[derive(Clone)]
-struct Device {
-    unit: u8,
-    gateway: String,
-}
-
 struct Setup {
-    hot_valve: Device,
-    cold_valve: Device,
-    hot_meter: Device,
-    cold_meter: Device,
-    probe: Device,
+    hot: String,
+    cold: String,
+    probe: String,
     max_opening: u8,
     max_flow_lpm: f64,
     max_seconds: u32,
@@ -86,17 +78,8 @@ struct RunOutput {
 }
 
 struct Rig {
-    buses: Buses,
-    _simulator: Option<Simulator>,
-}
-
-struct Cycle {
-    hot_valve: a20::Status,
-    cold_valve: a20::Status,
-    hot_meter: k24::Snapshot,
-    cold_meter: k24::Snapshot,
-    probe: sbwr::Snapshot,
-    timings: [f64; 5],
+    installation: Installation,
+    outlet: MixingHandle,
 }
 
 impl Args {
@@ -117,23 +100,14 @@ impl Args {
         };
         let hot_branch = config.locate_branch(hot)?;
         let cold_branch = config.locate_branch(cold)?;
-        let hot_meter = hot_branch
+        hot_branch
             .flowmeter
             .as_ref()
             .with_context(|| format!("hot branch {hot} has no configured flowmeter"))?;
-        let cold_meter = cold_branch
+        cold_branch
             .flowmeter
             .as_ref()
             .with_context(|| format!("cold branch {cold} has no configured flowmeter"))?;
-        let probe = config.locate_probe(probe_id)?;
-        ensure!(
-            hot_branch.valve.endpoint == cold_branch.valve.endpoint,
-            "both mixing valves must share one gateway"
-        );
-        ensure!(
-            hot_meter.endpoint == cold_meter.endpoint && hot_meter.endpoint == probe.endpoint,
-            "both meters and the temperature probe must share one sensor gateway"
-        );
 
         let [Some(hot_flow), Some(cold_flow)] = [
             hot_branch.calibration_limits.max_flow_lpm,
@@ -157,26 +131,6 @@ impl Args {
         .flatten()
         .reduce(u8::min)
         .unwrap_or(100);
-        let hot_branch_inventory = config
-            .branches
-            .iter()
-            .find(|branch| branch.id == *hot)
-            .context("configured hot branch disappeared")?;
-        let cold_branch_inventory = config
-            .branches
-            .iter()
-            .find(|branch| branch.id == *cold)
-            .context("configured cold branch disappeared")?;
-        let hot_valve_id = &hot_branch_inventory.valve;
-        let cold_valve_id = &cold_branch_inventory.valve;
-        let hot_meter_id = hot_branch_inventory
-            .flowmeter
-            .as_deref()
-            .context("hot branch has no configured flowmeter")?;
-        let cold_meter_id = cold_branch_inventory
-            .flowmeter
-            .as_deref()
-            .context("cold branch has no configured flowmeter")?;
         let max_flow_lpm = self.max_flow_lpm.unwrap_or(configured_flow);
         ensure!(
             max_flow_lpm.is_finite() && max_flow_lpm > 0.0 && max_flow_lpm <= configured_flow,
@@ -209,56 +163,9 @@ impl Args {
 
         Ok((
             Setup {
-                hot_valve: Device {
-                    unit: hot_branch.valve.unit,
-                    gateway: config
-                        .valves
-                        .iter()
-                        .find(|valve| valve.id == *hot_valve_id)
-                        .context("configured hot valve disappeared")?
-                        .gateway
-                        .clone(),
-                },
-                cold_valve: Device {
-                    unit: cold_branch.valve.unit,
-                    gateway: config
-                        .valves
-                        .iter()
-                        .find(|valve| valve.id == *cold_valve_id)
-                        .context("configured cold valve disappeared")?
-                        .gateway
-                        .clone(),
-                },
-                hot_meter: Device {
-                    unit: hot_meter.unit,
-                    gateway: config
-                        .flowmeters
-                        .iter()
-                        .find(|meter| meter.id == *hot_meter_id)
-                        .context("configured hot flowmeter disappeared")?
-                        .gateway
-                        .clone(),
-                },
-                cold_meter: Device {
-                    unit: cold_meter.unit,
-                    gateway: config
-                        .flowmeters
-                        .iter()
-                        .find(|meter| meter.id == *cold_meter_id)
-                        .context("configured cold flowmeter disappeared")?
-                        .gateway
-                        .clone(),
-                },
-                probe: Device {
-                    unit: probe.unit,
-                    gateway: config
-                        .probes
-                        .iter()
-                        .find(|sensor| sensor.id == *probe_id)
-                        .context("configured temperature probe disappeared")?
-                        .gateway
-                        .clone(),
-                },
+                hot: hot.clone(),
+                cold: cold.clone(),
+                probe: probe_id.clone(),
                 max_opening: configured_opening,
                 max_flow_lpm,
                 max_seconds,
@@ -291,6 +198,8 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
         plan.total_seconds,
         output.csv_path.display()
     );
+    let rig = open_rig(&setup, config, installation_mode, None).await?;
+    let [hot_meter_device, cold_meter_device] = rig.meters()?;
     record_event(
         &mut file,
         0.0,
@@ -300,11 +209,11 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
             "simulated={}; outlet={}; valves={}/{}; meters={}/{}; probe={}; max_flow_lpm={:.2}; max_seconds={}; max_opening={}; flow_by_percent={}",
             args.simulate,
             args.outlet,
-            setup.hot_valve.unit,
-            setup.cold_valve.unit,
-            setup.hot_meter.unit,
-            setup.cold_meter.unit,
-            setup.probe.unit,
+            rig.outlet.hot.valve().unit(),
+            rig.outlet.cold.valve().unit(),
+            hot_meter_device.unit(),
+            cold_meter_device.unit(),
+            rig.outlet.probe.unit(),
             setup.max_flow_lpm,
             setup.max_seconds,
             setup.max_opening,
@@ -312,10 +221,9 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
         ),
     )?;
 
-    let mut rig = open_rig(&setup, config, installation_mode, None).await?;
     let started = Instant::now();
     if args.live
-        && let Err(error) = preflight(&mut rig.buses, &setup, &mut file, started).await
+        && let Err(error) = preflight(&rig, &mut file, started).await
     {
         record_event(
             &mut file,
@@ -328,8 +236,7 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
         return Err(error);
     }
     let deadline = started + Duration::from_secs(u64::from(setup.max_seconds));
-    let mut hot_meter = MeterProgress::default();
-    let mut cold_meter = MeterProgress::default();
+    let mut progress: [MeterProgress; 2] = Default::default();
     let result = tokio::select! {
         biased;
         signal = tokio::signal::ctrl_c() => {
@@ -341,13 +248,12 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
         run = timeout_at(
             deadline,
             run_plan(
-                &mut rig.buses,
-                &setup,
+                &rig,
+                setup.max_flow_lpm,
                 &plan,
                 &mut file,
                 started,
-                &mut hot_meter,
-                &mut cold_meter,
+                &mut progress,
             ),
         ) => {
             run.context("mix plan deadline reached").and_then(|result| result)
@@ -367,31 +273,16 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
             "could not record mix abort before closure"
         );
     }
-    let unreliable_meter = result
-        .as_ref()
-        .err()
-        .and_then(|error| {
-            error
-                .downcast_ref::<MeterStopped>()
-                .map(|stopped| stopped.0)
-                .or_else(|| error.downcast_ref::<MeterReset>().map(|reset| reset.unit))
-                .or_else(|| {
-                    error
-                        .downcast_ref::<NoReply>()
-                        .map(|reply| reply.unit)
-                        .filter(|unit| [setup.hot_meter.unit, setup.cold_meter.unit].contains(unit))
-                })
-        })
-        .or_else(|| (!hot_meter.can_verify_stopped_flow()).then_some(setup.hot_meter.unit))
-        .or_else(|| (!cold_meter.can_verify_stopped_flow()).then_some(setup.cold_meter.unit));
-    let close_result = timeout(
-        CLOSE_TIMEOUT,
-        close(&mut rig.buses, &setup, &mut file, started, unreliable_meter),
-    )
-    .await
-    .context("close timed out")
-    .and_then(|result| result)
-    .context("check the drain and isolate the supply if closure or flow is unverified");
+    let failed_meter = result.as_ref().err().and_then(|error| {
+        error
+            .downcast_ref::<MeterStopped>()
+            .map(|stopped| stopped.0)
+            .or_else(|| error.downcast_ref::<MeterReset>().map(|reset| reset.unit))
+            .or_else(|| error.downcast_ref::<MeterRead>().map(|read| read.0))
+    });
+    let close_result = close(&rig, &mut file, started, &progress, failed_meter)
+        .await
+        .context("check the drain and isolate the supply if closure or flow is unverified");
     match (result, close_result) {
         (Ok(()), Ok(())) => {
             println!("Both valves closed; stopped flow verified.");
@@ -416,13 +307,26 @@ async fn open_rig(
     } else {
         Installation::open_with_timeout(config, mode, IO_TIMEOUT).await?
     };
-    let valve_endpoint = installation.gateway_endpoint(&setup.hot_valve.gateway)?;
-    let sensor_endpoint = installation.gateway_endpoint(&setup.probe.gateway)?;
-    let buses = installation.into_bus_pair(&valve_endpoint, &sensor_endpoint)?;
+    let outlet = MixingHandle::new(&installation, &setup.hot, &setup.cold, &setup.probe)?;
     Ok(Rig {
-        buses: Buses::from_parts(buses.first, buses.second),
-        _simulator: buses.simulator,
+        installation,
+        outlet,
     })
+}
+
+impl Rig {
+    fn meters(&self) -> Result<[DeviceHandle; 2]> {
+        Ok([
+            self.outlet
+                .hot
+                .meter()
+                .context("hot branch needs a flowmeter")?,
+            self.outlet
+                .cold
+                .meter()
+                .context("cold branch needs a flowmeter")?,
+        ])
+    }
 }
 
 impl RunOutput {
@@ -488,102 +392,39 @@ fn record_event(
     Ok(())
 }
 
-async fn read_device<T>(
-    bus: &mut Bus,
-    unit: u8,
-    retry: bool,
-    read: impl AsyncFn(&mut Bus, u8) -> Result<T>,
-) -> Result<T> {
-    if !retry {
-        return read(bus, unit).await;
-    }
-    let mut unanswered = Unanswered::default();
-    loop {
-        if let Some(reply) = unanswered.tolerate(read(bus, unit).await)? {
-            return Ok(reply);
-        }
-    }
-}
-
-async fn read_cycle(
-    buses: &mut Buses,
-    setup: &Setup,
-    started: Instant,
-    retry: bool,
-) -> Result<Cycle> {
-    let valve_reads = async |bus: &mut Bus| {
-        let hot = read_device(bus, setup.hot_valve.unit, retry, Bus::read_valve).await?;
-        let hot_at = Instant::now();
-        let cold = read_device(bus, setup.cold_valve.unit, retry, Bus::read_valve).await?;
-        anyhow::Ok((hot, cold, hot_at, Instant::now()))
-    };
-    let sensor_reads = async |bus: &mut Bus| {
-        let (hot, hot_at) =
-            read_device(bus, setup.hot_meter.unit, retry, Bus::read_flowmeter_timed).await?;
-        let (cold, cold_at) =
-            read_device(bus, setup.cold_meter.unit, retry, Bus::read_flowmeter_timed).await?;
-        let probe = read_device(bus, setup.probe.unit, retry, Bus::read_probe_snapshot).await?;
-        anyhow::Ok((hot, cold, probe, hot_at, cold_at, Instant::now()))
-    };
-    let (
-        (hot_valve, cold_valve, hot_valve_at, cold_valve_at),
-        (hot_meter, cold_meter, probe, hot_meter_at, cold_meter_at, probe_at),
-    ) = match buses.separate() {
-        Some((valves, sensors)) => tokio::try_join!(valve_reads(valves), sensor_reads(sensors))?,
-        None => (
-            valve_reads(&mut buses.valve).await?,
-            sensor_reads(&mut buses.valve).await?,
-        ),
-    };
-    Ok(Cycle {
-        hot_valve,
-        cold_valve,
-        hot_meter,
-        cold_meter,
-        probe,
-        timings: [
-            hot_valve_at,
-            cold_valve_at,
-            hot_meter_at,
-            cold_meter_at,
-            probe_at,
-        ]
-        .map(|at| (at - started).as_secs_f64()),
-    })
-}
-
 fn record_cycle(
     file: &mut File,
     started: Instant,
     step: &str,
-    cycle: &Cycle,
+    cycle: &MixingSample,
     changed: &[usize],
 ) -> Result<()> {
+    let times = cycle.received_at.map(|at| (at - started).as_secs_f64());
     let mut fields = vec![String::new(); 27];
     fields[0] = format!("{:.3}", started.elapsed().as_secs_f64());
     fields[2] = step.to_owned();
     fields[3] = cycle.hot_valve.target.to_string();
     fields[4] = cycle.hot_valve.feedback.to_string();
     fields[5] = cycle.hot_valve.error.to_string();
-    fields[6] = format!("{:.3}", cycle.timings[0]);
+    fields[6] = format!("{:.3}", times[0]);
     fields[7] = cycle.cold_valve.target.to_string();
     fields[8] = cycle.cold_valve.feedback.to_string();
     fields[9] = cycle.cold_valve.error.to_string();
-    fields[10] = format!("{:.3}", cycle.timings[1]);
+    fields[10] = format!("{:.3}", times[1]);
     fields[11] = format!("{:.3}", cycle.hot_meter.flow_lpm);
     fields[12] = format!("{:.3}", cycle.hot_meter.total_liters);
     fields[13] = format!("{:.3}", cycle.hot_meter.measured_liters);
     fields[14] = cycle.hot_meter.timestamp.to_string();
-    fields[15] = format!("{:.3}", cycle.timings[2]);
+    fields[15] = format!("{:.3}", times[2]);
     fields[16] = format!("{:.3}", cycle.cold_meter.flow_lpm);
     fields[17] = format!("{:.3}", cycle.cold_meter.total_liters);
     fields[18] = format!("{:.3}", cycle.cold_meter.measured_liters);
     fields[19] = cycle.cold_meter.timestamp.to_string();
-    fields[20] = format!("{:.3}", cycle.timings[3]);
+    fields[20] = format!("{:.3}", times[3]);
     fields[21] = format!("{:.1}", cycle.probe.temperature_c);
     fields[22] = cycle.probe.registers[7].to_string();
     fields[23] = cycle.probe.registers[9].to_string();
-    fields[24] = format!("{:.3}", cycle.timings[4]);
+    fields[24] = format!("{:.3}", times[4]);
     fields[25] = changed
         .iter()
         .map(usize::to_string)
@@ -606,97 +447,41 @@ fn write_csv_row(file: &mut File, fields: &[String]) -> Result<()> {
     Ok(())
 }
 
-async fn preflight(
-    buses: &mut Buses,
-    setup: &Setup,
-    file: &mut File,
-    started: Instant,
-) -> Result<()> {
-    let first = read_cycle(buses, setup, started, false).await?;
-    ensure!(
-        first.probe.address == u16::from(setup.probe.unit),
-        "live preflight blocked: probe {} replied as unit {}",
-        setup.probe.unit,
-        first.probe.address
-    );
-    for (valve, meter, valve_unit, meter_unit) in [
-        (
-            first.hot_valve,
-            first.hot_meter,
-            setup.hot_valve.unit,
-            setup.hot_meter.unit,
-        ),
-        (
-            first.cold_valve,
-            first.cold_meter,
-            setup.cold_valve.unit,
-            setup.cold_meter.unit,
-        ),
-    ] {
-        validate_branch_preflight_sample(valve, meter, valve_unit, meter_unit)
-            .context("live preflight blocked")?;
-    }
-    sleep(PREFLIGHT_IDLE_WAIT).await;
-    let second = read_cycle(buses, setup, started, false).await?;
-    for (valve, valve_unit, meter_unit, before, after) in [
-        (
-            second.hot_valve,
-            setup.hot_valve.unit,
-            setup.hot_meter.unit,
-            first.hot_meter,
-            second.hot_meter,
-        ),
-        (
-            second.cold_valve,
-            setup.cold_valve.unit,
-            setup.cold_meter.unit,
-            first.cold_meter,
-            second.cold_meter,
-        ),
-    ] {
-        validate_branch_preflight_sample(valve, after, valve_unit, meter_unit)
-            .context("live preflight blocked")?;
-        ensure!(
-            after.timestamp > before.timestamp,
-            "live preflight blocked: K24 unit {meter_unit} clock did not advance"
-        );
-        ensure!(
-            after.total_liters == before.total_liters
-                && after.measured_liters == before.measured_liters,
-            "live preflight blocked: K24 unit {meter_unit} volume changed while valves should be closed"
-        );
-    }
+async fn preflight(rig: &Rig, file: &mut File, started: Instant) -> Result<()> {
+    rig.outlet
+        .preflight(&rig.installation)
+        .await
+        .context("live preflight blocked")?;
     record_event(
         file,
         started.elapsed().as_secs_f64(),
         "preflight_passed",
         "",
-        "valves closed; meters stationary with advancing clocks; probe responsive",
+        "valves closed; meters stationary with advancing clocks; probe responsive; meter flow detection not proven",
     )?;
     Ok(())
 }
 
 async fn run_plan(
-    buses: &mut Buses,
-    setup: &Setup,
+    rig: &Rig,
+    max_flow_lpm: f64,
     plan: &plan::Plan,
     file: &mut File,
     started: Instant,
-    hot_meter: &mut MeterProgress,
-    cold_meter: &mut MeterProgress,
+    progress: &mut [MeterProgress; 2],
 ) -> Result<()> {
     let mut previous_registers: Option<[u16; sbwr::reg::COUNT]> = None;
     let mut resends = Resends::default();
+    let hot_valve = rig.outlet.hot.valve();
+    let cold_valve = rig.outlet.cold.valve();
+    let [hot_meter, cold_meter] = rig.meters()?;
     for step in &plan.steps {
         let step_started = Instant::now();
         let hot =
             a20::encode_percent(f64::from(step.hot.percent())).context("encode hot opening")?;
         let cold =
             a20::encode_percent(f64::from(step.cold.percent())).context("encode cold opening")?;
-        buses
-            .valve
-            .set_valve_target(setup.hot_valve.unit, hot)
-            .await?;
+        hot_valve.set_target(&rig.installation, hot).await?;
         tracing::info!(
             step = %step.label,
             hot_percent = step.hot.percent(),
@@ -716,10 +501,7 @@ async fn run_plan(
                 step.hold_seconds()
             ),
         )?;
-        buses
-            .valve
-            .set_valve_target(setup.cold_valve.unit, cold)
-            .await?;
+        cold_valve.set_target(&rig.installation, cold).await?;
         record_event(
             file,
             started.elapsed().as_secs_f64(),
@@ -734,44 +516,39 @@ async fn run_plan(
                 break;
             }
             let sample_started = Instant::now();
-            let cycle = read_cycle(buses, setup, started, true).await?;
+            let cycle = rig.outlet.sample(&rig.installation, true).await?;
             ensure!(
                 cycle.hot_valve.error == 0,
                 "hot valve {} reports error status {}",
-                setup.hot_valve.unit,
+                hot_valve.unit(),
                 cycle.hot_valve.error
             );
             ensure!(
                 cycle.cold_valve.error == 0,
                 "cold valve {} reports error status {}",
-                setup.cold_valve.unit,
+                cold_valve.unit(),
                 cycle.cold_valve.error
             );
             ensure!(
-                cycle.hot_meter.flow_lpm + cycle.cold_meter.flow_lpm <= setup.max_flow_lpm,
+                cycle.hot_meter.flow_lpm + cycle.cold_meter.flow_lpm <= max_flow_lpm,
                 "combined flow {:.2} L/min exceeds limit {:.2} L/min",
                 cycle.hot_meter.flow_lpm + cycle.cold_meter.flow_lpm,
-                setup.max_flow_lpm
+                max_flow_lpm
             );
             let now = Instant::now();
-            hot_meter.check(
-                setup.hot_meter.unit,
-                step.hot.percent(),
-                cycle.hot_meter,
-                now,
-            )?;
-            cold_meter.check(
-                setup.cold_meter.unit,
+            progress[0].check(hot_meter.unit(), step.hot.percent(), cycle.hot_meter, now)?;
+            progress[1].check(
+                cold_meter.unit(),
                 step.cold.percent(),
                 cycle.cold_meter,
                 now,
             )?;
-            for (side, unit, status, target) in [
-                ("hot", setup.hot_valve.unit, cycle.hot_valve, hot),
-                ("cold", setup.cold_valve.unit, cycle.cold_valve, cold),
+            for (side, valve, status, target) in [
+                ("hot", hot_valve, cycle.hot_valve, hot),
+                ("cold", cold_valve, cycle.cold_valve, cold),
             ] {
-                let outcome = resends
-                    .reconcile(&mut buses.valve, unit, status, target)
+                let outcome = valve
+                    .reconcile_target(&rig.installation, status, target, &mut resends)
                     .await?;
                 let event = match outcome {
                     TargetOutcome::Unchanged => continue,
@@ -825,136 +602,64 @@ async fn run_plan(
 }
 
 async fn close(
-    buses: &mut Buses,
-    setup: &Setup,
+    rig: &Rig,
     file: &mut File,
     started: Instant,
-    unreliable_meter: Option<u8>,
+    progress: &[MeterProgress; 2],
+    failed_meter: Option<u8>,
 ) -> Result<()> {
-    let hot_result = buses.valve.set_valve_target(setup.hot_valve.unit, 0).await;
-    let cold_result = buses.valve.set_valve_target(setup.cold_valve.unit, 0).await;
-    for (unit, result) in [
-        (setup.hot_valve.unit, hot_result),
-        (setup.cold_valve.unit, cold_result),
-    ] {
-        if let Err(error) = result {
-            tracing::warn!(
-                unit,
-                error = format_args!("{error:#}"),
-                "zero write was not acknowledged; checking valve position and target"
-            );
-        }
-    }
-    let mut trace_error = None;
-    if let Err(error) = record_event(
+    let [hot_meter, cold_meter] = rig.meters()?;
+    let start_trace = record_event(
         file,
         started.elapsed().as_secs_f64(),
         "closing",
         "",
-        "sent zero targets to both valves",
-    ) {
-        trace_error.get_or_insert(error);
-    }
-
-    let mut stable = 0u8;
-    let mut stopped_since = None;
-    loop {
-        let mut valves_closed = true;
-        for unit in [setup.hot_valve.unit, setup.cold_valve.unit] {
-            match buses.valve.read_valve(unit).await {
-                Ok(status) if status.target != 0 => {
-                    valves_closed = false;
-                    let result = buses.valve.set_valve_target(unit, 0).await;
-                    let (event, detail) = match result {
-                        Ok(()) => (
-                            "close_target_resent",
-                            format!("valve {unit} target was not zero"),
-                        ),
-                        Err(error) => ("closure_retry_failed", format!("valve {unit}: {error:#}")),
-                    };
-                    if let Err(error) =
-                        record_event(file, started.elapsed().as_secs_f64(), event, "", &detail)
-                    {
-                        trace_error.get_or_insert(error);
-                    }
-                }
-                Ok(status) => {
-                    valves_closed &= status.error == 0
-                        && status.feedback.unsigned_abs() <= CLOSED_FEEDBACK_TOLERANCE as u16;
-                }
-                Err(error) => {
-                    valves_closed = false;
-                    tracing::warn!(
-                        unit,
-                        error = format_args!("{error:#}"),
-                        "could not verify valve closure; retrying"
-                    );
-                }
+        "requesting zero targets on both valves",
+    );
+    let branches = [
+        (rig.outlet.hot.valve(), hot_meter),
+        (rig.outlet.cold.valve(), cold_meter),
+    ];
+    let closure = close_and_verify(
+        &rig.installation,
+        std::array::from_fn::<_, 2, _>(|index| {
+            let (valve, meter) = branches[index];
+            CloseBranch {
+                valve,
+                meter,
+                last_proven: progress[index]
+                    .last_proven()
+                    .filter(|_| failed_meter != Some(meter.unit())),
             }
-        }
-        if !valves_closed {
-            stable = 0;
-            stopped_since = None;
-            sleep(SAMPLE_INTERVAL).await;
-            continue;
-        }
-        let hot_meter = buses.meter().read_flowmeter(setup.hot_meter.unit).await?;
-        let cold_meter = buses.meter().read_flowmeter(setup.cold_meter.unit).await?;
-        let flows_stopped =
-            hot_meter.flow_lpm <= CLOSED_FLOW_LPM && cold_meter.flow_lpm <= CLOSED_FLOW_LPM;
-        let volumes = (
-            hot_meter.total_liters,
-            hot_meter.measured_liters,
-            cold_meter.total_liters,
-            cold_meter.measured_liters,
-        );
-        if !flows_stopped {
-            stable = 0;
-            stopped_since = None;
-        } else if let Some((previous_volumes, hot_clock, cold_clock)) = stopped_since
-            && previous_volumes == volumes
+        }),
+        CLOSE_TIMEOUT,
+    )
+    .await;
+    let (event, detail) = match &closure {
+        Ok(()) => (
+            "closed_verified",
+            "feedback closed, flow stopped, volume stationary".to_owned(),
+        ),
+        Err(error)
+            if matches!(
+                error.downcast_ref::<CloseError>(),
+                Some(CloseError::FlowUnverified(_))
+            ) =>
         {
-            stable = (stable + 1).min(3);
-            if stable >= 3 && hot_meter.timestamp > hot_clock && cold_meter.timestamp > cold_clock {
-                if let Some(unit) = unreliable_meter {
-                    if let Err(error) = record_event(
-                        file,
-                        started.elapsed().as_secs_f64(),
-                        "flow_unverified",
-                        "",
-                        &format!("K24 unit {unit} may be stalled; verify the drain"),
-                    ) {
-                        trace_error.get_or_insert(error);
-                    }
-                    let message = format!(
-                        "valves are closed, but flow is unverified because K24 unit {unit} may be stalled; check the drain manually"
-                    );
-                    return Err(match trace_error {
-                        Some(error) => error.context(message),
-                        None => anyhow::anyhow!(message),
-                    });
-                }
-                if let Err(error) = record_event(
-                    file,
-                    started.elapsed().as_secs_f64(),
-                    "closed_verified",
-                    "",
-                    "feedback closed, flow stopped, volume stationary",
-                ) {
-                    trace_error.get_or_insert(error);
-                }
-                if let Some(error) = trace_error {
-                    return Err(error).context(
-                        "valves closed and verified, but the trace could not be completed",
-                    );
-                }
-                return Ok(());
-            }
-        } else {
-            stable = 0;
-            stopped_since = Some((volumes, hot_meter.timestamp, cold_meter.timestamp));
+            ("flow_unverified", format!("{error:#}"))
         }
-        tokio::time::sleep(SAMPLE_INTERVAL).await;
+        Err(error) => ("closure_unverified", format!("{error:#}")),
+    };
+    let end_trace = record_event(file, started.elapsed().as_secs_f64(), event, "", &detail);
+    let trace = start_trace.and(end_trace);
+    match (closure, trace) {
+        (Err(error), Err(trace)) => {
+            Err(error.context(format!("closure trace also failed: {trace:#}")))
+        }
+        (Err(error), Ok(())) => Err(error),
+        (Ok(()), trace) => {
+            trace.context("valves closed and verified, but the trace could not be completed")
+        }
     }
 }
 
@@ -1064,31 +769,29 @@ hold_s = 2
         )
         .await
         .unwrap();
+        let hot = config.valves.iter().find(|valve| valve.unit == 70).unwrap();
         simulator
-            .restart_valve_on_reversals(&setup.hot_valve.gateway, setup.hot_valve.unit, 1)
+            .restart_valve_on_reversals(&hot.gateway, hot.unit, 1)
             .unwrap();
-        let mut rig = open_rig(&setup, config, Mode::Simulate, Some(simulator))
+        let rig = open_rig(&setup, config, Mode::Simulate, Some(simulator))
             .await
             .unwrap();
         let mut trace = File::create(dir.0.join("restart.csv")).unwrap();
         writeln!(trace, "{CSV_HEADER}").unwrap();
         let started = Instant::now();
-        let mut hot_meter = MeterProgress::default();
-        let mut cold_meter = MeterProgress::default();
+        let mut progress = Default::default();
         run_plan(
-            &mut rig.buses,
-            &setup,
+            &rig,
+            setup.max_flow_lpm,
             &plan,
             &mut trace,
             started,
-            &mut hot_meter,
-            &mut cold_meter,
+            &mut progress,
         )
         .await
         .unwrap();
-        assert!(hot_meter.can_verify_stopped_flow());
-        assert!(cold_meter.can_verify_stopped_flow());
-        close(&mut rig.buses, &setup, &mut trace, started, None)
+        assert!(progress.iter().all(MeterProgress::can_verify_stopped_flow));
+        close(&rig, &mut trace, started, &progress, None)
             .await
             .unwrap();
         let content = fs::read_to_string(dir.0.join("restart.csv")).unwrap();
@@ -1116,41 +819,24 @@ hold_s = 2
         let simulator = Simulator::start(config.simulated_installation().unwrap())
             .await
             .unwrap();
-        let mut rig = open_rig(&setup, config, Mode::Simulate, Some(simulator))
+        let rig = open_rig(&setup, config, Mode::Simulate, Some(simulator))
             .await
             .unwrap();
         let mut trace = File::create(dir.0.join("preflight.csv")).unwrap();
         let started = Instant::now();
-        preflight(&mut rig.buses, &setup, &mut trace, started)
-            .await
-            .unwrap();
+        preflight(&rig, &mut trace, started).await.unwrap();
+        let hot = rig.outlet.hot.valve();
         assert_eq!(
-            rig.buses
-                .valve
-                .read_valve(setup.hot_valve.unit)
-                .await
-                .unwrap()
-                .target,
+            hot.read_valve(&rig.installation).await.unwrap().target,
             a20::UNSET_TARGET
         );
 
         let target = a20::encode_percent(10.0).unwrap();
-        rig.buses
-            .valve
-            .set_valve_target(setup.hot_valve.unit, target)
-            .await
-            .unwrap();
-        let error = preflight(&mut rig.buses, &setup, &mut trace, started)
-            .await
-            .unwrap_err();
+        hot.set_target(&rig.installation, target).await.unwrap();
+        let error = preflight(&rig, &mut trace, started).await.unwrap_err();
         assert!(format!("{error:#}").contains("target is not unset or zero"));
         assert_eq!(
-            rig.buses
-                .valve
-                .read_valve(setup.hot_valve.unit)
-                .await
-                .unwrap()
-                .target,
+            hot.read_valve(&rig.installation).await.unwrap().target,
             target
         );
     }
@@ -1219,35 +905,38 @@ hold_s = 5
         let simulator = Simulator::start(config.simulated_installation().unwrap())
             .await
             .unwrap();
-        let unit = setup.hot_meter.unit;
-        simulator
-            .drop_out_flowmeter(&setup.hot_meter.gateway, unit, 60.0)
+        let hot = config
+            .flowmeters
+            .iter()
+            .find(|meter| meter.unit == 50)
             .unwrap();
-        let mut rig = open_rig(&setup, config, Mode::Simulate, Some(simulator))
+        simulator
+            .drop_out_flowmeter(&hot.gateway, hot.unit, 60.0)
+            .unwrap();
+        let rig = open_rig(&setup, config, Mode::Simulate, Some(simulator))
             .await
             .unwrap();
         let mut trace = File::create(dir.0.join("stalled.csv")).unwrap();
         let started = Instant::now();
-        let meter = rig.buses.meter().read_flowmeter(unit).await.unwrap();
-        let mut progress = MeterProgress::default();
-        assert!(!progress.can_verify_stopped_flow());
-        progress.check(unit, 25, meter, started).unwrap();
-        let stalled = progress
-            .check(unit, 27, meter, started + Duration::from_secs(12))
-            .unwrap_err();
-        let unreliable = stalled.downcast_ref::<MeterStopped>().unwrap().0;
-        assert!(!progress.can_verify_stopped_flow());
-        assert!(
-            close(
-                &mut rig.buses,
-                &setup,
-                &mut trace,
-                started,
-                Some(unreliable)
-            )
+        let progress = Default::default();
+        let error = close(&rig, &mut trace, started, &progress, None)
             .await
-            .is_err()
-        );
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<CloseError>(),
+            Some(CloseError::FlowUnverified(50))
+        ));
+        for branch in [rig.outlet.hot, rig.outlet.cold] {
+            assert_eq!(
+                branch
+                    .valve()
+                    .read_valve(&rig.installation)
+                    .await
+                    .unwrap()
+                    .target,
+                0
+            );
+        }
         let content = fs::read_to_string(dir.0.join("stalled.csv")).unwrap();
         assert!(content.contains(",flow_unverified,"), "{content}");
         assert!(!content.contains(",closed_verified,"), "{content}");

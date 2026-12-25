@@ -198,10 +198,6 @@ impl Buses {
         self.meter.as_mut().unwrap_or(&mut self.valve)
     }
 
-    fn separate(&mut self) -> Option<(&mut Bus, &mut Bus)> {
-        self.meter.as_mut().map(|meter| (&mut self.valve, meter))
-    }
-
     /// Drops every connection, so that the next request on each bus reconnects.
     fn reconnect(&mut self) {
         for bus in [Some(&mut self.valve), self.meter.as_mut()]

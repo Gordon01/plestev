@@ -58,6 +58,7 @@ matters and what it is waiting for.
   again and allow for measured meter settling, but these checks are not
   validated safety thresholds for physical operation. The valve ignores
   corrections of about 1.1 % or less and restarts at many reversals; the
-  service still lacks verified closure when meter reliability is unknown and
-  its control thresholds have not been validated on live hardware. Keep
-  physical control blocked pending the hardware-specific safety design.
+  service does not yet use the mix command's shared closure check, which
+  refuses to verify stopped flow without observed meter progress. Its
+  control thresholds have not been validated on live hardware. Keep physical
+  control blocked pending the hardware-specific safety design.

@@ -40,7 +40,10 @@ read. During sampling, a device that does not answer is retried twice;
 other read errors and any failed preflight read stop immediately. There is
 deliberately no temperature abort; keep hot
 discharge directed safely into the drain. The close is bounded at 60 seconds.
-If the command reports **CLOSURE UNVERIFIED** or that flow is unverified,
+The closure check requires an installed zero target, closed feedback, no
+valve error, and stationary readings from meters that demonstrated measured
+volume growth during the run. An idle meter clock does not prove the meter
+can detect flow. If the command reports **CLOSURE UNVERIFIED** or that flow is unverified,
 isolate the supply manually and check the drain; a write acknowledgement
 alone is not proof of closure.
 

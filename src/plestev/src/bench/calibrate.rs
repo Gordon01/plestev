@@ -89,11 +89,11 @@ async fn open(
     } else {
         Mode::Live
     };
-    let mut installation =
+    let installation =
         Installation::open_with_timeout(load_config(config_path)?, mode, IO_TIMEOUT).await?;
     let branch = BranchHandle::new(&installation, &endpoints.branch)?;
     let preflight = branch
-        .preflight(&mut installation, PREFLIGHT_IDLE_WAIT)
+        .preflight(&installation, PREFLIGHT_IDLE_WAIT)
         .await
         .with_context(|| format!("preflight branch {}", endpoints.branch))?;
     tracing::info!(

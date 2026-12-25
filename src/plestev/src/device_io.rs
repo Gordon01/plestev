@@ -6,13 +6,16 @@ use tokio::time::{Instant, sleep};
 
 use crate::{
     installation::Installation,
-    modbus::{Resends, TargetOutcome},
+    modbus::{Bus, Resends, TargetOutcome, Unanswered},
     net::Endpoint,
 };
 
 pub(crate) const PREFLIGHT_IDLE_WAIT: Duration = Duration::from_millis(1100);
 pub(crate) const CLOSED_FEEDBACK_TOLERANCE: i16 = 150;
 pub(crate) const CLOSED_FLOW_LPM: f64 = 0.1;
+
+mod closure;
+pub(crate) use closure::{CloseBranch, CloseError, close_and_verify};
 
 #[derive(Clone, Copy)]
 pub(crate) struct DeviceHandle {
@@ -37,51 +40,64 @@ impl DeviceHandle {
         })
     }
 
-    pub(crate) async fn read_valve(self, installation: &mut Installation) -> Result<a20::Status> {
-        installation.bus_mut(self.bus)?.read_valve(self.unit).await
+    pub(crate) fn unit(self) -> u8 {
+        self.unit
+    }
+
+    pub(crate) async fn read_valve(self, installation: &Installation) -> Result<a20::Status> {
+        installation
+            .bus(self.bus)
+            .await?
+            .read_valve(self.unit)
+            .await
     }
 
     pub(crate) async fn read_meter(
         self,
-        installation: &mut Installation,
+        installation: &Installation,
     ) -> Result<(k24::Snapshot, Instant)> {
         installation
-            .bus_mut(self.bus)?
+            .bus(self.bus)
+            .await?
             .read_flowmeter_timed(self.unit)
             .await
     }
 
-    pub(crate) async fn read_probe(
-        self,
-        installation: &mut Installation,
-    ) -> Result<sbwr::Snapshot> {
+    pub(crate) async fn set_target(self, installation: &Installation, target: u16) -> Result<()> {
         installation
-            .bus_mut(self.bus)?
-            .read_probe_snapshot(self.unit)
-            .await
-    }
-
-    pub(crate) async fn set_target(
-        self,
-        installation: &mut Installation,
-        target: u16,
-    ) -> Result<()> {
-        installation
-            .bus_mut(self.bus)?
+            .bus(self.bus)
+            .await?
             .set_valve_target(self.unit, target)
             .await
     }
 
     pub(crate) async fn reconcile_target(
         self,
-        installation: &mut Installation,
+        installation: &Installation,
         status: a20::Status,
         target: u16,
         resends: &mut Resends,
     ) -> Result<TargetOutcome> {
-        resends
-            .reconcile(installation.bus_mut(self.bus)?, self.unit, status, target)
-            .await
+        let mut bus = installation.bus(self.bus).await?;
+        resends.reconcile(&mut bus, self.unit, status, target).await
+    }
+
+    async fn read<T>(
+        self,
+        installation: &Installation,
+        retry: bool,
+        read: impl AsyncFn(&mut Bus, u8) -> Result<T>,
+    ) -> Result<T> {
+        let mut unanswered = Unanswered::default();
+        loop {
+            let result = read(&mut *installation.bus(self.bus).await?, self.unit).await;
+            if !retry {
+                return result;
+            }
+            if let Some(reply) = unanswered.tolerate(result)? {
+                return Ok(reply);
+            }
+        }
     }
 }
 
@@ -107,7 +123,7 @@ impl BranchHandle {
 
     pub(crate) async fn preflight(
         &self,
-        installation: &mut Installation,
+        installation: &Installation,
         idle_wait: Duration,
     ) -> Result<BranchPreflight> {
         let meter = self
@@ -120,22 +136,25 @@ impl BranchHandle {
         let second_valve = self.valve.read_valve(installation).await?;
         let second_meter = meter.read_meter(installation).await?.0;
         validate_branch_preflight_sample(second_valve, second_meter, self.valve.unit, meter.unit)?;
-        anyhow::ensure!(
-            second_meter.timestamp > first_meter.timestamp,
-            "K24 unit {} clock did not advance during preflight",
-            meter.unit
-        );
-        anyhow::ensure!(
-            second_meter.total_liters == first_meter.total_liters
-                && second_meter.measured_liters == first_meter.measured_liters,
-            "K24 unit {} volume changed while the valve should be closed",
-            meter.unit
-        );
+        validate_meter_idle(first_meter, second_meter, second_meter.address)?;
         Ok(BranchPreflight {
             valve: second_valve,
             meter: second_meter,
         })
     }
+}
+
+fn validate_meter_idle(before: k24::Snapshot, after: k24::Snapshot, unit: u16) -> Result<()> {
+    anyhow::ensure!(
+        after.timestamp > before.timestamp,
+        "K24 unit {unit} clock did not advance during preflight"
+    );
+    anyhow::ensure!(
+        after.total_liters == before.total_liters
+            && after.measured_liters == before.measured_liters,
+        "K24 unit {unit} volume changed while the valve should be closed"
+    );
+    Ok(())
 }
 
 /// An idle preflight only proves that the meter is stationary and its clock advances. It does
@@ -146,7 +165,7 @@ pub(crate) struct BranchPreflight {
     pub meter: k24::Snapshot,
 }
 
-pub(crate) fn validate_branch_preflight_sample(
+fn validate_branch_preflight_sample(
     valve: a20::Status,
     meter: k24::Snapshot,
     valve_unit: u8,
@@ -196,8 +215,132 @@ impl ProbeHandle {
         )?))
     }
 
-    pub(crate) async fn read(self, installation: &mut Installation) -> Result<sbwr::Snapshot> {
-        self.0.read_probe(installation).await
+    pub(crate) fn unit(self) -> u8 {
+        self.0.unit()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MixingHandle {
+    pub hot: BranchHandle,
+    pub cold: BranchHandle,
+    pub probe: ProbeHandle,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MixingSample {
+    pub hot_valve: a20::Status,
+    pub cold_valve: a20::Status,
+    pub hot_meter: k24::Snapshot,
+    pub cold_meter: k24::Snapshot,
+    pub probe: sbwr::Snapshot,
+    pub received_at: [Instant; 5],
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("read K24 unit {0}")]
+pub(crate) struct MeterRead(pub u8);
+
+impl MixingHandle {
+    pub(crate) fn new(
+        installation: &Installation,
+        hot: &str,
+        cold: &str,
+        probe: &str,
+    ) -> Result<Self> {
+        Ok(Self {
+            hot: BranchHandle::new(installation, hot)?,
+            cold: BranchHandle::new(installation, cold)?,
+            probe: ProbeHandle::new(installation, probe)?,
+        })
+    }
+
+    pub(crate) async fn sample(
+        self,
+        installation: &Installation,
+        retry: bool,
+    ) -> Result<MixingSample> {
+        let hot_meter = self.hot.meter.context("hot branch needs a flowmeter")?;
+        let cold_meter = self.cold.meter.context("cold branch needs a flowmeter")?;
+        let valves = async {
+            let hot = self
+                .hot
+                .valve
+                .read(installation, retry, Bus::read_valve)
+                .await?;
+            let hot_at = Instant::now();
+            let cold = self
+                .cold
+                .valve
+                .read(installation, retry, Bus::read_valve)
+                .await?;
+            anyhow::Ok((hot, cold, hot_at, Instant::now()))
+        };
+        let sensors = async {
+            let (hot, hot_at) = hot_meter
+                .read(installation, retry, Bus::read_flowmeter_timed)
+                .await
+                .context(MeterRead(hot_meter.unit))?;
+            let (cold, cold_at) = cold_meter
+                .read(installation, retry, Bus::read_flowmeter_timed)
+                .await
+                .context(MeterRead(cold_meter.unit))?;
+            let probe = self
+                .probe
+                .0
+                .read(installation, retry, Bus::read_probe_snapshot)
+                .await?;
+            anyhow::Ok((hot, cold, probe, hot_at, cold_at, Instant::now()))
+        };
+        let (valves, sensors) = tokio::join!(valves, sensors);
+        let (hot_valve, cold_valve, hot_valve_at, cold_valve_at) = valves?;
+        let (hot_meter, cold_meter, probe, hot_meter_at, cold_meter_at, probe_at) = sensors?;
+        Ok(MixingSample {
+            hot_valve,
+            cold_valve,
+            hot_meter,
+            cold_meter,
+            probe,
+            received_at: [
+                hot_valve_at,
+                cold_valve_at,
+                hot_meter_at,
+                cold_meter_at,
+                probe_at,
+            ],
+        })
+    }
+
+    pub(crate) async fn preflight(self, installation: &Installation) -> Result<()> {
+        let first = self.sample(installation, false).await?;
+        self.validate_preflight(first)?;
+        sleep(PREFLIGHT_IDLE_WAIT).await;
+        let second = self.sample(installation, false).await?;
+        self.validate_preflight(second)?;
+        validate_meter_idle(first.hot_meter, second.hot_meter, second.hot_meter.address)?;
+        validate_meter_idle(
+            first.cold_meter,
+            second.cold_meter,
+            second.cold_meter.address,
+        )?;
+        Ok(())
+    }
+
+    fn validate_preflight(self, sample: MixingSample) -> Result<()> {
+        anyhow::ensure!(
+            sample.probe.address == u16::from(self.probe.unit()),
+            "probe {} replied as unit {}",
+            self.probe.unit(),
+            sample.probe.address
+        );
+        for (branch, valve, meter) in [
+            (self.hot, sample.hot_valve, sample.hot_meter),
+            (self.cold, sample.cold_valve, sample.cold_meter),
+        ] {
+            let meter_unit = branch.meter.context("branch needs a flowmeter")?.unit();
+            validate_branch_preflight_sample(valve, meter, branch.valve.unit(), meter_unit)?;
+        }
+        Ok(())
     }
 }
 
@@ -218,7 +361,7 @@ mod tests {
         let simulator = Simulator::start(config.simulated_installation().unwrap())
             .await
             .unwrap();
-        let mut installation =
+        let installation =
             Installation::with_simulator(config, simulator, crate::modbus::IO_TIMEOUT)
                 .await
                 .unwrap();
@@ -227,20 +370,11 @@ mod tests {
         let meter = branch
             .meter()
             .unwrap()
-            .read_meter(&mut installation)
+            .read_meter(&installation)
             .await
             .unwrap();
-        branch
-            .valve()
-            .set_target(&mut installation, 0)
-            .await
-            .unwrap();
-        let valve = installation
-            .bus_mut(branch.valve().bus)
-            .unwrap()
-            .read_valve(branch.valve().unit)
-            .await
-            .unwrap();
+        branch.valve().set_target(&installation, 0).await.unwrap();
+        let valve = branch.valve().read_valve(&installation).await.unwrap();
         assert_eq!(valve.address, u16::from(branch.valve().unit));
         assert!(meter.0.flow_lpm.is_finite());
     }
@@ -253,14 +387,14 @@ mod tests {
         let simulator = Simulator::start(config.simulated_installation().unwrap())
             .await
             .unwrap();
-        let mut installation =
+        let installation =
             Installation::with_simulator(config, simulator, crate::modbus::IO_TIMEOUT)
                 .await
                 .unwrap();
         let branch = BranchHandle::new(&installation, &branch_id).unwrap();
 
         let preflight = branch
-            .preflight(&mut installation, PREFLIGHT_IDLE_WAIT)
+            .preflight(&installation, PREFLIGHT_IDLE_WAIT)
             .await
             .unwrap();
 

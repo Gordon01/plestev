@@ -2,6 +2,7 @@ use std::{collections::HashMap, net::SocketAddr, time::Duration};
 
 use anyhow::{Context, Result};
 use plestev_sim::Simulator;
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::{
     config::ServiceConfig,
@@ -17,7 +18,7 @@ pub enum Mode {
 
 pub struct Installation {
     config: ServiceConfig,
-    buses: Vec<Bus>,
+    buses: Vec<Mutex<Bus>>,
     bus_by_endpoint: HashMap<Endpoint, usize>,
     simulator: Option<Simulator>,
 }
@@ -81,11 +82,11 @@ impl Installation {
             let address = resolve(&endpoint, &gateway.id).await?;
             let index = buses.len();
             bus_by_endpoint.insert(endpoint, index);
-            buses.push(if simulator.is_some() {
+            buses.push(Mutex::new(if simulator.is_some() {
                 Bus::new_simulated(address, timeout)
             } else {
                 Bus::new(address, timeout)
-            });
+            }));
         }
         Ok(Self {
             config,
@@ -106,10 +107,13 @@ impl Installation {
             .with_context(|| format!("no Modbus bus for endpoint {endpoint}"))
     }
 
-    pub(crate) fn bus_mut(&mut self, index: usize) -> Result<&mut Bus> {
-        self.buses
-            .get_mut(index)
-            .with_context(|| format!("Modbus bus index {index} is out of range"))
+    pub(crate) async fn bus(&self, index: usize) -> Result<MutexGuard<'_, Bus>> {
+        Ok(self
+            .buses
+            .get(index)
+            .with_context(|| format!("Modbus bus index {index} is out of range"))?
+            .lock()
+            .await)
     }
 
     pub(crate) fn gateway_endpoint(&self, id: &str) -> Result<Endpoint> {
@@ -126,7 +130,7 @@ impl Installation {
         let second_index = self.bus_index(second)?;
         let mut buses = std::mem::take(&mut self.buses)
             .into_iter()
-            .map(Some)
+            .map(|bus| Some(bus.into_inner()))
             .collect::<Vec<_>>();
         let first = buses[first_index]
             .take()

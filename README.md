@@ -1,12 +1,13 @@
 # Plestev
 
 Plestev is a local Rust service for independently regulating multiple hot/cold
-water outlets. The service is **simulation-only**: it exercises actual
-Modbus TCP on an ephemeral loopback socket and cannot drive physical
-devices. It is not suitable for controlling plumbing. Hardware maps, suitable
-independent hardware protections and a separate safety review are required
-before that boundary changes. Separate [bench subcommands](docs/bench.md) can
-inspect and move real devices by hand, outside the control loop.
+water outlets. By default the service controls the configured gateways and
+devices; `--simulate` instead exercises actual Modbus TCP against loopback
+stand-ins. Live control runs only on the isolated calibration bench, where
+water does not reach people and a thermostatic mixing valve set to 55 °C
+blends the outlet downstream of the probe. It is not yet suitable for a
+shower. Separate [bench subcommands](docs/bench.md) can inspect and move real
+devices by hand, outside the control loop.
 
 [config.toml](config.toml) is the single-installation configuration and
 physical inventory. Outlets point to their real branches and probes. The
@@ -131,7 +132,8 @@ nix develop -c cargo run --locked -p plestev -- \
 
 Pass `--trace <new-file.csv>` to collect timed outlet samples, command and retry
 events, trips, and shutdown results in the same CSV format as `mix`. If a trace
-write fails, the simulator runner stops and sends emergency zero targets.
+write fails, the runner stops and sends emergency zero targets. Drop
+`--simulate` to control the bench hardware.
 
 Or in VS Code, install CodeLLDB, open the workspace with Cargo from
 `nix develop` on `PATH` (for example, run `code .` from that shell), and

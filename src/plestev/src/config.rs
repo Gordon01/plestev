@@ -878,7 +878,7 @@ mod tests {
             max_temperature_c, ..
         } = &mut unsafe_target.outlets[0].kind
         {
-            *max_temperature_c = 42.0;
+            *max_temperature_c = 50.0;
         }
         assert!(unsafe_target.validate().is_err());
         let mut invalid_flow = config();

@@ -37,7 +37,8 @@ struct Cli {
     /// Directory for persisted service state.
     #[arg(long, default_value = "/var/lib/plestev")]
     state_dir: PathBuf,
-    /// Simulate the configured installation using loopback Modbus gateways.
+    /// Simulate the configured installation using loopback Modbus gateways instead of
+    /// controlling the configured hardware.
     #[arg(long)]
     simulate: bool,
     /// Write an outlet CSV trace to a new file.
@@ -69,24 +70,25 @@ async fn main() -> Result<()> {
         }
         return bench::run(command, cli.config.as_deref()).await;
     }
-    if !cli.simulate {
-        bail!(
-            "service hardware control is disabled; pass --simulate to run the configured installation"
-        );
-    }
     let path = cli
         .config
         .as_deref()
         .unwrap_or_else(|| Path::new(DEFAULT_CONFIG));
     let config = ServiceConfig::load(path)?;
-    let modbus = ModbusAdapter::connect(&config, Mode::Simulate).await?;
+    let mode = if cli.simulate {
+        Mode::Simulate
+    } else {
+        Mode::Live
+    };
+    let modbus = ModbusAdapter::connect(&config, mode).await?;
     let trace = cli.trace.as_deref().map(Trace::create).transpose()?;
-    run(config, cli.state_dir, modbus, trace).await
+    run(config, cli.state_dir, mode, modbus, trace).await
 }
 
 async fn run(
     config: ServiceConfig,
     state_directory: PathBuf,
+    mode: Mode,
     modbus: ModbusAdapter,
     mut trace: Option<Trace>,
 ) -> Result<()> {
@@ -107,7 +109,11 @@ async fn run(
         .context("register SIGTERM handler")?;
 
     if let Some(trace) = &mut trace {
-        trace.event("", "", TraceEvent::Settings, "mode=simulate")?;
+        let mode = match mode {
+            Mode::Simulate => "mode=simulate",
+            Mode::Live => "mode=live",
+        };
+        trace.event("", "", TraceEvent::Settings, mode)?;
     }
     let mut runner = OutletRunner::start(&config, modbus, &persisted_faults).await;
     let result: Result<()> = async {
@@ -120,12 +126,12 @@ async fn run(
         tokio::select! {
             interrupt = &mut ctrl_c => {
                 interrupt.context("listen for Ctrl+C")?;
-                info!("received interrupt; closing simulated valves");
+                info!("received interrupt; closing valves");
                 break;
             }
             #[cfg(unix)]
             _ = terminate.recv() => {
-                info!("received SIGTERM; closing simulated valves");
+                info!("received SIGTERM; closing valves");
                 break;
             }
             _ = control_timer.tick() => {

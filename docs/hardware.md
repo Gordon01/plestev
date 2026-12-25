@@ -87,11 +87,12 @@ the DR134 now uses a [50 ms poll interval](dr134/README.md#poll-interval).
 
 ## Software boundary
 
-The service refuses to start without `--simulate` and currently cannot
-command physical valves. Simulation starts a loopback gateway stand-in for
-each configured gateway and serves the configured devices at their physical
-unit IDs. The separate [bench subcommands](bench.md) access real devices
-through configured gateways after explicit operator commands. Hardware
-control needs accurate physical register maps, independent protections and a
-separate safety review. See the [project overview](../README.md) for the full
+The service controls the configured gateways by default. `--simulate` starts
+a loopback gateway stand-in for each configured gateway and serves the
+configured devices at their physical unit IDs. The separate
+[bench subcommands](bench.md) access real devices through configured gateways
+after explicit operator commands. Live service runs are limited to the
+calibration bench: no one contacts its water, and a thermostatic mixing valve
+set to 55 °C blends the outlet downstream of the SBWR probe, so the probe still
+reads the raw mix. See the [project overview](../README.md) for the full
 runtime boundary.

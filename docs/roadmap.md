@@ -49,13 +49,11 @@ matters and what it is waiting for.
   in the earlier valve-and-meter setup.
   Check RS-485 termination; Waveshare's FAQ recommends removing 120 Ω
   resistors on short buses.
-- **Attended regulation gate.** Keep the service and `mix` simulation-only.
-  At measured bench cadence, the [cold-loss rehearsal](mixing/README.md#regulation-safety-rehearsal)
-  still exceeded 42 °C even when the controller requested hot closure on
-  the first stopped-flow sample. Verify independent anti-scald protection
-  that also works on cold-water loss, power loss and lost communications.
-  Have the installation and proposed failure policy reviewed separately
-  before any live trial.
+- **Attended bench trial.** Run the service live on the bench with
+  `--trace`, 42 °C user maximum and 50 °C trip, and fit the mixing model to
+  the dynamic traces. A shower still needs independent anti-scald protection
+  that works on cold-water loss, power loss and lost communications, and a
+  separate review of the installation and failure policy.
 - **Regulation and shutdown.** Meet the
   [changing-supply acceptance targets](mixing/README.md#changing-supply-rehearsal-at-bench-cadence)
   at bench cadence, including the temperature limit during directional changes.

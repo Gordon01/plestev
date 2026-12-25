@@ -24,6 +24,14 @@ matters and what it is waiting for.
 
 ## Hardware and control
 
+- **Graceful degradation.** Distinguish missing or failed branch meters
+  from verified readings so unrelated outlets can continue when their own
+  protections still hold. The [meterless mixing experiment](mixing/README.md#meterless-mixing-experiment)
+  shows why the probe trip cannot replace cold-flow proof. Identify the
+  separate upstream hot and cold meters; their readings are supply totals,
+  not branch proof when other consumers may be drawing water. Keep the
+  future instant water heater out of control until its plumbing and
+  protections are defined.
 - **Inlet sensor inventory.** Identify the hot and cold inlet pressure and
   temperature probes. Confirm their models, interfaces and measurement scales
   before replacing the `[supply]` values in the

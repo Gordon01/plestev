@@ -214,6 +214,22 @@ nix develop -c cargo test -p plestev --lib \
     bench_cadence_regulation -- --ignored --nocapture
 ```
 
+### Higher-limit simulation comparison
+
+A one-off rerun changed only the in-memory limits to a 42 °C user maximum
+and a 50 °C probe trip. All three original holds produced the same
+temperature and flow results to the reported precision. The probe never
+reached 42 °C on those holds, so raising its trip did not change the
+controller's response.
+
+The controller accepted 42 °C and rejected 42.1 °C. On an added 126 s
+hold at 42 °C / 5 L/min, both inlet scenarios reached 46.27 °C modeled
+water before probe lag and ended at 44.2 °C on the probe and 4.95 L/min,
+without a trip. The higher limits permit the warmer target but do not
+improve tracking or bound the water temperature to the target. No
+hardware was operated; the shared settings, benchmark, and live-trial
+gate remain unchanged.
+
 ## Home Assistant rehearsal
 
 The normal-cadence (100 ms) service on Mac used loopback Modbus simulators

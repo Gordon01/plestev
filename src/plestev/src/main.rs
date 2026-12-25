@@ -12,10 +12,10 @@ use plestev::{
     bench,
     config::{DEFAULT_CONFIG, ServiceConfig},
     controller::{OutletController, OutletState, SupplyReading, ValveDemand, validate_fault_store},
+    installation::Mode,
     modbus::{ModbusAdapter, OutletSample},
     mqtt::{MqttBridge, MqttCommand},
 };
-use plestev_sim::Simulator;
 use rumqttc::v5::{Event, Incoming as Packet};
 use tokio::{signal, time};
 use tracing::{error, info, warn};
@@ -80,21 +80,21 @@ async fn main() -> Result<()> {
         .config
         .as_deref()
         .unwrap_or_else(|| Path::new(DEFAULT_CONFIG));
-    let mut config = ServiceConfig::load(path)?;
-    let simulator = Simulator::start(config.simulated_installation()?)
-        .await
-        .context("start configured loopback simulators")?;
-    config.use_simulated_endpoints(simulator.addresses())?;
-    run(config, cli.state_dir).await
+    let config = ServiceConfig::load(path)?;
+    let modbus = ModbusAdapter::connect(&config, Mode::Simulate).await?;
+    run(config, cli.state_dir, modbus).await
 }
 
-async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
+async fn run(
+    config: ServiceConfig,
+    state_directory: PathBuf,
+    mut modbus: ModbusAdapter,
+) -> Result<()> {
     fs::create_dir_all(&state_directory)
         .with_context(|| format!("create state directory {}", state_directory.display()))?;
     let state_path = state_directory.join("faults.json");
     let mut persisted_faults = load_faults(&state_path)?;
 
-    let mut modbus = ModbusAdapter::connect_simulated(&config).await?;
     let supply = config.supply.map(|supply| SupplyReading {
         hot_temperature_c: supply.hot_temperature_c,
         cold_temperature_c: supply.cold_temperature_c,

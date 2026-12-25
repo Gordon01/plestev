@@ -11,7 +11,6 @@ use std::{
     time::Duration,
 };
 
-use crate::net::Endpoint;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use plestev_devices::{
@@ -25,6 +24,7 @@ use tokio::time::{self, Instant, Interval, MissedTickBehavior};
 use crate::{
     config::{DEFAULT_CONFIG, ServiceConfig},
     gateway,
+    installation::{Installation, Mode},
     modbus::{Bus, Resends, Unanswered},
 };
 
@@ -146,48 +146,23 @@ struct Session {
 impl Connection {
     async fn open(&self, config_path: Option<&Path>) -> Result<Session> {
         let io_timeout = Duration::from_millis(self.io_timeout_ms);
-        let config = load_config(config_path)?;
-        let gateway = config
-            .gateways
-            .iter()
-            .find(|gateway| gateway.id == self.gateway)
-            .with_context(|| format!("no gateway {} in the configuration", self.gateway))?;
+        let mode = if self.simulate {
+            Mode::Simulate
+        } else {
+            Mode::Live
+        };
+        let installation =
+            Installation::open_with_timeout(load_config(config_path)?, mode, io_timeout).await?;
+        let endpoint = installation.gateway_endpoint(&self.gateway)?;
         if self.simulate {
-            let simulator = Simulator::start(config.simulated_installation()?).await?;
-            let address = simulator
-                .address(&self.gateway)
-                .with_context(|| format!("simulator has no gateway {}", self.gateway))?;
-            eprintln!("simulated gateway {} on {address}", self.gateway);
-            return Ok(Session::simulated(address, io_timeout, simulator));
+            eprintln!("simulated gateway {} on {endpoint}", self.gateway);
         }
-        let address = resolve(&gateway.modbus_endpoint).await?;
-        Session::live(address, io_timeout).await
-    }
-}
-
-impl Session {
-    async fn live(endpoint: SocketAddr, io_timeout: Duration) -> Result<Self> {
-        Ok(Self {
-            bus: Bus::new(endpoint, io_timeout),
-            _simulator: None,
+        let buses = installation.into_bus_pair(&endpoint, &endpoint)?;
+        Ok(Session {
+            bus: buses.first,
+            _simulator: buses.simulator,
         })
     }
-
-    fn simulated(endpoint: SocketAddr, io_timeout: Duration, simulator: Simulator) -> Self {
-        Self {
-            bus: Bus::new(endpoint, io_timeout),
-            _simulator: Some(simulator),
-        }
-    }
-}
-
-async fn resolve(endpoint: &Endpoint) -> Result<SocketAddr> {
-    endpoint
-        .resolve()
-        .await?
-        .into_iter()
-        .next()
-        .with_context(|| format!("Modbus endpoint {endpoint} has no address"))
 }
 
 fn load_config(path: Option<&Path>) -> Result<ServiceConfig> {
@@ -203,10 +178,13 @@ pub struct Buses {
 
 impl Buses {
     pub fn new(valve: SocketAddr, meter: SocketAddr, timeout: Duration) -> Self {
-        Self {
-            valve: Bus::new(valve, timeout),
-            meter: (meter != valve).then(|| Bus::new(meter, timeout)),
-        }
+        let valve_bus = Bus::new(valve, timeout);
+        let meter_bus = (meter != valve).then(|| Bus::new(meter, timeout));
+        Self::from_parts(valve_bus, meter_bus)
+    }
+
+    pub(crate) fn from_parts(valve: Bus, meter: Option<Bus>) -> Self {
+        Self { valve, meter }
     }
 
     pub fn shared(bus: Bus) -> Self {
@@ -277,34 +255,32 @@ impl RigArgs {
     async fn open(&self, config: Option<&Path>) -> Result<Rig> {
         let timeout = Duration::from_millis(self.io_timeout_ms);
         let Selection { branch, valve } = &self.selection;
-        let mut config = load_config(config)?;
-        let simulator = if self.simulate {
-            let simulator = Simulator::start(config.simulated_installation()?).await?;
-            config.use_simulated_endpoints(simulator.addresses())?;
-            Some(simulator)
+        let mode = if self.simulate {
+            Mode::Simulate
         } else {
-            None
+            Mode::Live
         };
+        let installation =
+            Installation::open_with_timeout(load_config(config)?, mode, timeout).await?;
         let (valve, flowmeter) = match (branch, valve) {
             (Some(id), _) => {
-                let branch = config.locate_branch(id)?;
+                let branch = installation.config().locate_branch(id)?;
                 (branch.valve, branch.flowmeter)
             }
-            (None, Some(id)) => (config.locate_valve(id)?, None),
+            (None, Some(id)) => (installation.config().locate_valve(id)?, None),
             (None, None) => bail!("pass --branch or --valve"),
         };
-        let valve_address = resolve(&valve.endpoint).await?;
-        let meter_address = match &flowmeter {
-            Some(meter) => resolve(&meter.endpoint).await?,
-            None => valve_address,
-        };
+        let meter_endpoint = flowmeter
+            .as_ref()
+            .map_or(&valve.endpoint, |meter| &meter.endpoint);
+        let buses = installation.into_bus_pair(&valve.endpoint, meter_endpoint)?;
         Ok(Rig {
-            buses: Buses::new(valve_address, meter_address, timeout),
+            buses: Buses::from_parts(buses.first, buses.second),
             units: ValveUnits {
                 unit: valve.unit,
                 flowmeter: flowmeter.map(|meter| meter.unit),
             },
-            _simulator: simulator,
+            _simulator: buses.simulator,
         })
     }
 }
@@ -1156,9 +1132,32 @@ mod tests {
                 .flowmeter
                 .context("hardware branch read test requires a configured flowmeter")?;
             let meter_unit = meter.unit;
-            let valve_address = resolve(&branch.valve.endpoint).await?;
-            let meter_address = resolve(&meter.endpoint).await?;
-            let mut buses = Buses::new(valve_address, meter_address, Duration::from_millis(1500));
+            let valve_gateway = config
+                .valves
+                .iter()
+                .find(|valve| valve.unit == valve_unit)
+                .context("hardware branch valve disappeared")?
+                .gateway
+                .clone();
+            let meter_gateway = config
+                .flowmeters
+                .iter()
+                .find(|flowmeter| flowmeter.unit == meter_unit)
+                .context("hardware branch flowmeter disappeared")?
+                .gateway
+                .clone();
+            let installation = crate::installation::Installation::open_with_timeout(
+                config.clone(),
+                Mode::Live,
+                Duration::from_millis(1500),
+            )
+            .await?;
+            let valve_endpoint = installation.gateway_endpoint(&valve_gateway)?;
+            let meter_endpoint = installation.gateway_endpoint(&meter_gateway)?;
+            let pair = installation.into_bus_pair(&valve_endpoint, &meter_endpoint)?;
+            let mut buses = Buses::from_parts(pair.first, pair.second);
+            let valve_address = buses.valve.endpoint();
+            let meter_address = buses.meter().endpoint();
             let valve = buses
                 .valve
                 .read_valve(valve_unit)

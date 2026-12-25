@@ -1,4 +1,4 @@
-use std::{collections::HashMap, net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use thiserror::Error;
@@ -9,14 +9,16 @@ use tokio_modbus::{
     prelude::{Reader, Slave, SlaveContext, Writer},
 };
 
-use crate::config::Located;
 use crate::config::{OutletKind, ServiceConfig};
 use crate::controller::{OutletReading, ValveDemand};
+use crate::installation::{Installation, Mode};
 use plestev_devices::{
     RegisterRange, a20,
     k24::{self, INSTANTANEOUS_FLOW_RANGE, decode_flow_lpm},
     sbwr,
 };
+#[cfg(test)]
+use plestev_sim::Simulator;
 
 pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(1);
 const WRITE_QUIET: Duration = Duration::from_millis(200);
@@ -131,6 +133,12 @@ impl Bus {
             write_quiet: WRITE_QUIET,
             quiet_until: None,
         }
+    }
+
+    pub(crate) fn new_simulated(endpoint: SocketAddr, timeout: Duration) -> Self {
+        let mut bus = Self::new(endpoint, timeout);
+        bus.write_quiet = Duration::ZERO;
+        bus
     }
 
     pub fn endpoint(&self) -> SocketAddr {
@@ -335,45 +343,26 @@ pub struct OutletSample {
 }
 
 pub struct ModbusAdapter {
-    buses: Vec<Bus>,
+    installation: Installation,
     outlets: Vec<ChannelLayout>,
 }
 
 impl ModbusAdapter {
-    /// Connects to the simulator endpoints installed in `config`.
-    pub async fn connect_simulated(config: &ServiceConfig) -> Result<Self> {
-        let mut endpoint_buses = HashMap::new();
-        let mut buses = Vec::new();
-        for gateway in &config.gateways {
-            if endpoint_buses.contains_key(&gateway.modbus_endpoint) {
-                continue;
-            }
-            let address = gateway
-                .modbus_endpoint
-                .resolve()
-                .await?
-                .into_iter()
-                .next()
-                .with_context(|| {
-                    format!("gateway {} Modbus endpoint has no address", gateway.id)
-                })?;
-            endpoint_buses.insert(gateway.modbus_endpoint.clone(), buses.len());
-            let mut bus = Bus::new(address, IO_TIMEOUT);
-            bus.write_quiet = Duration::ZERO;
-            buses.push(bus);
-        }
-        let locate = |located: Located| -> Result<DeviceLocation> {
-            let bus = endpoint_buses
-                .get(&located.endpoint)
-                .copied()
-                .context("configured device endpoint has no bus")?;
-            Ok(DeviceLocation {
-                bus,
-                unit: located.unit,
-            })
-        };
+    /// Connects to the configured installation in the selected mode.
+    pub async fn connect(config: &ServiceConfig, mode: Mode) -> Result<Self> {
+        Self::new(Installation::open(config.clone(), mode).await?)
+    }
+
+    pub(crate) fn new(installation: Installation) -> Result<Self> {
+        let config = installation.config();
         let mut outlets = Vec::with_capacity(config.outlets.len());
         for outlet in &config.outlets {
+            let locate = |endpoint: &crate::net::Endpoint, unit| -> Result<DeviceLocation> {
+                Ok(DeviceLocation {
+                    bus: installation.bus_index(endpoint)?,
+                    unit,
+                })
+            };
             let layout = match &outlet.kind {
                 OutletKind::Mixing {
                     hot, cold, probe, ..
@@ -381,29 +370,53 @@ impl ModbusAdapter {
                     let hot = config.locate_branch(hot)?;
                     let cold = config.locate_branch(cold)?;
                     ChannelLayout::Mixing {
-                        hot_valve: locate(hot.valve)?,
-                        cold_valve: locate(cold.valve)?,
-                        hot_meter: hot.flowmeter.map(locate).transpose()?,
-                        cold_meter: cold.flowmeter.map(locate).transpose()?,
-                        probe: locate(config.locate_probe(probe)?)?,
+                        hot_valve: locate(&hot.valve.endpoint, hot.valve.unit)?,
+                        cold_valve: locate(&cold.valve.endpoint, cold.valve.unit)?,
+                        hot_meter: hot
+                            .flowmeter
+                            .map(|meter| locate(&meter.endpoint, meter.unit))
+                            .transpose()?,
+                        cold_meter: cold
+                            .flowmeter
+                            .map(|meter| locate(&meter.endpoint, meter.unit))
+                            .transpose()?,
+                        probe: {
+                            let probe = config.locate_probe(probe)?;
+                            locate(&probe.endpoint, probe.unit)?
+                        },
                     }
                 }
                 OutletKind::Clean { branch } => {
                     let branch = config.locate_branch(branch)?;
                     ChannelLayout::Clean {
-                        valve: locate(branch.valve)?,
-                        meter: branch.flowmeter.map(locate).transpose()?,
+                        valve: locate(&branch.valve.endpoint, branch.valve.unit)?,
+                        meter: branch
+                            .flowmeter
+                            .map(|meter| locate(&meter.endpoint, meter.unit))
+                            .transpose()?,
                     }
                 }
             };
             outlets.push(layout);
         }
-        Ok(Self { buses, outlets })
+        Ok(Self {
+            installation,
+            outlets,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulator(&self) -> Option<&Simulator> {
+        self.installation.simulator()
     }
 
     pub async fn read_all(&mut self) -> Vec<OutletSample> {
-        let mut samples = Vec::with_capacity(self.outlets.len());
-        for layout in &self.outlets {
+        let Self {
+            installation,
+            outlets,
+        } = self;
+        let mut samples = Vec::with_capacity(outlets.len());
+        for layout in outlets {
             let result: Result<OutletReading> = async {
                 match layout {
                     ChannelLayout::Mixing {
@@ -418,13 +431,16 @@ impl ModbusAdapter {
                         let cold_meter = cold_meter
                             .as_ref()
                             .context("cold branch has no configured flowmeter")?;
-                        let hot = self.buses[hot_meter.bus]
+                        let hot = installation
+                            .bus_mut(hot_meter.bus)?
                             .read_flowmeter(hot_meter.unit)
                             .await?;
-                        let cold = self.buses[cold_meter.bus]
+                        let cold = installation
+                            .bus_mut(cold_meter.bus)?
                             .read_flowmeter(cold_meter.unit)
                             .await?;
-                        let temperature = self.buses[probe.bus]
+                        let temperature = installation
+                            .bus_mut(probe.bus)?
                             .read_probe_temperature(probe.unit)
                             .await?;
                         Ok(OutletReading {
@@ -440,7 +456,10 @@ impl ModbusAdapter {
                         let meter = meter
                             .as_ref()
                             .context("branch has no configured flowmeter")?;
-                        let meter = self.buses[meter.bus].read_flowmeter(meter.unit).await?;
+                        let meter = installation
+                            .bus_mut(meter.bus)?
+                            .read_flowmeter(meter.unit)
+                            .await?;
                         Ok(OutletReading {
                             hot_flow_lpm: 0.0,
                             cold_flow_lpm: 0.0,
@@ -476,7 +495,8 @@ impl ModbusAdapter {
             ChannelLayout::Clean { valve, .. } => {
                 let position = a20::encode_per_mille(demand.clean_per_mille)
                     .context("clean-water valve demand exceeds 1000 per mille")?;
-                self.buses[valve.bus]
+                self.installation
+                    .bus_mut(valve.bus)?
                     .set_valve_target(valve.unit, position)
                     .await
             }
@@ -489,14 +509,18 @@ impl ModbusAdapter {
                     .context("hot valve demand exceeds 1000 per mille")?;
                 let cold = a20::encode_per_mille(demand.cold_per_mille)
                     .context("cold valve demand exceeds 1000 per mille")?;
-                let hot_result = self.buses[hot_valve.bus]
+                let hot_result = self
+                    .installation
+                    .bus_mut(hot_valve.bus)?
                     .set_valve_target(hot_valve.unit, hot)
                     .await;
                 if hot_result.is_err() && (hot != 0 || cold != 0) {
                     return hot_result;
                 }
                 // A close request should reach the cold valve even if the hot valve didn't respond.
-                let cold_result = self.buses[cold_valve.bus]
+                let cold_result = self
+                    .installation
+                    .bus_mut(cold_valve.bus)?
                     .set_valve_target(cold_valve.unit, cold)
                     .await;
                 match (hot_result, cold_result) {
@@ -604,14 +628,16 @@ mod tests {
     #[tokio::test]
     async fn adapter_uses_configured_gateway_units_and_probe() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
-        let mut config = ServiceConfig::load(&path).unwrap();
+        let config = ServiceConfig::load(&path).unwrap();
         let simulator = Simulator::start(config.simulated_installation().unwrap())
             .await
             .unwrap();
-        config
-            .use_simulated_endpoints(simulator.addresses())
-            .unwrap();
-        let mut adapter = ModbusAdapter::connect_simulated(&config).await.unwrap();
+        let mut adapter = ModbusAdapter::new(
+            Installation::with_simulator(config, simulator, IO_TIMEOUT)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         let readings = adapter.read_all().await;
         assert_eq!(readings.len(), 1);
         assert!(readings[0].error.is_none());
@@ -632,14 +658,20 @@ mod tests {
         for _ in 0..80 {
             crate::advance_test_time(Duration::from_millis(50)).await;
         }
-        let mut valve_bus = Bus::new(simulator.address("waveshare").unwrap(), IO_TIMEOUT);
+        let mut valve_bus = Bus::new_simulated(
+            adapter.simulator().unwrap().address("waveshare").unwrap(),
+            IO_TIMEOUT,
+        );
         assert!(valve_bus.read_valve(70).await.unwrap().feedback > 0);
         assert!(valve_bus.read_valve(71).await.unwrap().feedback > 0);
         let flows = adapter.read_all().await;
         let flows = flows[0].reading.unwrap();
         assert!(flows.hot_flow_lpm > 0.0, "{flows:?}");
         assert!(flows.cold_flow_lpm > 0.0, "{flows:?}");
-        let mut bus = Bus::new(simulator.address("waveshare").unwrap(), IO_TIMEOUT);
+        let mut bus = Bus::new_simulated(
+            adapter.simulator().unwrap().address("waveshare").unwrap(),
+            IO_TIMEOUT,
+        );
         assert_eq!(bus.read_valve(70).await.unwrap().target, 5000);
         assert_eq!(bus.read_valve(71).await.unwrap().target, 2500);
     }
@@ -685,14 +717,16 @@ mod tests {
         let simulator = Simulator::start(config.simulated_installation().unwrap())
             .await
             .unwrap();
-        config
-            .use_simulated_endpoints(simulator.addresses())
-            .unwrap();
         simulator
             .leave_flowmeter_reads_unanswered("dr134", 50, 1)
             .unwrap();
 
-        let mut adapter = ModbusAdapter::connect_simulated(&config).await.unwrap();
+        let mut adapter = ModbusAdapter::new(
+            Installation::with_simulator(config, simulator, IO_TIMEOUT)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         let samples = adapter.read_all().await;
         assert!(samples[0].reading.is_none());
         assert!(samples[0].error.is_some());

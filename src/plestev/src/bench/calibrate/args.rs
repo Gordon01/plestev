@@ -5,7 +5,6 @@ use serde::Serialize;
 
 use crate::bench::load_config;
 use crate::config::{CALIBRATION_STEP as STEP, CalibrationLimits};
-use crate::net::Endpoint;
 
 #[derive(Debug, clap::Parser)]
 #[command(
@@ -46,9 +45,7 @@ pub struct Args {
 #[derive(Clone, Debug)]
 pub(super) struct Endpoints {
     pub valve_gateway: String,
-    pub valve: Endpoint,
     pub flowmeter_gateway: String,
-    pub flowmeter: Endpoint,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -133,9 +130,7 @@ impl Args {
         };
         let endpoints = Endpoints {
             valve_gateway: valve_inventory.gateway.clone(),
-            valve: branch.valve.endpoint,
             flowmeter_gateway: meter_inventory.gateway.clone(),
-            flowmeter: flowmeter.endpoint.clone(),
         };
         Ok((settings, endpoints))
     }

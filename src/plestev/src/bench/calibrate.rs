@@ -20,9 +20,12 @@ use plestev_sim::Simulator;
 use thiserror::Error;
 use tokio::time::{self, Instant};
 
-use super::{Buses, MoveOptions, Settlement, load_config, resolve, ticker};
+use super::{Buses, MoveOptions, Settlement, load_config, ticker};
 use crate::config::{CALIBRATION_STEP as STEP, MIN_CALIBRATION_FLOW_LPM as MIN_FLOW_LPM};
-use crate::modbus::{IO_TIMEOUT, NoReply, Resends, Unanswered};
+use crate::{
+    installation::{Installation, Mode},
+    modbus::{IO_TIMEOUT, NoReply, Resends, Unanswered},
+};
 pub use args::Args;
 use args::{Endpoints, Settings};
 use curve::{Calibration, Point};
@@ -80,20 +83,20 @@ async fn open(
     simulated: bool,
     config_path: Option<&Path>,
 ) -> Result<(Buses, Option<Simulator>)> {
-    if simulated {
-        let config = load_config(config_path)?;
-        let simulator = Simulator::start(config.simulated_installation()?).await?;
-        let valve = simulator
-            .address(&endpoints.valve_gateway)
-            .with_context(|| format!("simulator has no gateway {}", endpoints.valve_gateway))?;
-        let flowmeter = simulator
-            .address(&endpoints.flowmeter_gateway)
-            .with_context(|| format!("simulator has no gateway {}", endpoints.flowmeter_gateway))?;
-        return Ok((Buses::new(valve, flowmeter, IO_TIMEOUT), Some(simulator)));
-    }
-    let valve = resolve(&endpoints.valve).await?;
-    let flowmeter = resolve(&endpoints.flowmeter).await?;
-    Ok((Buses::new(valve, flowmeter, IO_TIMEOUT), None))
+    let mode = if simulated {
+        Mode::Simulate
+    } else {
+        Mode::Live
+    };
+    let installation =
+        Installation::open_with_timeout(load_config(config_path)?, mode, IO_TIMEOUT).await?;
+    let valve_endpoint = installation.gateway_endpoint(&endpoints.valve_gateway)?;
+    let meter_endpoint = installation.gateway_endpoint(&endpoints.flowmeter_gateway)?;
+    let buses = installation.into_bus_pair(&valve_endpoint, &meter_endpoint)?;
+    Ok((
+        Buses::from_parts(buses.first, buses.second),
+        buses.simulator,
+    ))
 }
 
 fn progress(out: &mut dyn Write, message: impl fmt::Display) {

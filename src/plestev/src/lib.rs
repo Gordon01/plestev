@@ -4,6 +4,7 @@ pub mod bench;
 pub mod config;
 pub mod controller;
 pub mod gateway;
+pub mod installation;
 pub mod modbus;
 pub mod mqtt;
 mod net;

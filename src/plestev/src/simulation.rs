@@ -3,20 +3,17 @@ use std::{path::Path, time::Duration};
 use crate::{
     config::{OutletKind, ServiceConfig},
     controller::{OutletController, SupplyReading, ValveDemand},
-    modbus::{Bus, ModbusAdapter},
+    installation::Mode,
+    modbus::ModbusAdapter,
 };
-use plestev_sim::Simulator;
 use tokio::time::Instant;
 
 #[tokio::test]
 async fn configured_shower_reaches_its_temperature_and_flow_targets() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
-    let mut config = ServiceConfig::load(&path).unwrap();
-    let simulator = Simulator::start(config.simulated_installation().unwrap())
+    let config = ServiceConfig::load(&path).unwrap();
+    let mut adapter = ModbusAdapter::connect(&config, Mode::Simulate)
         .await
-        .unwrap();
-    config
-        .use_simulated_endpoints(simulator.addresses())
         .unwrap();
     let supply_config = config.supply.unwrap();
     let supply = SupplyReading {
@@ -30,7 +27,6 @@ async fn configured_shower_reaches_its_temperature_and_flow_targets() {
     };
     let probe = config.probes.iter().find(|item| item.id == *probe).unwrap();
     let modeled_probe = (probe.gateway.as_str(), probe.unit.get());
-    let mut adapter = ModbusAdapter::connect_simulated(&config).await.unwrap();
     let mut reading = adapter.read_all().await[0].reading.unwrap();
     let now = Instant::now().into_std();
     let mut controller = OutletController::new(config.outlets[0].clone(), now, None);
@@ -49,7 +45,9 @@ async fn configured_shower_reaches_its_temperature_and_flow_targets() {
         max_hot_measured_liters = max_hot_measured_liters.max(reading.hot_measured_liters.unwrap());
         max_hot_flow_lpm = max_hot_flow_lpm.max(reading.hot_flow_lpm);
         max_modeled_water_c = max_modeled_water_c.max(
-            simulator
+            adapter
+                .simulator()
+                .unwrap()
                 .modeled_water_at_probe_c(modeled_probe.0, modeled_probe.1)
                 .unwrap(),
         );
@@ -82,24 +80,16 @@ async fn meterless_mixing_experiment_exposes_probe_lag_after_cold_loss() {
     const STEP: Duration = Duration::from_millis(50);
 
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
-    let mut config = ServiceConfig::load(&path).unwrap();
-    let simulator = Simulator::start(config.simulated_installation().unwrap())
-        .await
-        .unwrap();
-    config
-        .use_simulated_endpoints(simulator.addresses())
-        .unwrap();
+    let config = ServiceConfig::load(&path).unwrap();
     let outlet = &config.outlets[0];
     let OutletKind::Mixing { probe, .. } = &outlet.kind else {
         panic!("expected a mixing outlet");
     };
     let probe = config.probes.iter().find(|item| &item.id == probe).unwrap();
     let unit = probe.unit.get();
-    let mut probe_bus = Bus::new(
-        simulator.address(&probe.gateway).unwrap(),
-        Duration::from_millis(400),
-    );
-    let mut adapter = ModbusAdapter::connect_simulated(&config).await.unwrap();
+    let mut adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+        .await
+        .unwrap();
     let supply = config.supply.unwrap();
     let (target_c, _, trip_c) = outlet.temperature_limits().unwrap();
     let hot_fraction = (target_c - supply.cold_temperature_c)
@@ -118,7 +108,11 @@ async fn meterless_mixing_experiment_exposes_probe_lag_after_cold_loss() {
         }
     };
 
-    let mut probe_c = probe_bus.read_probe_temperature(unit).await.unwrap();
+    let mut probe_c = adapter.read_all().await[0]
+        .reading
+        .unwrap()
+        .mixed_temperature_c
+        .unwrap();
     for _ in 0..1200 {
         assert!(probe_c < trip_c, "unexpected nominal trip: {probe_c} °C");
         adapter
@@ -126,9 +120,15 @@ async fn meterless_mixing_experiment_exposes_probe_lag_after_cold_loss() {
             .await
             .unwrap();
         crate::advance_test_time(STEP).await;
-        probe_c = probe_bus.read_probe_temperature(unit).await.unwrap();
+        probe_c = adapter.read_all().await[0]
+            .reading
+            .unwrap()
+            .mixed_temperature_c
+            .unwrap();
     }
-    let water_c = simulator
+    let water_c = adapter
+        .simulator()
+        .unwrap()
         .modeled_water_at_probe_c(&probe.gateway, unit)
         .unwrap();
     assert!((probe_c - target_c).abs() <= 1.0, "probe: {probe_c} °C");
@@ -151,8 +151,14 @@ async fn meterless_mixing_experiment_exposes_probe_lag_after_cold_loss() {
             .await
             .unwrap();
         crate::advance_test_time(STEP).await;
-        probe_c = probe_bus.read_probe_temperature(unit).await.unwrap();
-        let water_c = simulator
+        probe_c = adapter.read_all().await[0]
+            .reading
+            .unwrap()
+            .mixed_temperature_c
+            .unwrap();
+        let water_c = adapter
+            .simulator()
+            .unwrap()
             .modeled_water_at_probe_c(&probe.gateway, unit)
             .unwrap();
         max_water_c = max_water_c.max(water_c);

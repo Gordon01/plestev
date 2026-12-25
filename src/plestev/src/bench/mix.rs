@@ -17,9 +17,10 @@ use plestev_sim::Simulator;
 use thiserror::Error;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
-use super::{Buses, load_config, resolve};
+use super::{Buses, load_config};
 use crate::{
     config::{OutletKind, ServiceConfig},
+    installation::{Installation, Mode},
     modbus::{Bus, IO_TIMEOUT, NoReply, Resends, Unanswered},
 };
 
@@ -66,7 +67,6 @@ pub struct Args {
 struct Device {
     unit: u8,
     gateway: String,
-    endpoint: crate::net::Endpoint,
 }
 
 struct Setup {
@@ -258,7 +258,6 @@ impl Args {
                         .context("configured hot valve disappeared")?
                         .gateway
                         .clone(),
-                    endpoint: hot_branch.valve.endpoint,
                 },
                 cold_valve: Device {
                     unit: cold_branch.valve.unit,
@@ -269,7 +268,6 @@ impl Args {
                         .context("configured cold valve disappeared")?
                         .gateway
                         .clone(),
-                    endpoint: cold_branch.valve.endpoint,
                 },
                 hot_meter: Device {
                     unit: hot_meter.unit,
@@ -280,7 +278,6 @@ impl Args {
                         .context("configured hot flowmeter disappeared")?
                         .gateway
                         .clone(),
-                    endpoint: hot_meter.endpoint.clone(),
                 },
                 cold_meter: Device {
                     unit: cold_meter.unit,
@@ -291,7 +288,6 @@ impl Args {
                         .context("configured cold flowmeter disappeared")?
                         .gateway
                         .clone(),
-                    endpoint: cold_meter.endpoint.clone(),
                 },
                 probe: Device {
                     unit: probe.unit,
@@ -302,7 +298,6 @@ impl Args {
                         .context("configured temperature probe disappeared")?
                         .gateway
                         .clone(),
-                    endpoint: probe.endpoint,
                 },
                 max_opening: configured_opening,
                 max_flow_lpm,
@@ -320,13 +315,10 @@ pub(super) async fn run(args: Args, config_path: Option<&Path>) -> Result<()> {
 async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> Result<()> {
     let config = load_config(config_path)?;
     let (setup, plan) = args.setup(&config)?;
-    let simulator = if args.simulate {
-        let simulator = Simulator::start(config.simulated_installation()?)
-            .await
-            .context("start configured simulator for mix plan")?;
-        Some(simulator)
+    let installation_mode = if args.simulate {
+        Mode::Simulate
     } else {
-        None
+        Mode::Live
     };
     let output = RunOutput::create(output_root, args.simulate)?;
     let mut file = output.file;
@@ -360,7 +352,7 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
         ),
     )?;
 
-    let mut rig = open_rig(&setup, simulator).await?;
+    let mut rig = open_rig(&setup, config, installation_mode, None).await?;
     let started = Instant::now();
     if args.live
         && let Err(error) = preflight(&mut rig.buses, &setup, &mut file, started).await
@@ -435,24 +427,23 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
     }
 }
 
-async fn open_rig(setup: &Setup, simulator: Option<Simulator>) -> Result<Rig> {
-    let valve_endpoint = if let Some(simulator) = &simulator {
-        simulator
-            .address(&setup.hot_valve.gateway)
-            .with_context(|| format!("simulator has no gateway {}", setup.hot_valve.gateway))?
+async fn open_rig(
+    setup: &Setup,
+    config: ServiceConfig,
+    mode: Mode,
+    simulator: Option<Simulator>,
+) -> Result<Rig> {
+    let installation = if let Some(simulator) = simulator {
+        Installation::with_simulator(config, simulator, IO_TIMEOUT).await?
     } else {
-        resolve(&setup.hot_valve.endpoint).await?
+        Installation::open_with_timeout(config, mode, IO_TIMEOUT).await?
     };
-    let sensor_endpoint = if let Some(simulator) = &simulator {
-        simulator
-            .address(&setup.probe.gateway)
-            .with_context(|| format!("simulator has no gateway {}", setup.probe.gateway))?
-    } else {
-        resolve(&setup.probe.endpoint).await?
-    };
+    let valve_endpoint = installation.gateway_endpoint(&setup.hot_valve.gateway)?;
+    let sensor_endpoint = installation.gateway_endpoint(&setup.probe.gateway)?;
+    let buses = installation.into_bus_pair(&valve_endpoint, &sensor_endpoint)?;
     Ok(Rig {
-        buses: Buses::new(valve_endpoint, sensor_endpoint, IO_TIMEOUT),
-        _simulator: simulator,
+        buses: Buses::from_parts(buses.first, buses.second),
+        _simulator: buses.simulator,
     })
 }
 
@@ -1101,7 +1092,9 @@ hold_s = 2
         simulator
             .restart_valve_on_reversals(&setup.hot_valve.gateway, setup.hot_valve.unit, 1)
             .unwrap();
-        let mut rig = open_rig(&setup, Some(simulator)).await.unwrap();
+        let mut rig = open_rig(&setup, config, Mode::Simulate, Some(simulator))
+            .await
+            .unwrap();
         let mut trace = File::create(dir.0.join("restart.csv")).unwrap();
         writeln!(trace, "{CSV_HEADER}").unwrap();
         let started = Instant::now();
@@ -1136,7 +1129,9 @@ hold_s = 2
         let simulator = Simulator::start(config.simulated_installation().unwrap())
             .await
             .unwrap();
-        let mut rig = open_rig(&setup, Some(simulator)).await.unwrap();
+        let mut rig = open_rig(&setup, config, Mode::Simulate, Some(simulator))
+            .await
+            .unwrap();
         let mut trace = File::create(dir.0.join("preflight.csv")).unwrap();
         let started = Instant::now();
         preflight(&mut rig.buses, &setup, &mut trace, started)
@@ -1240,7 +1235,9 @@ hold_s = 5
         simulator
             .drop_out_flowmeter(&setup.hot_meter.gateway, unit, 60.0)
             .unwrap();
-        let mut rig = open_rig(&setup, Some(simulator)).await.unwrap();
+        let mut rig = open_rig(&setup, config, Mode::Simulate, Some(simulator))
+            .await
+            .unwrap();
         let mut trace = File::create(dir.0.join("stalled.csv")).unwrap();
         let started = Instant::now();
         let meter = rig.buses.meter().read_flowmeter(unit).await.unwrap();

@@ -172,8 +172,11 @@ fn live_takes_the_branch_limits_and_each_device_gateway() {
         (70, 50, 15, 15, 8.0, 60)
     );
     assert_eq!(
-        (endpoints.valve.to_string(), endpoints.flowmeter.to_string()),
-        ("valves.local:502".to_owned(), "meters.local:503".to_owned())
+        (
+            endpoints.valve_gateway.as_str(),
+            endpoints.flowmeter_gateway.as_str()
+        ),
+        ("valves", "meters")
     );
     let mut tightened = flags.to_vec();
     tightened.extend(["--max-flow-lpm", "6", "--flow-by", "10"]);

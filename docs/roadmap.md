@@ -51,9 +51,7 @@ matters and what it is waiting for.
 - **Hardware control.** The service remains simulation-only and requires the
   explicit `--simulate` flag. Physical
   operation needs accurate register maps, independent hardware protections
-  and a separate safety review. Its 400 ms Modbus timeout suits the simulator
-  only; through the bench gateway a request can take 450 ms, or about 700 ms
-  with another client polling. Cold-flow proof now waits for fresh K24
+  and a separate safety review. Cold-flow proof now waits for fresh K24
   measured-volume growth, requires two pulse increments, and monitors for
   stopped or falling volume during regulation. The mixing simulations run
   again and allow for measured meter settling, but these checks are not

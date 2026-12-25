@@ -94,7 +94,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
     let state_path = state_directory.join("faults.json");
     let mut persisted_faults = load_faults(&state_path)?;
 
-    let mut modbus = ModbusAdapter::connect(&config).await?;
+    let mut modbus = ModbusAdapter::connect_simulated(&config).await?;
     let supply = config.supply.map(|supply| SupplyReading {
         hot_temperature_c: supply.hot_temperature_c,
         cold_temperature_c: supply.cold_temperature_c,

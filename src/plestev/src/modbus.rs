@@ -2,7 +2,7 @@ use std::{collections::HashMap, net::SocketAddr, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use thiserror::Error;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, sleep_until, timeout};
 use tokio_modbus::{
     ExceptionCode,
     client::{Context as ModbusContext, tcp},
@@ -18,7 +18,9 @@ use plestev_devices::{
     sbwr,
 };
 
-const IO_TIMEOUT: Duration = Duration::from_millis(400);
+pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(1);
+const WRITE_QUIET: Duration = Duration::from_millis(200);
+pub(crate) const UNANSWERED_READS: u8 = 2;
 
 /// A Modbus exception answered by a unit; the connection stays usable.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -38,12 +40,86 @@ pub struct NoReply {
     what: String,
 }
 
+/// Counts consecutive unanswered reads of one device.
+#[derive(Default)]
+pub(crate) struct Unanswered(u8);
+
+impl Unanswered {
+    /// Allows up to two missing replies, leaving the caller in charge of retry timing.
+    pub(crate) fn tolerate<T>(&mut self, read: Result<T>) -> Result<Option<T>> {
+        match read {
+            Ok(reply) => {
+                self.0 = 0;
+                Ok(Some(reply))
+            }
+            Err(error) if error.is::<NoReply>() && self.0 < UNANSWERED_READS => {
+                self.0 += 1;
+                tracing::warn!(
+                    error = format_args!("{error:#}"),
+                    in_a_row = self.0,
+                    "read went unanswered; reading again"
+                );
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Tracks targets re-sent after the valve controller restarts.
+#[derive(Default)]
+pub(crate) struct Resends(u32);
+
+impl Resends {
+    pub(crate) fn count(&self) -> u32 {
+        self.0
+    }
+
+    pub(crate) async fn resend(&mut self, bus: &mut Bus, unit: u8, target: u16) -> Result<()> {
+        self.0 += 1;
+        tracing::warn!(
+            unit,
+            target,
+            resends = self.0,
+            "valve lost its target; re-sending it"
+        );
+        bus.set_valve_target(unit, target).await
+    }
+
+    /// Returns whether a write was needed. Feedback within the dead band of an unset
+    /// target is sufficient for regulation, but not for a verified close.
+    pub(crate) async fn reconcile(
+        &mut self,
+        bus: &mut Bus,
+        unit: u8,
+        status: a20::Status,
+        target: u16,
+    ) -> Result<bool> {
+        if status.target == target {
+            return Ok(false);
+        }
+        if status.target == a20::UNSET_TARGET {
+            if (i32::from(status.feedback) - i32::from(target)).unsigned_abs()
+                <= u32::from(a20::DEAD_BAND)
+            {
+                return Ok(false);
+            }
+            self.resend(bus, unit, target).await?;
+        } else {
+            bus.set_valve_target(unit, target).await?;
+        }
+        Ok(true)
+    }
+}
+
 /// One Modbus TCP connection shared by every unit behind an endpoint. Requests run one at a
 /// time; transport failures drop the connection so the next request reconnects.
 pub struct Bus {
     endpoint: SocketAddr,
     timeout: Duration,
     context: Option<ModbusContext>,
+    write_quiet: Duration,
+    quiet_until: Option<Instant>,
 }
 
 impl Bus {
@@ -52,11 +128,17 @@ impl Bus {
             endpoint,
             timeout,
             context: None,
+            write_quiet: WRITE_QUIET,
+            quiet_until: None,
         }
     }
 
     pub fn endpoint(&self) -> SocketAddr {
         self.endpoint
+    }
+
+    pub(crate) fn disconnect(&mut self) {
+        self.context = None;
     }
 
     async fn context(&mut self) -> Result<ModbusContext> {
@@ -76,11 +158,24 @@ impl Bus {
         &mut self,
         unit: u8,
         what: &str,
+        quiet_after: Duration,
         request: impl AsyncFnOnce(&mut ModbusContext) -> tokio_modbus::Result<T>,
     ) -> Result<T> {
+        if let Some(deadline) = self.quiet_until {
+            sleep_until(deadline).await;
+            self.quiet_until = None;
+        }
         let mut context = self.context().await?;
         context.set_slave(Slave(unit));
-        let response = match timeout(self.timeout, request(&mut context)).await {
+        if !quiet_after.is_zero() {
+            // A cancelled write can still reach the device.
+            self.quiet_until = Some(Instant::now() + self.timeout + quiet_after);
+        }
+        let response = timeout(self.timeout, request(&mut context)).await;
+        if !quiet_after.is_zero() {
+            self.quiet_until = Some(Instant::now() + quiet_after);
+        }
+        let response = match response {
             Err(_) => {
                 return Err(NoReply {
                     unit,
@@ -113,7 +208,7 @@ impl Bus {
     pub async fn read_holding(&mut self, unit: u8, address: u16, count: u16) -> Result<Vec<u16>> {
         let what = format!("read holding registers {address:#06x}+{count}");
         let registers = self
-            .transact(unit, &what, async |context| {
+            .transact(unit, &what, Duration::ZERO, async |context| {
                 context.read_holding_registers(address, count).await
             })
             .await?;
@@ -123,7 +218,7 @@ impl Bus {
     pub async fn read_input(&mut self, unit: u8, address: u16, count: u16) -> Result<Vec<u16>> {
         let what = format!("read input registers {address:#06x}+{count}");
         let registers = self
-            .transact(unit, &what, async |context| {
+            .transact(unit, &what, Duration::ZERO, async |context| {
                 context.read_input_registers(address, count).await
             })
             .await?;
@@ -150,7 +245,7 @@ impl Bus {
 
     pub async fn write_register(&mut self, unit: u8, address: u16, value: u16) -> Result<()> {
         let what = format!("write register {address:#06x}={value}");
-        self.transact(unit, &what, async |context| {
+        self.transact(unit, &what, Duration::ZERO, async |context| {
             context.write_single_register(address, value).await
         })
         .await
@@ -158,7 +253,7 @@ impl Bus {
 
     pub async fn write_registers(&mut self, unit: u8, address: u16, values: &[u16]) -> Result<()> {
         let what = format!("write registers {address:#06x}={values:?}");
-        self.transact(unit, &what, async |context| {
+        self.transact(unit, &what, self.write_quiet, async |context| {
             context.write_multiple_registers(address, values).await
         })
         .await
@@ -245,7 +340,8 @@ pub struct ModbusAdapter {
 }
 
 impl ModbusAdapter {
-    pub async fn connect(config: &ServiceConfig) -> Result<Self> {
+    /// Connects to the simulator endpoints installed in `config`.
+    pub async fn connect_simulated(config: &ServiceConfig) -> Result<Self> {
         let mut endpoint_buses = HashMap::new();
         let mut buses = Vec::new();
         for gateway in &config.gateways {
@@ -262,7 +358,9 @@ impl ModbusAdapter {
                     format!("gateway {} Modbus endpoint has no address", gateway.id)
                 })?;
             endpoint_buses.insert(gateway.modbus_endpoint.clone(), buses.len());
-            buses.push(Bus::new(address, IO_TIMEOUT));
+            let mut bus = Bus::new(address, IO_TIMEOUT);
+            bus.write_quiet = Duration::ZERO;
+            buses.push(bus);
         }
         let locate = |located: Located| -> Result<DeviceLocation> {
             let bus = endpoint_buses
@@ -427,6 +525,46 @@ mod tests {
     use plestev_sim::Simulator;
 
     #[tokio::test]
+    async fn another_unit_waits_after_a_multiple_register_write() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
+        let config = ServiceConfig::load(&path).unwrap();
+        let simulator = Simulator::start(config.simulated_installation().unwrap())
+            .await
+            .unwrap();
+        let mut bus = Bus::new(simulator.address("waveshare").unwrap(), IO_TIMEOUT);
+
+        bus.set_valve_target(70, 0).await.unwrap();
+        let acknowledged_at = Instant::now();
+        bus.read_valve(71).await.unwrap();
+        assert!(acknowledged_at.elapsed() >= Duration::from_millis(200));
+    }
+
+    #[tokio::test]
+    async fn reconcile_writes_changed_targets_and_ignores_unset_within_dead_band() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
+        let config = ServiceConfig::load(&path).unwrap();
+        let simulator = Simulator::start(config.simulated_installation().unwrap())
+            .await
+            .unwrap();
+        let mut bus = Bus::new(simulator.address("waveshare").unwrap(), IO_TIMEOUT);
+        let mut resends = Resends::default();
+        let unset = bus.read_valve(70).await.unwrap();
+        assert_eq!((unset.target, unset.feedback), (a20::UNSET_TARGET, 0));
+
+        assert!(!resends.reconcile(&mut bus, 70, unset, 110).await.unwrap());
+        assert_eq!(bus.read_valve(70).await.unwrap().target, a20::UNSET_TARGET);
+        assert!(resends.reconcile(&mut bus, 70, unset, 5000).await.unwrap());
+        let set = bus.read_valve(70).await.unwrap();
+        assert_eq!(set.target, 5000);
+        assert_eq!(resends.count(), 1);
+
+        assert!(!resends.reconcile(&mut bus, 70, set, 5000).await.unwrap());
+        assert!(resends.reconcile(&mut bus, 70, set, 0).await.unwrap());
+        assert_eq!(bus.read_valve(70).await.unwrap().target, 0);
+        assert_eq!(resends.count(), 1);
+    }
+
+    #[tokio::test]
     async fn cancelling_a_read_discards_its_connection_before_the_next_request() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = listener.local_addr().unwrap();
@@ -473,7 +611,7 @@ mod tests {
         config
             .use_simulated_endpoints(simulator.addresses())
             .unwrap();
-        let mut adapter = ModbusAdapter::connect(&config).await.unwrap();
+        let mut adapter = ModbusAdapter::connect_simulated(&config).await.unwrap();
         let readings = adapter.read_all().await;
         assert_eq!(readings.len(), 1);
         assert!(readings[0].error.is_none());
@@ -554,7 +692,7 @@ mod tests {
             .leave_flowmeter_reads_unanswered("dr134", 50, 1)
             .unwrap();
 
-        let mut adapter = ModbusAdapter::connect(&config).await.unwrap();
+        let mut adapter = ModbusAdapter::connect_simulated(&config).await.unwrap();
         let samples = adapter.read_all().await;
         assert!(samples[0].reading.is_none());
         assert!(samples[0].error.is_some());

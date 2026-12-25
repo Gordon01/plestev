@@ -122,7 +122,7 @@ async fn diagnostics_are_opt_in_and_an_armed_abort_reports_verified_closure() {
         .simulator
         .restart_valve_on_reversals("sim", 129, 1)
         .unwrap();
-    let output = bench.calibrate(3, "0.4", Some("plestev::bench=info")).await;
+    let output = bench.calibrate(3, "0.4", Some("plestev=info")).await;
     let transcript = String::from_utf8(output.stderr).unwrap();
     let logs = String::from_utf8(output.stdout).unwrap();
     assert!(!output.status.success());

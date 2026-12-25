@@ -25,16 +25,11 @@ use tokio::time::{self, Instant, Interval, MissedTickBehavior};
 use crate::{
     config::{DEFAULT_CONFIG, ServiceConfig},
     gateway,
-    modbus::{Bus, NoReply},
+    modbus::{Bus, Resends, Unanswered},
 };
 
 mod calibrate;
 mod mix;
-
-/// Reads of one device in a row that may go unanswered. The bench valve left at most one at a
-/// time, as its controller restarted, and meter 50 left one. More point to a dead device or
-/// bus, and a series of unanswered requests can stall the gateway.
-const UNANSWERED_READS: u8 = 2;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -230,12 +225,12 @@ impl Buses {
     }
 
     /// Drops every connection, so that the next request on each bus reconnects.
-    fn reconnect(&mut self, timeout: Duration) {
+    fn reconnect(&mut self) {
         for bus in [Some(&mut self.valve), self.meter.as_mut()]
             .into_iter()
             .flatten()
         {
-            *bus = Bus::new(bus.endpoint(), timeout);
+            bus.disconnect();
         }
     }
 }
@@ -472,51 +467,6 @@ impl Settlement {
     }
 }
 
-/// Re-sends a target that the valve lost when its controller restarted (see `docs/a20/`), as
-/// often as it loses it: a re-sent opening can restart the controller again.
-#[derive(Default)]
-struct Resends(u32);
-
-impl Resends {
-    async fn resend(&mut self, bus: &mut Bus, unit: u8, target: u16) -> Result<()> {
-        self.0 += 1;
-        tracing::warn!(
-            unit,
-            target,
-            resends = self.0,
-            "valve lost its target; re-sending it"
-        );
-        bus.set_valve_target(unit, target).await
-    }
-}
-
-/// Reads of one device that went unanswered in a row.
-#[derive(Default)]
-struct Unanswered(u8);
-
-impl Unanswered {
-    /// Passes a reply on, or turns a missing one into `None` until more than
-    /// [`UNANSWERED_READS`] go unanswered in a row.
-    fn tolerate<T>(&mut self, read: Result<T>) -> Result<Option<T>> {
-        match read {
-            Ok(reply) => {
-                self.0 = 0;
-                Ok(Some(reply))
-            }
-            Err(error) if error.is::<NoReply>() && self.0 < UNANSWERED_READS => {
-                self.0 += 1;
-                tracing::warn!(
-                    error = format_args!("{error:#}"),
-                    in_a_row = self.0,
-                    "read went unanswered; reading again"
-                );
-                Ok(None)
-            }
-            Err(error) => Err(error),
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct MoveReport {
     pub samples: Vec<Sample>,
@@ -572,7 +522,7 @@ pub async fn move_valve(
                 samples,
                 reached_after_s: since,
                 settled_after_s: sample.elapsed_s,
-                resends: resends.0,
+                resends: resends.count(),
             });
         }
         if sent.elapsed() >= options.timeout {
@@ -958,6 +908,7 @@ async fn probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modbus::{NoReply, UNANSWERED_READS};
     use plestev_devices::curve::ValveFlowModel;
     use plestev_sim::{
         Branch as SimBranch, Gateway, Installation, MeterConfig, Outlet, ValveConfig,

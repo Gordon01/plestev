@@ -17,14 +17,12 @@ use plestev_sim::Simulator;
 use thiserror::Error;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
-use super::{Buses, Resends, Unanswered, load_config, resolve};
+use super::{Buses, load_config, resolve};
 use crate::{
     config::{OutletKind, ServiceConfig},
-    modbus::{Bus, NoReply},
+    modbus::{Bus, IO_TIMEOUT, NoReply, Resends, Unanswered},
 };
 
-const IO_TIMEOUT: Duration = Duration::from_secs(1);
-const WRITE_GAP: Duration = Duration::from_millis(200);
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(60);
 const CLOSED_TOLERANCE: i16 = 150;
@@ -757,7 +755,6 @@ async fn run_plan(
                 step.hold_seconds()
             ),
         )?;
-        sleep(WRITE_GAP).await;
         buses
             .valve
             .set_valve_target(setup.cold_valve.unit, cold)
@@ -808,30 +805,25 @@ async fn run_plan(
                 cycle.cold_meter,
                 now,
             )?;
-            if needs_resend(cycle.hot_valve, hot) {
-                resends
-                    .resend(&mut buses.valve, setup.hot_valve.unit, hot)
-                    .await?;
-                record_event(
-                    file,
-                    started.elapsed().as_secs_f64(),
-                    "target_resent",
-                    &step.label,
-                    "hot valve target was unset",
-                )?;
-            }
-            if needs_resend(cycle.cold_valve, cold) {
-                sleep(WRITE_GAP).await;
-                resends
-                    .resend(&mut buses.valve, setup.cold_valve.unit, cold)
-                    .await?;
-                record_event(
-                    file,
-                    started.elapsed().as_secs_f64(),
-                    "target_resent",
-                    &step.label,
-                    "cold valve target was unset",
-                )?;
+            for (side, unit, status, target) in [
+                ("hot", setup.hot_valve.unit, cycle.hot_valve, hot),
+                ("cold", setup.cold_valve.unit, cycle.cold_valve, cold),
+            ] {
+                if resends
+                    .reconcile(&mut buses.valve, unit, status, target)
+                    .await?
+                {
+                    record_event(
+                        file,
+                        started.elapsed().as_secs_f64(),
+                        "target_resent",
+                        &step.label,
+                        &format!(
+                            "{side} valve target read {}, wanted {target}",
+                            status.target
+                        ),
+                    )?;
+                }
             }
             let changed = previous_registers
                 .as_ref()
@@ -866,11 +858,6 @@ async fn run_plan(
     Ok(())
 }
 
-fn needs_resend(status: a20::Status, target: u16) -> bool {
-    status.target == a20::UNSET_TARGET
-        && (i32::from(status.feedback) - i32::from(target)).unsigned_abs() > 110
-}
-
 async fn close(
     buses: &mut Buses,
     setup: &Setup,
@@ -879,7 +866,6 @@ async fn close(
     unreliable_meter: Option<u8>,
 ) -> Result<()> {
     let hot_result = buses.valve.set_valve_target(setup.hot_valve.unit, 0).await;
-    sleep(WRITE_GAP).await;
     let cold_result = buses.valve.set_valve_target(setup.cold_valve.unit, 0).await;
     for (unit, result) in [
         (setup.hot_valve.unit, hot_result),
@@ -913,7 +899,6 @@ async fn close(
                 Ok(status) if status.target != 0 => {
                     valves_closed = false;
                     let result = buses.valve.set_valve_target(unit, 0).await;
-                    sleep(WRITE_GAP).await;
                     let (event, detail) = match result {
                         Ok(()) => (
                             "close_target_resent",

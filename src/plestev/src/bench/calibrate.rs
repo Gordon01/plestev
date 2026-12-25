@@ -20,9 +20,9 @@ use plestev_sim::Simulator;
 use thiserror::Error;
 use tokio::time::{self, Instant};
 
-use super::{Buses, MoveOptions, Resends, Settlement, Unanswered, load_config, resolve, ticker};
+use super::{Buses, MoveOptions, Settlement, load_config, resolve, ticker};
 use crate::config::{CALIBRATION_STEP as STEP, MIN_CALIBRATION_FLOW_LPM as MIN_FLOW_LPM};
-use crate::modbus::NoReply;
+use crate::modbus::{IO_TIMEOUT, NoReply, Resends, Unanswered};
 pub use args::Args;
 use args::{Endpoints, Settings};
 use curve::{Calibration, Point};
@@ -48,7 +48,6 @@ const DIRECTION_SHIFT: u8 = 2;
 const STEEP_LPM_PER_PERCENT: f64 = 0.15;
 const FEEDBACK_SPREAD: u16 = 40;
 const CSV_HEADER: &str = "simulated,valve,flowmeter,valve_s,flow_s,direction,phase,target_percent,target,feedback,error,flow_lpm,total_liters,measured_liters,meter_timestamp,event,detail";
-const IO_TIMEOUT: Duration = Duration::from_secs(1);
 /// `timeout` bounds each step from the last time its target was sent. Valve 70 stops up to 120
 /// counts short of an opening target and stays there, inside its dead band.
 const MOTION: MoveOptions = MoveOptions {
@@ -350,7 +349,7 @@ async fn acquire(
         progress(sweep.out, format_args!("{reason} {closing}"));
         // Cancellation may have left a request half-read. Never depend on its connection,
         // the original deadline or a functioning CSV writer to send the emergency close.
-        sweep.buses.reconnect(IO_TIMEOUT);
+        sweep.buses.reconnect();
         sweep.previous = None;
         let close = time::timeout(
             CLOSE_LIMIT,

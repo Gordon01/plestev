@@ -55,7 +55,7 @@ const TOP_SPEED: f64 = 1275.0;
 const SPEED_UP_SECONDS: f64 = 0.85;
 /// A drive at rest does not start for a target this close to its position. On the bench,
 /// 110 never started at once, 105-114 sometimes started seconds later, and 120 always did.
-const DEAD_BAND: f64 = 110.0;
+pub const DEAD_BAND: u16 = 110;
 /// How long the feedback reads 0 after a restart. Read about every 0.23 s, 18 of 50 bench
 /// restarts showed one read of 0 and none showed two, which suggests about 0.1 s.
 const BOOT_SECONDS: f64 = 0.1;
@@ -181,7 +181,7 @@ impl Valve {
         }
         let target = f64::from(target);
         let error = target - self.position;
-        if self.goal.is_none() && error.abs() <= DEAD_BAND {
+        if self.goal.is_none() && error.abs() <= f64::from(DEAD_BAND) {
             return;
         }
         if error.signum() == self.heading {
@@ -201,7 +201,7 @@ impl Valve {
             if *left <= 0.0 {
                 self.reversing_seconds = None;
                 let target = f64::from(self.target.expect("a target write starts a reversal"));
-                if self.goal.is_some() || (target - self.position).abs() > DEAD_BAND {
+                if self.goal.is_some() || (target - self.position).abs() > f64::from(DEAD_BAND) {
                     self.goal = Some(target);
                 }
             }

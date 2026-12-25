@@ -30,7 +30,7 @@ async fn configured_shower_reaches_its_temperature_and_flow_targets() {
     };
     let probe = config.probes.iter().find(|item| item.id == *probe).unwrap();
     let modeled_probe = (probe.gateway.as_str(), probe.unit.get());
-    let mut adapter = ModbusAdapter::connect(&config).await.unwrap();
+    let mut adapter = ModbusAdapter::connect_simulated(&config).await.unwrap();
     let mut reading = adapter.read_all().await[0].reading.unwrap();
     let now = Instant::now().into_std();
     let mut controller = OutletController::new(config.outlets[0].clone(), now, None);
@@ -99,7 +99,7 @@ async fn meterless_mixing_experiment_exposes_probe_lag_after_cold_loss() {
         simulator.address(&probe.gateway).unwrap(),
         Duration::from_millis(400),
     );
-    let mut adapter = ModbusAdapter::connect(&config).await.unwrap();
+    let mut adapter = ModbusAdapter::connect_simulated(&config).await.unwrap();
     let supply = config.supply.unwrap();
     let (target_c, _, trip_c) = outlet.temperature_limits().unwrap();
     let hot_fraction = (target_c - supply.cold_temperature_c)

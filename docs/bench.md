@@ -41,7 +41,9 @@ When a valve and a meter shared the Waveshare's bus, the gateway served
 alternating requests to them once it enforced a quiet time on the bus
 (multi-host mode, 200 ms bus idle time). Each request then took 150–450 ms,
 so keep the default 1 s `--io-timeout-ms`. The valves alone still need that
-quiet time around writes, and a valve request takes about 225 ms.
+quiet time around writes, and a valve request takes about 225 ms. Plestev
+bench commands also wait at least 200 ms before the next request on the same
+bus after a function 16 write. Keep the gateway's quiet time for other clients.
 `plestev --config ./config.toml valve watch --branch shower-cold` checks a
 branch's valve and meter together. If replies stop, the gateway's byte counters in `plestev gateway waveshare show` tell a
 silent device from a lost request. See the
@@ -229,7 +231,7 @@ they happen. During the sweep, it reports each settled measurement, for example:
 
 A skipped point is shown because it reduces coverage. Recovered retries stay
 in the CSV rather than interrupting the transcript. Set
-`RUST_LOG=plestev::bench=info` to also see diagnostic logs, including retry
+`RUST_LOG=plestev=info` to also see diagnostic logs, including retry
 details and unrounded settled readings. On an abort after motion was
 attempted, watch for the closure outcome; do not assume flow has stopped.
 

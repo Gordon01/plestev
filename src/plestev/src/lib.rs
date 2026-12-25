@@ -5,6 +5,7 @@ pub mod config;
 pub mod controller;
 pub mod gateway;
 pub mod installation;
+mod meter_progress;
 pub mod modbus;
 pub mod mqtt;
 mod net;

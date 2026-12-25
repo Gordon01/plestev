@@ -14,13 +14,13 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use plestev_devices::{a20, k24, sbwr};
 use plestev_sim::Simulator;
-use thiserror::Error;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 use super::{Buses, load_config};
 use crate::{
     config::{OutletKind, ServiceConfig},
     installation::{Installation, Mode},
+    meter_progress::{FLOW_BY_PERCENT, MeterProgress, MeterReset, MeterStopped},
     modbus::{Bus, IO_TIMEOUT, NoReply, Resends, Unanswered},
 };
 
@@ -28,8 +28,6 @@ const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(60);
 const CLOSED_TOLERANCE: i16 = 150;
 const CLOSED_FLOW_LPM: f64 = 0.1;
-const FLOW_BY_PERCENT: u8 = 25;
-
 const CSV_HEADER: &str = concat!(
     "elapsed_s,event,step,hot_target,hot_feedback,hot_error,hot_valve_s,",
     "cold_target,cold_feedback,cold_error,cold_valve_s,",
@@ -97,46 +95,6 @@ struct Cycle {
     cold_meter: k24::Snapshot,
     probe: sbwr::Snapshot,
     timings: [f64; 5],
-}
-
-#[derive(Debug, Error)]
-#[error("K24 unit {0} measured volume stopped rising while its valve was open")]
-struct MeterStopped(u8);
-
-#[derive(Debug, Error)]
-#[error("K24 unit {unit} reported a reversed clock or decreasing volume")]
-struct MeterReset {
-    unit: u8,
-}
-
-#[derive(Default)]
-struct MeterProgress {
-    previous: Option<k24::Snapshot>,
-    growth_due: Option<Instant>,
-}
-
-impl MeterProgress {
-    fn check(&mut self, unit: u8, opening: u8, meter: k24::Snapshot, now: Instant) -> Result<()> {
-        let previous = self.previous.replace(meter);
-        if previous.is_some_and(|previous| {
-            meter.measured_liters < previous.measured_liters
-                || meter.total_liters < previous.total_liters
-                || meter.timestamp < previous.timestamp
-        }) {
-            bail!(MeterReset { unit });
-        }
-        if opening < FLOW_BY_PERCENT {
-            self.growth_due = None;
-        } else {
-            let due = self.growth_due.get_or_insert(now + Duration::from_secs(12));
-            if previous.is_some_and(|previous| meter.measured_liters > previous.measured_liters) {
-                *due = now + Duration::from_secs(12);
-            } else if now >= *due {
-                bail!(MeterStopped(unit));
-            }
-        }
-        Ok(())
-    }
 }
 
 impl Args {

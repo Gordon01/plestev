@@ -44,7 +44,8 @@ read straight after it, from the branch's meter. `write` uses function 06 for a 
 When a valve and a meter shared the Waveshare's bus, the gateway served
 alternating requests to them once it enforced a quiet time on the bus
 (multi-host mode, 200 ms bus idle time). Each request then took 150–450 ms,
-so keep the default 1 s `--io-timeout-ms`.
+so keep the default 1 s `--io-timeout-ms`. With the valves alone on it and a
+20 ms bus idle time, a valve read takes about 45 ms.
 `plestev --config ./config.toml valve watch --branch shower-cold` checks a
 branch's valve and meter together. If replies stop, the gateway's byte counters in `plestev gateway waveshare show` tell a
 silent device from a lost request. See the

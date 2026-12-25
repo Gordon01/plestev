@@ -18,9 +18,10 @@ are on the [DR134](../dr134/README.md). Before that, valve 71 and K24 meter
 51 shared it, and the measurements below come from that layout.
 
 It converts Modbus TCP to RTU in multi-host mode with a 512 ms multi-host
-wait, a 200 ms bus idle time and a 3 ms packet interval. The bus idle time is
-what lets clients alternate between the two units; see
-[quiet time between units](#quiet-time-between-units).
+wait, a 20 ms bus idle time and a 3 ms packet interval. The valves need no
+quiet time between each other; the earlier 200 ms let a valve and a meter
+share the bus. See [quiet time between units](#quiet-time-between-units) and
+[valves alone](#valves-alone).
 
 ## Configuration
 
@@ -74,7 +75,7 @@ gateway:
 plestev gateway waveshare discover                   # broadcast a search
 plestev gateway waveshare show --host 192.168.1.200  # identity, settings, counters
 plestev gateway waveshare set --host 192.168.1.200 --device-id 28-82-C7-34-23-DE \
-    --mode multi-host --multi-host-wait-ms 512 --bus-idle-ms 200 --dry-run
+    --mode multi-host --multi-host-wait-ms 512 --bus-idle-ms 20 --dry-run
 ```
 
 `--host` also reads `PLESTEV_GATEWAY`. `--simulate` uses an in-process
@@ -147,7 +148,7 @@ device_id = "28-82-C7-34-23-DE"
 protocol = "modbus-tcp"
 mode = "multi-host"
 multi_host_wait_ms = 512
-bus_idle_ms = 200
+bus_idle_ms = 20
 ```
 
 Gateway inventory is recorded under `[[gateways]]` in the installation
@@ -263,6 +264,32 @@ average and up to 681 ms, because the gateway queues their requests. Plestev's
 `probe` of both units and `valve watch --flowmeter` work in this mode.
 Multi-host mode does not cache: every request goes to the bus.
 
+### Valves alone
+
+On 25 December 2026, with only valves 70 and 71 on the bus, the bus idle time
+was stepped down in multi-host mode (512 ms wait). One client read registers
+`0-3` in the order 70, 70, 71, 71, which covers all four ordered pairs of
+units, with a 1.5 s timeout. No valve moved.
+
+| Bus idle | Reads answered | Median latency | p95 latency | Reads/s |
+| --- | --- | --- | --- | --- |
+| 200 ms | 240 of 240 | 226 ms | 309 ms | 4.44 |
+| 150 ms | 240 of 240 | 176 ms | 250 ms | 5.70 |
+| 100 ms | 240 of 240 | 126 ms | 210 ms | 7.89 |
+| 50 ms | 240 of 240 | 76 ms | 80 ms | 13.20 |
+| 20 ms | 900 of 900 | 46 ms | 50 ms | 21.79 |
+| 10 ms | 240 of 240 | 36 ms | 42 ms | 26.83 |
+| 5 ms | 240 of 240 | 35 ms | 41 ms | 27.59 |
+| 1 ms | 240 of 240 | 35 ms | 41 ms | 27.65 |
+
+A valve answers a read straight after the other valve's reply, so the quiet
+time [above](#quiet-time-between-units) is needed only next to a meter.
+Below 10 ms the latency stops falling, at the valve's own reply time. Two
+independent clients, 450 reads each, got 900 of 900 at 20 ms, with a median
+of 91 ms each. The bench uses 20 ms, the minimum Vircom suggests at 9600
+baud. Writes and reads during a move were not timed. If a meter returns to
+this bus, go back to 200 ms.
+
 ### Requests devices never answer
 
 Devices never answer some requests: function 06 to the A20-485, and K24
@@ -282,7 +309,8 @@ This may explain the mismatched reply to an emergency close in the
 
 ### Rules for bench use
 
-- Keep the gateway in multi-host mode with a bus idle time of at least 200 ms.
+- Keep the gateway in multi-host mode. With only valves on the bus, a 20 ms
+  bus idle time is enough; with a meter on it, use at least 200 ms.
 - Give requests a timeout of at least 1 s, since each one waits for the bus
   idle time and possibly for other clients' requests.
 - Never send requests a device does not answer.
@@ -293,7 +321,7 @@ To restore the bench settings:
 
 ```sh
 plestev gateway waveshare set --host 192.168.1.200 --device-id 28-82-C7-34-23-DE \
-    --mode multi-host --multi-host-wait-ms 512 --bus-idle-ms 200
+    --mode multi-host --multi-host-wait-ms 512 --bus-idle-ms 20
 ```
 
 ## Web interface

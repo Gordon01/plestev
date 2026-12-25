@@ -5,12 +5,10 @@ matters and what it is waiting for.
 
 ## Bench and calibration
 
-- **Meter 50 wet verification.** Check meter 50 against a bucket at about
-  30 % on the hot branch. The [jammed gears](k24/README.md#bench-behaviour)
-  were cleared, but accuracy under flow has not been checked since. Valve
-  70's [calibration](a20/README.md#valve-70) needs a rerun only if the meter
-  proves nonlinear or faulty: its demand table is relative to full scale, so
-  a constant scale error changes only the L/min values.
+- **Mixing experiments and probe model.** Prepare and run scripted hot/cold
+  valve experiments to measure mixing, transport delay and probe response.
+  Update the [SBWR probe model](sbwr/README.md) and simulator from the recorded
+  data. Runner and plans come first; live runs are pending supervised approval.
 - **Wet calibration.** Check whether the [valve 71 flow bump](a20/README.md#valve-71-flow-bump)
   repeats with longer holds near 58–63 % in both directions, against a
   reference hold above 70 %. Valve 70 scattered in the same range while

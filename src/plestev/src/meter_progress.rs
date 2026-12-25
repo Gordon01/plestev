@@ -22,9 +22,22 @@ pub(crate) struct MeterReset {
 pub(crate) struct MeterProgress {
     previous: Option<k24::Snapshot>,
     growth_due: Option<Instant>,
+    reliability: Reliability,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Reliability {
+    #[default]
+    Unknown,
+    Proven,
+    Failed,
 }
 
 impl MeterProgress {
+    pub(crate) fn can_verify_stopped_flow(&self) -> bool {
+        self.reliability == Reliability::Proven
+    }
+
     pub(crate) fn check(
         &mut self,
         unit: u8,
@@ -38,6 +51,7 @@ impl MeterProgress {
                 || meter.total_liters < previous.total_liters
                 || meter.timestamp < previous.timestamp
         }) {
+            self.reliability = Reliability::Failed;
             bail!(MeterReset { unit });
         }
         if opening_percent < FLOW_BY_PERCENT {
@@ -46,7 +60,9 @@ impl MeterProgress {
             let due = self.growth_due.get_or_insert(now + PROGRESS_TIMEOUT);
             if previous.is_some_and(|previous| meter.measured_liters > previous.measured_liters) {
                 *due = now + PROGRESS_TIMEOUT;
+                self.reliability = Reliability::Proven;
             } else if now >= *due {
+                self.reliability = Reliability::Failed;
                 bail!(MeterStopped(unit));
             }
         }

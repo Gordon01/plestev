@@ -326,6 +326,8 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
         return Err(error);
     }
     let deadline = started + Duration::from_secs(u64::from(setup.max_seconds));
+    let mut hot_meter = MeterProgress::default();
+    let mut cold_meter = MeterProgress::default();
     let result = tokio::select! {
         biased;
         signal = tokio::signal::ctrl_c() => {
@@ -334,7 +336,18 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
                 Err(error) => Err(error).context("listen for Ctrl+C during mix run"),
             }
         }
-        run = timeout_at(deadline, run_plan(&mut rig.buses, &setup, &plan, &mut file, started)) => {
+        run = timeout_at(
+            deadline,
+            run_plan(
+                &mut rig.buses,
+                &setup,
+                &plan,
+                &mut file,
+                started,
+                &mut hot_meter,
+                &mut cold_meter,
+            ),
+        ) => {
             run.context("mix plan deadline reached").and_then(|result| result)
         }
     };
@@ -352,18 +365,23 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
             "could not record mix abort before closure"
         );
     }
-    let unreliable_meter = result.as_ref().err().and_then(|error| {
-        error
-            .downcast_ref::<MeterStopped>()
-            .map(|stopped| stopped.0)
-            .or_else(|| error.downcast_ref::<MeterReset>().map(|reset| reset.unit))
-            .or_else(|| {
-                error
-                    .downcast_ref::<NoReply>()
-                    .map(|reply| reply.unit)
-                    .filter(|unit| [setup.hot_meter.unit, setup.cold_meter.unit].contains(unit))
-            })
-    });
+    let unreliable_meter = result
+        .as_ref()
+        .err()
+        .and_then(|error| {
+            error
+                .downcast_ref::<MeterStopped>()
+                .map(|stopped| stopped.0)
+                .or_else(|| error.downcast_ref::<MeterReset>().map(|reset| reset.unit))
+                .or_else(|| {
+                    error
+                        .downcast_ref::<NoReply>()
+                        .map(|reply| reply.unit)
+                        .filter(|unit| [setup.hot_meter.unit, setup.cold_meter.unit].contains(unit))
+                })
+        })
+        .or_else(|| (!hot_meter.can_verify_stopped_flow()).then_some(setup.hot_meter.unit))
+        .or_else(|| (!cold_meter.can_verify_stopped_flow()).then_some(setup.cold_meter.unit));
     let close_result = timeout(
         CLOSE_TIMEOUT,
         close(&mut rig.buses, &setup, &mut file, started, unreliable_meter),
@@ -670,11 +688,11 @@ async fn run_plan(
     plan: &plan::Plan,
     file: &mut File,
     started: Instant,
+    hot_meter: &mut MeterProgress,
+    cold_meter: &mut MeterProgress,
 ) -> Result<()> {
     let mut previous_registers: Option<[u16; sbwr::reg::COUNT]> = None;
     let mut resends = Resends::default();
-    let mut hot_meter = MeterProgress::default();
-    let mut cold_meter = MeterProgress::default();
     for step in &plan.steps {
         let step_started = Instant::now();
         let hot =
@@ -981,10 +999,10 @@ mod tests {
         fs::write(
             &plan_path,
             r#"[[step]]
-label = "brief mixed flow"
+label = "mixed flow with meter proof"
 hot = 25
 cold = 25
-hold_s = 1
+hold_s = 8
 "#,
         )
         .unwrap();
@@ -1056,9 +1074,21 @@ hold_s = 2
         let mut trace = File::create(dir.0.join("restart.csv")).unwrap();
         writeln!(trace, "{CSV_HEADER}").unwrap();
         let started = Instant::now();
-        run_plan(&mut rig.buses, &setup, &plan, &mut trace, started)
-            .await
-            .unwrap();
+        let mut hot_meter = MeterProgress::default();
+        let mut cold_meter = MeterProgress::default();
+        run_plan(
+            &mut rig.buses,
+            &setup,
+            &plan,
+            &mut trace,
+            started,
+            &mut hot_meter,
+            &mut cold_meter,
+        )
+        .await
+        .unwrap();
+        assert!(hot_meter.can_verify_stopped_flow());
+        assert!(cold_meter.can_verify_stopped_flow());
         close(&mut rig.buses, &setup, &mut trace, started, None)
             .await
             .unwrap();
@@ -1127,7 +1157,7 @@ hold_s = 2
     }
 
     #[tokio::test]
-    async fn over_limit_flow_aborts_and_still_verifies_closure() {
+    async fn over_limit_flow_aborts_without_claiming_unproven_meter_closure() {
         let dir = TestDir::new();
         let plan_path = dir.0.join("over-limit.toml");
         fs::write(
@@ -1153,7 +1183,7 @@ hold_s = 5
         ])
         .unwrap();
         let error = run_in(args, Some(&config_path), &dir.0).await.unwrap_err();
-        assert!(error.to_string().contains("exceeds limit"), "{error:#}");
+        assert!(format!("{error:#}").contains("exceeds limit"), "{error:#}");
         let trace = fs::read_dir(&dir.0)
             .unwrap()
             .filter_map(Result::ok)
@@ -1166,7 +1196,8 @@ hold_s = 5
             .unwrap();
         let content = fs::read_to_string(trace.path()).unwrap();
         assert!(content.contains("abort"), "{content}");
-        assert!(content.contains("closed_verified"), "{content}");
+        assert!(content.contains("flow_unverified"), "{content}");
+        assert!(!content.contains("closed_verified"), "{content}");
     }
 
     #[tokio::test]
@@ -1200,11 +1231,13 @@ hold_s = 5
         let started = Instant::now();
         let meter = rig.buses.meter().read_flowmeter(unit).await.unwrap();
         let mut progress = MeterProgress::default();
+        assert!(!progress.can_verify_stopped_flow());
         progress.check(unit, 25, meter, started).unwrap();
         let stalled = progress
             .check(unit, 27, meter, started + Duration::from_secs(12))
             .unwrap_err();
         let unreliable = stalled.downcast_ref::<MeterStopped>().unwrap().0;
+        assert!(!progress.can_verify_stopped_flow());
         assert!(
             close(
                 &mut rig.buses,

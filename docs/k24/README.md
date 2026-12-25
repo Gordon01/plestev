@@ -146,9 +146,11 @@ price at `0x0011` went unanswered, while function 06 there was acknowledged
 from unit 51.
 
 Because both meters share the DR134 bus with the SBWR probe, that bus stays
-at 9600. A faster bus would only shorten the wire time anyway: at 9600 a
-two-register read of meter 51 took a median 269 ms and at least 76 ms, most
-of it the DR134's 200 ms poll interval.
+at 9600. A faster bus would only shorten the wire time anyway: at 9600 and a
+200 ms poll interval, a two-register read of meter 51 took a median 269 ms
+and at least 76 ms, most of it the interval. Shortening the
+[DR134 poll interval](../dr134/README.md#poll-interval) to 50 ms brought the
+median to about 117 ms.
 
 ## Simulation
 

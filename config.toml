@@ -56,7 +56,7 @@ capacity_lpm = 16.0
 # [gateways.management.settings]
 # mode = "multi-host"
 # poll_timeout_ms = 200
-# poll_interval_ms = 200
+# poll_interval_ms = 50
 
 [[outlets]]
 id = "shower"

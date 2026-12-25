@@ -25,8 +25,8 @@ The bench unit is at `192.168.1.112` (DHCP), MAC `d4-ad-20-e2-f8-71`,
 firmware V2.0.07 with web pages V4304. It is a TCP server on port 502 for up
 to 4 clients and drops the oldest when another connects. Its serial side runs
 at 9600 baud, 8N1, and its Modbus gateway is in multi-host mode with a
-200 ms poll timeout, a 200 ms poll interval and no abnormal response (see
-[Observed behaviour](#observed-behaviour)). It restarts itself after an hour
+200 ms poll timeout, a 50 ms poll interval and no abnormal response (see
+[Poll interval](#poll-interval)). It restarts itself after an hour
 without network data.
 
 It serves its own RS-485 bus, separate from the Waveshare's. Since 24
@@ -83,7 +83,7 @@ On the bench unit:
 ```sh
 plestev gateway dr134 show --host 192.168.1.112  # identity, settings, clients
 plestev gateway dr134 set --host 192.168.1.112 --mac d4-ad-20-e2-f8-71 \
-    --mode multi-host --poll-interval-ms 200 --dry-run
+    --mode multi-host --poll-interval-ms 50 --dry-run
 ```
 
 `--host` also reads `PLESTEV_GATEWAY`. `--user` and `--password` default to
@@ -130,7 +130,7 @@ mac = "d4-ad-20-e2-f8-71"
 
 [gateways.management.settings]
 mode = "multi-host"
-poll_interval_ms = 200
+poll_interval_ms = 50
 ```
 
 As with the [Waveshare](../gateway/README.md#at-service-start), gateway
@@ -204,8 +204,39 @@ moved, no water flowed, and the test did not inspect the RS-485 electrical
 waveform. The DR134 was restored to multi-host mode with its original
 200 ms settings and all three devices answered afterwards.
 
-For this wiring, keep gateway-enforced multi-host spacing at 200 ms; a
+For this wiring, keep the gateway spacing requests in multi-host mode; a
 per-client delay cannot coordinate independent clients. The single-client
 simple-mode result does not justify a production client delay or changing
 other gateways. These measurements do not identify the electrical cause and
 do not repeat the former valve-and-meter bus test above.
+
+### Poll interval
+
+Later on 25 December 2026, the same dry wiring was read in multi-host mode
+with the poll timeout left at 200 ms and the poll interval stepped down. One
+client cycled meters 50 and 51 and probe 30 in an order that covers all nine
+ordered pairs of units, with a 1.5 s timeout:
+
+| Poll interval | Reads answered | Median latency | p95 latency | Reads/s |
+| --- | --- | --- | --- | --- |
+| 200 ms | 270 of 270 | 267 ms | 336 ms | 3.87 |
+| 150 ms | 270 of 270 | 217 ms | 274 ms | 4.83 |
+| 100 ms | 270 of 270 | 167 ms | 174 ms | 6.42 |
+| 50 ms | 900 of 900 | 117 ms | 144 ms | 8.97 |
+| 25 ms | 900 of 900 | 93 ms | 109 ms | 12.04 |
+| 15 ms | 217 of 270 | 75 ms | 104 ms | 1.77 |
+| 10 ms | 214 of 270 | 74 ms | 86 ms | 1.71 |
+| 5 ms | 211 of 270 | 72 ms | 95 ms | 1.61 |
+| 1 ms | 214 of 270 | 72 ms | 95 ms | 1.71 |
+
+The interval adds directly to every read. Below 25 ms almost every meter
+read straight after probe 30 went unanswered, as in simple mode, and no
+other pair lost a read. So the interval is needed, but the meters want
+between 16 and 25 ms of quiet after the probe, not 200 ms.
+
+Two independent clients, 450 reads each, answered 899 of 900 at 25 ms (one
+miss from meter 50 to 51) and 900 of 900 at 50 ms, at about 4.6 reads/s per
+client. The bench now uses 50 ms, twice the shortest clean interval, which
+more than doubles throughput. Lowering the 200 ms poll timeout would only
+shorten the wait on a lost reply, since every unit answers within about
+75 ms; it was not tested.

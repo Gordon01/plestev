@@ -219,46 +219,49 @@ impl MqttBridge {
         }
     }
 
+    pub fn publish_control_state(&self, controller: &OutletController) -> Result<()> {
+        let root = self.outlet_topic(&controller.config().id);
+        let (run, fault, latched) = match controller.state() {
+            OutletState::Off => ("OFF", "none", "OFF"),
+            OutletState::Faulted { reason, .. } => ("OFF", reason.as_str(), "ON"),
+            _ => ("ON", "none", "OFF"),
+        };
+        for (topic, payload) in [
+            ("run/state", run),
+            ("state", home_assistant_state(controller.state())),
+            ("fault", fault),
+            ("fault_latched", latched),
+        ] {
+            self.publish(format!("{root}/{topic}"), payload, QoS::AtLeastOnce, true)?;
+        }
+        if let Some(target) = controller.target_temperature_c() {
+            self.publish(
+                format!("{root}/target_temperature/state"),
+                format!("{target:.1}"),
+                QoS::AtLeastOnce,
+                true,
+            )?;
+        }
+        self.publish(
+            format!("{root}/target_flow/state"),
+            format!("{:.1}", controller.target_flow_lpm()),
+            QoS::AtLeastOnce,
+            true,
+        )
+    }
+
     pub fn publish_state(
         &self,
         controllers: &[OutletController],
         readings: Option<&[Result<OutletSample, ReadError>]>,
     ) -> Result<()> {
         for (index, controller) in controllers.iter().enumerate() {
-            let id = &controller.config().id;
-            let root = self.outlet_topic(id);
+            self.publish_control_state(controller)?;
+            let root = self.outlet_topic(&controller.config().id);
             let sample = readings.and_then(|values| values.get(index));
             let sample_value = sample.and_then(|sample| sample.as_ref().ok());
             let reading = sample_value.map(|sample| &sample.reading);
             let valve_feedback = sample_value.map(|sample| sample.valves);
-            let switch_state = if matches!(
-                controller.state(),
-                OutletState::Off | OutletState::Faulted { .. }
-            ) {
-                "OFF"
-            } else {
-                "ON"
-            };
-            self.publish(
-                format!("{root}/run/state"),
-                switch_state,
-                QoS::AtLeastOnce,
-                true,
-            )?;
-            if let Some(target) = controller.target_temperature_c() {
-                self.publish(
-                    format!("{root}/target_temperature/state"),
-                    format!("{target:.1}"),
-                    QoS::AtLeastOnce,
-                    true,
-                )?;
-            }
-            self.publish(
-                format!("{root}/target_flow/state"),
-                format!("{:.1}", controller.target_flow_lpm()),
-                QoS::AtLeastOnce,
-                true,
-            )?;
             let mut telemetry = vec![("actual_flow", reading.map(|value| value.total_flow_lpm()))];
             if controller.config().temperature_limits().is_some() {
                 telemetry.extend([
@@ -316,12 +319,6 @@ impl MqttBridge {
                 true,
             )?;
             self.publish(
-                format!("{root}/state"),
-                home_assistant_state(controller.state()),
-                QoS::AtLeastOnce,
-                true,
-            )?;
-            self.publish(
                 format!("{root}/sensor_status"),
                 match sample {
                     Some(Err(_)) => "unavailable",
@@ -331,41 +328,15 @@ impl MqttBridge {
                 QoS::AtLeastOnce,
                 true,
             )?;
-            let (fault, closure) = match controller.state() {
-                OutletState::Faulted {
-                    reason,
-                    flowmeter_reports_stopped,
-                } => (
-                    reason.as_str(),
-                    if *flowmeter_reports_stopped {
-                        "meter reports stopped"
-                    } else {
-                        "unconfirmed"
-                    },
-                ),
-                _ => (
-                    "none",
-                    if controller.flowmeter_reports_stopped() {
-                        "meter reports stopped"
-                    } else if matches!(
-                        controller.state(),
-                        OutletState::ProvingColdFlow
-                            | OutletState::Regulating
-                            | OutletState::Stopping
-                    ) {
-                        "open"
-                    } else {
-                        "unverified"
-                    },
-                ),
+            let closure = if controller.flowmeter_reports_stopped() {
+                "meter reports stopped"
+            } else {
+                match controller.state() {
+                    OutletState::Off => "unverified",
+                    OutletState::Faulted { .. } => "unconfirmed",
+                    _ => "open",
+                }
             };
-            self.publish(format!("{root}/fault"), fault, QoS::AtLeastOnce, true)?;
-            self.publish(
-                format!("{root}/fault_latched"),
-                if controller.has_fault() { "ON" } else { "OFF" },
-                QoS::AtLeastOnce,
-                true,
-            )?;
             self.publish(format!("{root}/closure"), closure, QoS::AtLeastOnce, true)?;
             let demand = controller.demand();
             if controller.config().temperature_limits().is_some() {

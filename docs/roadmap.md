@@ -25,9 +25,9 @@ matters and what it is waiting for.
 ## Hardware and control
 
 - **Dashboard response.** Measure click-to-confirmed-state latency separately
-  from valve motion and probe response, then evaluate publishing accepted
-  command state without waiting for the telemetry tick. Keep cold-flow proof
-  and the existing fault/stop behavior. See the
+  from valve motion and probe response to quantify any remaining wait for
+  in-flight Modbus I/O. Accepted command state no longer waits for the
+  telemetry tick. See the
   [live latency follow-up](mixing/README.md#shower-dashboard-latency-follow-up).
 - **Graceful degradation.** Complete the supply side by identifying the
   separate upstream hot and cold meters; their readings are supply totals,

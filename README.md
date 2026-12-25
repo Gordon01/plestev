@@ -107,7 +107,11 @@ outlets only) and `target_flow/set|state` carry their respective setpoints.
 `actual_temperature` (mixing outlets) and `actual_flow` are measured values.
 `state` reports `idle`, `starting`, `running`, `stopping`, or `fault`;
 `fault` carries the detailed fault reason, and the momentary
-`reset_fault/set` command accepts `RESET`. Diagnostic topics include
+`reset_fault/set` command accepts `RESET`. Accepted commands and controller
+state transitions publish control state without waiting for the telemetry
+timer. Commands may still wait for in-flight Modbus I/O. `starting` and
+`stopping` confirm controller intent, not that flow has begun or stopped.
+Diagnostic topics include
 `flow_shortfall`, `sensor_status`, `closure`, `fault_latched`, branch flows,
 and valve targets and feedback. The service clears retained values from the
 renamed `start/state`, `temperature`, and `flow_total` telemetry topics when it

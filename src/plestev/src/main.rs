@@ -134,7 +134,13 @@ async fn run(
                 break;
             }
             _ = control_timer.tick() => {
+                let previous: Vec<_> = runner.controllers().iter().map(OutletController::state_name).collect();
                 runner.cycle(trace.as_mut()).await?;
+                for (controller, previous) in runner.controllers().iter().zip(previous) {
+                    if controller.state_name() != previous {
+                        publish_control_state(&mqtt, controller);
+                    }
+                }
                 persist_faults_if_changed(&state_path, runner.controllers(), &mut persisted_faults)?;
             }
             _ = telemetry_timer.tick() => {
@@ -180,10 +186,17 @@ async fn run(
                                     warn!(error = format_args!("{error:#}"), "Home Assistant command rejected");
                                 } else {
                                     let index = command.outlet();
+                                    let controller = &runner.controllers()[index];
+                                    let accepted_state = controller.state_name();
+                                    publish_control_state(&mqtt, controller);
                                     if let Some(trace) = &mut trace {
-                                        trace.event(&runner.controllers()[index].config().id, "", TraceEvent::Command, &format!("{command:?}"))?;
+                                        trace.event(&controller.config().id, "", TraceEvent::Command, &format!("{command:?}"))?;
                                     }
                                     runner.react(index, trace.as_mut()).await?;
+                                    let controller = &runner.controllers()[index];
+                                    if controller.state_name() != accepted_state {
+                                        publish_control_state(&mqtt, controller);
+                                    }
                                     persist_faults_if_changed(
                                         &state_path,
                                             runner.controllers(),
@@ -219,6 +232,16 @@ async fn run(
             Err(error.context(format!("saving shutdown fault state also failed: {save:#}")))
         }
         (result, saved) => result.and(saved),
+    }
+}
+
+fn publish_control_state(mqtt: &MqttBridge, controller: &OutletController) {
+    if let Err(error) = mqtt.publish_control_state(controller) {
+        warn!(
+            outlet = %controller.config().id,
+            error = format_args!("{error:#}"),
+            "could not queue MQTT control state; local control continues"
+        );
     }
 }
 

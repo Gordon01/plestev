@@ -911,7 +911,7 @@ max_run_seconds = 60
                 .iter()
                 .map(|gateway| (gateway.id.as_str(), gateway.manage))
                 .collect::<Vec<_>>(),
-            [("waveshare", false), ("dr134", true)]
+            [("waveshare", true), ("dr134", true)]
         );
     }
 

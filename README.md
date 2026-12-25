@@ -102,11 +102,11 @@ then supply their values with a protected systemd environment file.
 ## Run locally
 
 Use `config.toml` for the single installation, changing the MQTT broker and
-presence options as needed. At start the service brings the DR134 to the
-settings in its gateway record, in the background; the Waveshare record is
-inventory only, since gateway management is opted in per gateway. The control
-loop always uses its loopback simulator. Curve paths are resolved relative to
-the selected configuration file. Run:
+presence options as needed. At start the service brings the Waveshare and the
+DR134 to the settings in their gateway records, in the background; gateway
+management is opted in per gateway with `manage = true`. The control loop
+always uses its loopback simulator. Curve paths are resolved relative to the
+selected configuration file. Run:
 
 ```sh
 nix develop

@@ -1,5 +1,5 @@
 # Installation inventory and loopback simulation profiles. The control loop never
-# connects to physical field devices; only the DR134 gateway's settings are managed.
+# connects to physical field devices; only the gateways' settings are managed.
 installation_id = "home"
 
 [mqtt]
@@ -17,32 +17,6 @@ allow_retained_presence = true
 [simulator]
 capacity_lpm = 16.0
 
-# Bring the serial gateway to these settings in the background when the service starts. The
-# service writes only when a setting differs, and carries on if the gateway cannot be set up.
-# Omitted settings are left alone. The bench values below keep a quiet bus between the valve's
-# and the meter's replies; see docs/gateway/README.md.
-# [[gateways]]
-# id = "waveshare"
-# modbus_endpoint = "192.168.1.200:502"
-# manage = true
-# [gateways.management]
-# model = "waveshare"
-# host = "192.168.1.200"
-# device_id = "28-82-C7-34-23-DE"
-#
-# [gateways.management.settings]
-# modbus_port = 502
-# baud = 9600
-# parity = "none"
-# data_bits = 8
-# stop_bits = 1
-# protocol = "modbus-tcp"
-# mode = "multi-host"
-# multi_host_wait_ms = 512
-# bus_idle_ms = 200
-#
-# The DR134 below is managed over its web interface; see docs/dr134/README.md.
-
 [[outlets]]
 id = "shower"
 name = "Shower"
@@ -57,18 +31,41 @@ probe = "simulated"
 hot = { model = "inventory", valve = "valve-70" }
 cold = { model = "inventory", valve = "valve-71" }
 
+# The service brings each managed gateway to these settings in the background when it starts.
+# It writes only when a setting differs, and carries on if a gateway cannot be set up.
+# Omitted settings are left alone.
+
+# The valves alone need no quiet time between them, so a 20 ms bus idle time is enough; use at
+# least 200 ms if a meter joins this bus. See docs/gateway/README.md.
 [[gateways]]
 id = "waveshare"
 modbus_endpoint = "192.168.1.200:502"
-manage = false
+manage = true
+
+[gateways.management]
+model = "waveshare"
+host = "192.168.1.200"
+device_id = "28-82-C7-34-23-DE"
+
+[gateways.management.settings]
+modbus_port = 502
+baud = 9600
+parity = "none"
+data_bits = 8
+stop_bits = 1
+protocol = "modbus-tcp"
+mode = "multi-host"
+multi_host_wait_ms = 512
+bus_idle_ms = 20
+packet_interval_ms = 3
 
 [[gateways]]
 id = "dr134"
 modbus_endpoint = "192.168.1.112:502"
 manage = true
 
-# Enforced at service start; see docs/dr134/README.md. The meters accept no rate above 9600
-# baud, and need at least 25 ms after the probe's reply, so 50 ms leaves a margin.
+# See docs/dr134/README.md. The meters accept no rate above 9600 baud, and need at least
+# 25 ms after the probe's reply, so 50 ms leaves a margin.
 [gateways.management]
 model = "dr134"
 host = "192.168.1.112"

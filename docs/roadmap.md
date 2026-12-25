@@ -56,10 +56,9 @@ matters and what it is waiting for.
   that also works on cold-water loss, power loss and lost communications.
   Have the installation and proposed failure policy reviewed separately
   before any live trial.
-- **Regulation and shutdown.** Rehearse changing supply at bench cadence,
-  including stable temperature and flow targets. Normal stop now waits for
-  valve readback as well as meter-reported stopped flow; carry reliable
-  measured-volume evidence into stop and fault telemetry, and rehearse
-  Home Assistant commands and fault recovery. The valve ignores
-  corrections of about 1.1 % or less and restarts at many reversals; nominal
-  simulation does not establish physical control limits.
+- **Regulation and shutdown.** Meet the
+  [changing-supply acceptance targets](mixing/README.md#changing-supply-rehearsal-at-bench-cadence)
+  at bench cadence, including the temperature limit during directional changes.
+  The valve ignores corrections of about 1.1 % or less and restarts at many
+  reversals. Normal stop waits for valve readback and meter-reported stopped
+  flow; carry reliable measured-volume evidence into stop and fault telemetry.

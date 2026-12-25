@@ -181,3 +181,50 @@ does not address cold loss with successful reads. Neither qualifies as
 anti-scald protection. Live regulation stays blocked until independent
 protection is confirmed on the installation and a separate safety review
 accepts the timing and failure behavior.
+
+## Changing-supply rehearsal at bench cadence
+
+The service runner sampled the simulator every 1.4 s while targeting
+36 °C / 6 L/min, then 38 °C / 6 L/min, then 38 °C / 5 L/min. The
+controller's hot inlet estimate stayed at 52 °C. The simulated inlet
+was either fixed at 55 °C or ramped from 52 to 55 °C at 1 °C/min during
+the second hold. The acceptance check samples modeled water before probe
+lag at 50 ms intervals and requires modeled water and probe readings to
+stay at or below 40 °C. Every controller sample in the final 21 s of
+each hold must be within 0.5 °C and 0.5 L/min of the targets.
+
+| Hot inlet scenario | Peak modeled water | Largest settled temperature error | Largest settled flow error |
+| --- | ---: | ---: | ---: |
+| Fixed +3 °C | 42.18 °C | 1.70 °C | 0.39 L/min |
+| +3 °C ramp | 40.92 °C | 1.90 °C | 0.33 L/min |
+
+Integral trim and command slew limits helped some holds but still missed
+the criteria. A prototype using valve feedback to select the directional
+curve and hold within the actuator dead band kept peak modeled water to
+41.41 °C and 40.82 °C respectively, still above the limit. No tuning
+changes were retained. Near the rehearsal openings, the hot valve's
+closing curve gives about 1 L/min more than its opening curve at the
+same position. A small reversal can change flow more than the requested
+correction, so a slower integral alone does not address the transition.
+
+Run the opt-in acceptance check below. It currently fails as shown above.
+
+```sh
+nix develop -c cargo test -p plestev --lib \
+    bench_cadence_regulation -- --ignored --nocapture
+```
+
+## Home Assistant rehearsal
+
+The normal-cadence (100 ms) service on Mac used loopback Modbus simulators
+and Home Assistant's `Shower (simulation)` device on WSL. Start was
+rejected with a seeded fault latched; reset cleared it and left the outlet
+off. A separate start at 36 °C / 6 L/min went through `proving_cold_flow`
+to `regulating`. MQTT and the service trace confirmed live target changes
+to 38 °C and then 5 L/min. The last sample before Stop was 36.9 °C and
+5.4 L/min, so this verifies commands and telemetry, not tracking accuracy.
+
+Stop went through `stopping` to `off`. Both simulated valve positions and
+meter flows reached zero, with the hot close requested first. Graceful
+service shutdown recorded `closed_verified` in the simulator and published
+MQTT `offline`. No hardware was operated.

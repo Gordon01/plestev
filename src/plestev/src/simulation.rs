@@ -5,6 +5,7 @@ use crate::{
     controller::{OutletController, SupplyReading, ValveDemand},
     installation::Mode,
     modbus::ModbusAdapter,
+    runner::OutletRunner,
 };
 use tokio::time::Instant;
 
@@ -73,6 +74,98 @@ async fn configured_shower_reaches_its_temperature_and_flow_targets() {
         "{reading:?}"
     );
     assert!((reading.total_flow_lpm() - 7.0).abs() <= 0.5, "{reading:?}");
+}
+
+#[tokio::test]
+#[ignore = "known bench-cadence tracking and overshoot failures; run explicitly to evaluate tuning"]
+async fn bench_cadence_regulation_tracks_targets_with_a_warmer_hot_supply() {
+    const CYCLE: Duration = Duration::from_millis(1400);
+    const PLANT_STEP: Duration = Duration::from_millis(50);
+    const MAX_TEMPERATURE_C: f64 = 40.0;
+    const WINDOW_CYCLES: u32 = 15;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
+    let config = ServiceConfig::load(&path).unwrap();
+    let OutletKind::Mixing { probe, .. } = &config.outlets[0].kind else {
+        panic!("expected a mixing outlet");
+    };
+    let probe = config.probes.iter().find(|item| &item.id == probe).unwrap();
+    let mut failures = Vec::new();
+    let supply_c = config.supply.unwrap().hot_temperature_c;
+    for (label, initial_c) in [("offset", supply_c + 3.0), ("ramp", supply_c)] {
+        let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+            .await
+            .unwrap();
+        adapter
+            .simulator()
+            .unwrap()
+            .set_hot_supply_temperature_c(initial_c)
+            .unwrap();
+        let mut runner = OutletRunner::start(&config, adapter, &Default::default()).await;
+        let supply = runner.supply().unwrap();
+        for (index, (target_c, target_flow, cycles)) in
+            [(36.0, 6.0, 90), (38.0, 6.0, 140), (38.0, 5.0, 90)]
+                .into_iter()
+                .enumerate()
+        {
+            let controller = runner.controller(0).unwrap();
+            controller.set_temperature_target(target_c, supply).unwrap();
+            controller.set_flow_target(target_flow).unwrap();
+            if index == 0 {
+                runner
+                    .start_outlet(0, Instant::now().into_std(), true)
+                    .unwrap();
+            }
+            let mut peak_water = f64::MIN;
+            let mut peak_probe = f64::MIN;
+            let mut temperature_error: f64 = 0.0;
+            let mut flow_error: f64 = 0.0;
+            for cycle in 0..cycles {
+                runner.cycle::<Vec<u8>>(None).await.unwrap();
+                let reading = runner.reading(0).unwrap();
+                let probe_c = reading.mixed_temperature_c.unwrap();
+                peak_probe = peak_probe.max(probe_c);
+                assert!(
+                    !runner.controllers()[0].has_fault(),
+                    "{label}: {:?}",
+                    runner.controllers()[0].state()
+                );
+                if cycle >= cycles - WINDOW_CYCLES {
+                    assert_eq!(runner.controllers()[0].state_name(), "regulating");
+                    temperature_error = temperature_error.max((probe_c - target_c).abs());
+                    flow_error = flow_error.max((reading.total_flow_lpm() - target_flow).abs());
+                }
+                let simulator = runner.simulator().unwrap();
+                let mut elapsed = Duration::ZERO;
+                while elapsed < CYCLE {
+                    if label == "ramp" && index == 1 {
+                        let seconds = (CYCLE * cycle + elapsed).as_secs_f64();
+                        simulator
+                            .set_hot_supply_temperature_c(initial_c + (seconds / 60.0).min(3.0))
+                            .unwrap();
+                    }
+                    crate::advance_test_time(PLANT_STEP).await;
+                    elapsed += PLANT_STEP;
+                    let water_c = simulator
+                        .modeled_water_at_probe_c(&probe.gateway, probe.unit.get())
+                        .unwrap();
+                    peak_water = peak_water.max(water_c);
+                }
+            }
+            let report = format!(
+                "{label}, {target_c} C/{target_flow} L/min: peak water {peak_water:.2} C, peak probe {peak_probe:.2} C, settling-window errors {temperature_error:.2} C/{flow_error:.2} L/min"
+            );
+            println!("{report}");
+            if peak_water > MAX_TEMPERATURE_C
+                || peak_probe > MAX_TEMPERATURE_C
+                || temperature_error > 0.5
+                || flow_error > 0.5
+            {
+                failures.push(report);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[tokio::test]

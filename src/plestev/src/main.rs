@@ -3,7 +3,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -221,7 +221,7 @@ async fn run(
 }
 
 fn apply_command(command: &MqttCommand, ha_online: bool, runner: &mut OutletRunner) -> Result<()> {
-    let now = Instant::now();
+    let now = time::Instant::now().into_std();
     if !ha_online && !matches!(command, MqttCommand::Stop(_)) {
         bail!("Home Assistant is offline or its status is unknown");
     }

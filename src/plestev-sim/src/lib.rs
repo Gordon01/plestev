@@ -616,6 +616,19 @@ impl Simulator {
         &self.addresses
     }
 
+    /// Changes the simulated hot inlet without changing the controller's configured estimate.
+    pub fn set_hot_supply_temperature_c(&self, temperature_c: f64) -> Result<()> {
+        anyhow::ensure!(
+            (0.0..=100.0).contains(&temperature_c),
+            "simulated hot inlet must be between 0 and 100 °C"
+        );
+        self.state
+            .lock()
+            .expect("simulated plant mutex poisoned")
+            .hot_temperature_c = temperature_c;
+        Ok(())
+    }
+
     /// Model water temperature at a probe, before the probe's response lag.
     ///
     /// This is simulation diagnostics, not a sensor reading.

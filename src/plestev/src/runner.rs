@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use futures_util::future::join_all;
+use tokio::time::Instant as TokioInstant;
 use tracing::{error, warn};
 
 use crate::{
@@ -36,7 +37,7 @@ impl OutletRunner {
         io: ModbusAdapter,
         persisted_faults: &HashMap<String, String>,
     ) -> Self {
-        let now = Instant::now();
+        let now = TokioInstant::now().into_std();
         let mut runner = Self {
             io,
             controllers: config
@@ -174,7 +175,7 @@ impl OutletRunner {
         mut check: impl FnMut(&OutletController, &Result<OutletSample, ReadError>) -> Result<()>,
     ) -> Result<()> {
         self.samples = self.io.read_all().await;
-        let now = Instant::now();
+        let now = TokioInstant::now().into_std();
         if let Some(supply) = self.supply.filter(|supply| !supply.is_healthy()) {
             warn!(
                 hot_pressure_kpa = supply.hot_pressure_kpa,
@@ -255,7 +256,7 @@ impl OutletRunner {
                 }
                 Err(error) => {
                     let reason = format!("outlet valve write failed: {error:#}");
-                    controller.trip(Instant::now(), reason.clone());
+                    controller.trip(TokioInstant::now().into_std(), reason.clone());
                     error!(
                         channel = index,
                         error = format_args!("{error:#}"),
@@ -315,7 +316,10 @@ impl OutletRunner {
                 Err(error) => {
                     let detail = format!("{error:#}");
                     failures.push(format!("{}: {detail}", controller.config().id));
-                    controller.trip(Instant::now(), format!("shutdown closure failed: {detail}"));
+                    controller.trip(
+                        TokioInstant::now().into_std(),
+                        format!("shutdown closure failed: {detail}"),
+                    );
                     (Event::ClosureUnverified, detail)
                 }
             };
@@ -417,7 +421,9 @@ mod tests {
     }
 
     fn start(runner: &mut OutletRunner, index: usize) {
-        runner.start_outlet(index, Instant::now(), true).unwrap();
+        runner
+            .start_outlet(index, TokioInstant::now().into_std(), true)
+            .unwrap();
     }
 
     #[tokio::test]

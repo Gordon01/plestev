@@ -19,7 +19,10 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 use super::{Buses, load_config};
 use crate::{
     config::{OutletKind, ServiceConfig},
-    device_io::PREFLIGHT_IDLE_WAIT,
+    device_io::{
+        CLOSED_FEEDBACK_TOLERANCE, CLOSED_FLOW_LPM, PREFLIGHT_IDLE_WAIT,
+        validate_branch_preflight_sample,
+    },
     installation::{Installation, Mode},
     meter_progress::{FLOW_BY_PERCENT, MeterProgress, MeterReset, MeterStopped},
     modbus::{Bus, IO_TIMEOUT, NoReply, Resends, TargetOutcome, Unanswered},
@@ -27,8 +30,6 @@ use crate::{
 
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(60);
-const CLOSED_TOLERANCE: i16 = 150;
-const CLOSED_FLOW_LPM: f64 = 0.1;
 const CSV_HEADER: &str = concat!(
     "elapsed_s,event,step,hot_target,hot_feedback,hot_error,hot_valve_s,",
     "cold_target,cold_feedback,cold_error,cold_valve_s,",
@@ -612,50 +613,59 @@ async fn preflight(
     started: Instant,
 ) -> Result<()> {
     let first = read_cycle(buses, setup, started, false).await?;
-    for (unit, address) in [
-        (setup.hot_valve.unit, first.hot_valve.address),
-        (setup.cold_valve.unit, first.cold_valve.address),
-        (setup.hot_meter.unit, first.hot_meter.address),
-        (setup.cold_meter.unit, first.cold_meter.address),
-        (setup.probe.unit, first.probe.address),
+    ensure!(
+        first.probe.address == u16::from(setup.probe.unit),
+        "live preflight blocked: probe {} replied as unit {}",
+        setup.probe.unit,
+        first.probe.address
+    );
+    for (valve, meter, valve_unit, meter_unit) in [
+        (
+            first.hot_valve,
+            first.hot_meter,
+            setup.hot_valve.unit,
+            setup.hot_meter.unit,
+        ),
+        (
+            first.cold_valve,
+            first.cold_meter,
+            setup.cold_valve.unit,
+            setup.cold_meter.unit,
+        ),
     ] {
-        ensure!(
-            u16::from(unit) == address,
-            "live preflight blocked: configured unit {unit} replied as unit {address}"
-        );
+        validate_branch_preflight_sample(valve, meter, valve_unit, meter_unit)
+            .context("live preflight blocked")?;
     }
-    ensure!(
-        first.hot_meter.unit == k24::UNIT_LITERS && first.cold_meter.unit == k24::UNIT_LITERS,
-        "live preflight blocked: both K24 meters must report litres"
-    );
-    check_closed(first.hot_valve, setup.hot_valve.unit)?;
-    check_closed(first.cold_valve, setup.cold_valve.unit)?;
-    ensure!(
-        first.hot_meter.flow_lpm <= CLOSED_FLOW_LPM && first.cold_meter.flow_lpm <= CLOSED_FLOW_LPM,
-        "live preflight blocked: a meter reports flow"
-    );
     sleep(PREFLIGHT_IDLE_WAIT).await;
     let second = read_cycle(buses, setup, started, false).await?;
-    for (unit, before, after) in [
-        (setup.hot_meter.unit, first.hot_meter, second.hot_meter),
-        (setup.cold_meter.unit, first.cold_meter, second.cold_meter),
+    for (valve, valve_unit, meter_unit, before, after) in [
+        (
+            second.hot_valve,
+            setup.hot_valve.unit,
+            setup.hot_meter.unit,
+            first.hot_meter,
+            second.hot_meter,
+        ),
+        (
+            second.cold_valve,
+            setup.cold_valve.unit,
+            setup.cold_meter.unit,
+            first.cold_meter,
+            second.cold_meter,
+        ),
     ] {
+        validate_branch_preflight_sample(valve, after, valve_unit, meter_unit)
+            .context("live preflight blocked")?;
         ensure!(
             after.timestamp > before.timestamp,
-            "live preflight blocked: K24 unit {unit} clock did not advance"
+            "live preflight blocked: K24 unit {meter_unit} clock did not advance"
         );
         ensure!(
             after.total_liters == before.total_liters
                 && after.measured_liters == before.measured_liters,
-            "live preflight blocked: K24 unit {unit} volume changed while valves should be closed"
-        );
-        ensure!(
-            after.flow_lpm <= CLOSED_FLOW_LPM,
-            "live preflight blocked: K24 unit {unit} reports flow"
+            "live preflight blocked: K24 unit {meter_unit} volume changed while valves should be closed"
         );
     }
-    check_closed(second.hot_valve, setup.hot_valve.unit)?;
-    check_closed(second.cold_valve, setup.cold_valve.unit)?;
     record_event(
         file,
         started.elapsed().as_secs_f64(),
@@ -663,23 +673,6 @@ async fn preflight(
         "",
         "valves closed; meters stationary with advancing clocks; probe responsive",
     )?;
-    Ok(())
-}
-
-fn check_closed(status: a20::Status, unit: u8) -> Result<()> {
-    ensure!(
-        status.error == 0,
-        "live preflight blocked: valve {unit} reports error status {}",
-        status.error
-    );
-    ensure!(
-        status.target == a20::UNSET_TARGET || status.target == 0,
-        "live preflight blocked: valve {unit} target is not unset or zero"
-    );
-    ensure!(
-        (i32::from(status.feedback)).unsigned_abs() <= CLOSED_TOLERANCE as u32,
-        "live preflight blocked: valve {unit} feedback is not within 1.5% of closed"
-    );
     Ok(())
 }
 
@@ -887,7 +880,7 @@ async fn close(
                 }
                 Ok(status) => {
                     valves_closed &= status.error == 0
-                        && status.feedback.unsigned_abs() <= CLOSED_TOLERANCE as u16;
+                        && status.feedback.unsigned_abs() <= CLOSED_FEEDBACK_TOLERANCE as u16;
                 }
                 Err(error) => {
                     valves_closed = false;
@@ -1150,7 +1143,7 @@ hold_s = 2
         let error = preflight(&mut rig.buses, &setup, &mut trace, started)
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("target is not unset or zero"));
+        assert!(format!("{error:#}").contains("target is not unset or zero"));
         assert_eq!(
             rig.buses
                 .valve

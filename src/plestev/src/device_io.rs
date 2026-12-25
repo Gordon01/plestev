@@ -11,6 +11,8 @@ use crate::{
 };
 
 pub(crate) const PREFLIGHT_IDLE_WAIT: Duration = Duration::from_millis(1100);
+pub(crate) const CLOSED_FEEDBACK_TOLERANCE: i16 = 150;
+pub(crate) const CLOSED_FLOW_LPM: f64 = 0.1;
 
 #[derive(Clone, Copy)]
 pub(crate) struct DeviceHandle {
@@ -113,11 +115,11 @@ impl BranchHandle {
             .context("branch preflight requires a configured flowmeter")?;
         let first_valve = self.valve.read_valve(installation).await?;
         let first_meter = meter.read_meter(installation).await?.0;
-        validate_preflight_sample(first_valve, first_meter, self.valve.unit, meter.unit)?;
+        validate_branch_preflight_sample(first_valve, first_meter, self.valve.unit, meter.unit)?;
         sleep(idle_wait).await;
         let second_valve = self.valve.read_valve(installation).await?;
         let second_meter = meter.read_meter(installation).await?.0;
-        validate_preflight_sample(second_valve, second_meter, self.valve.unit, meter.unit)?;
+        validate_branch_preflight_sample(second_valve, second_meter, self.valve.unit, meter.unit)?;
         anyhow::ensure!(
             second_meter.timestamp > first_meter.timestamp,
             "K24 unit {} clock did not advance during preflight",
@@ -144,7 +146,7 @@ pub(crate) struct BranchPreflight {
     pub meter: k24::Snapshot,
 }
 
-fn validate_preflight_sample(
+pub(crate) fn validate_branch_preflight_sample(
     valve: a20::Status,
     meter: k24::Snapshot,
     valve_unit: u8,
@@ -174,11 +176,11 @@ fn validate_preflight_sample(
         "valve {valve_unit} target is not unset or zero"
     );
     anyhow::ensure!(
-        i32::from(valve.feedback).unsigned_abs() <= 150,
+        i32::from(valve.feedback).unsigned_abs() <= CLOSED_FEEDBACK_TOLERANCE as u32,
         "valve {valve_unit} feedback is not within 1.5% of closed"
     );
     anyhow::ensure!(
-        meter.flow_lpm <= 0.1,
+        meter.flow_lpm <= CLOSED_FLOW_LPM,
         "K24 unit {meter_unit} reports flow while the valve should be closed"
     );
     Ok(())

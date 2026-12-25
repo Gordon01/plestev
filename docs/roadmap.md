@@ -49,14 +49,16 @@ matters and what it is waiting for.
   in the earlier valve-and-meter setup.
   Check RS-485 termination; Waveshare's FAQ recommends removing 120 Ω
   resistors on short buses.
-- **Attended bench trial.** Run the service live on the bench with
-  `--trace`, 42 °C user maximum and 50 °C trip, and fit the mixing model to
-  the dynamic traces. A shower still needs independent anti-scald protection
-  that works on cold-water loss, power loss and lost communications, and a
-  separate review of the installation and failure policy.
 - **Regulation and shutdown.** Meet the
   [changing-supply acceptance targets](mixing/README.md#changing-supply-rehearsal-at-bench-cadence)
   at bench cadence, including the temperature limit during directional changes.
+  The [live bench trial](mixing/README.md#live-bench-trial) overshot a 42 °C
+  target to 45.3 °C, as the simulation predicted; fit the simulator's flow
+  and probe model to its traces before tuning.
   The valve ignores corrections of about 1.1 % or less and restarts at many
   reversals. Normal stop waits for valve readback and meter-reported stopped
   flow; carry reliable measured-volume evidence into stop and fault telemetry.
+- **Shower installation.** Before anyone stands under the water, add
+  independent anti-scald protection that works on cold-water loss, power loss
+  and lost communications, and review the installation and failure policy.
+  The bench's thermostatic valve protects the bench only.

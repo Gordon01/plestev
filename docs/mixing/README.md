@@ -244,3 +244,46 @@ Stop went through `stopping` to `off`. Both simulated valve positions and
 meter flows reached zero, with the hot close requested first. Graceful
 service shutdown recorded `closed_verified` in the simulator and published
 MQTT `offline`. No hardware was operated.
+
+## Live bench trial
+
+On 25 December 2026 the service drove the bench valves from Home Assistant
+with a 42 °C user maximum, a 50 °C trip and a thermostatic mixing valve set
+to 55 °C downstream of the probe. The longest run lasted 22 minutes and took
+49 commands. Findings:
+
+- **Cycle.** A full read of both valves, both meters and the probe took a
+  median 0.92 s (p90 0.96 s, worst 2.75 s).
+- **Missed replies.** 18 reads lost one reply, mostly from meter 51, never
+  two in a row. Before the service tolerated two consecutive misses, a
+  single one tripped the outlet; now none did.
+- **Command latency.** From a command to valve feedback moving past the dead
+  band took a median 1.75 s (p90 3.2 s). The command waited for the
+  current cycle to end, then for the next cycle's full read before any write.
+  The service now steps the commanded outlet on its latest sample and writes
+  at once. The probe adds about 11 s of lag before the temperature follows.
+- **Bus writes.** The service rewrote both zero targets every cycle while
+  closed: 1,978 of 2,142 writes, each silencing the valves for about
+  200 ms. Closed targets are now written once.
+- **Restarts.** The service re-sent 54 targets after
+  [valve restarts](../a20/README.md#restarts); 14 followed a re-send to the
+  same valve within 1.5 s.
+- **Low flow.** At 0.5 L/min the controller asked for 11.6 % cold, below
+  valve 71's first-flow opening of about 14 %. Meter 51 read zero and the
+  outlet correctly tripped on lost cold flow. Outlets now have a
+  `min_flow_lpm`, 2 L/min on the bench.
+- **Flow.** Steady branch flows matched the
+  [calibrated curves](../a20/calibrations/) within about 0.5 L/min. The
+  thermostatic valve did not noticeably restrict flow. The usable range is
+  about 11–30 % opening, where the roughly 110-count dead band is worth
+  0.4–0.6 L/min.
+- **Temperature.** After 41.6–42 °C targets the probe peaked at 45.3 °C,
+  3.3 °C above the user maximum and close to the 46.3 °C the
+  [higher-limit simulation](#higher-limit-simulation-comparison) predicted.
+  The 50 °C trip was never reached. Overshoot on directional changes remains
+  the main regulation problem.
+
+Its trace, without the redundant closed-target writes, is kept locally as
+`runs/live-1798224778.csv`. Shutdown by SIGTERM closed both valves. Closure
+is proven by flow only for meters that saw measured volume rise while their
+valve was open in that run.

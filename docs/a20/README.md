@@ -219,6 +219,11 @@ a restart can leave the controller and drive disagreeing. Each restart showed
 took its target at the first re-send. Valve 71 lost it again at 8 moves and
 needed two or three re-sends.
 
+Later that day, under closed-loop control in the
+[live bench trial](../mixing/README.md#live-bench-trial), the service re-sent
+54 targets in 22 minutes. 14 came within 1.5 s of an
+earlier re-send to the same valve; once, valve 71 needed five in a row.
+
 ### Valve 70
 
 Unit 70 is a new DN20 valve for the hot branch with meter 50. These tests

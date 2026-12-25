@@ -31,10 +31,12 @@ matters and what it is waiting for.
 - **Dashboard response.** Measure click-to-confirmed-state latency on a live
   run, separately from valve motion and probe response. The service now
   coalesces pending same-type setpoints per outlet and records MQTT receipt
-  time and prioritizes queued MQTT events over routine ticks, but the historical
-  traces cannot quantify waiting for an in-progress sensor cycle or
-  click-to-MQTT delay. Verify the new timings and latest-setpoint behavior live
-  after the I/O restructure before closing this item. See the
+  time, polls independently of the command loop, and prioritizes queued MQTT
+  events without cancelling in-flight Modbus requests. Feedback older than an
+  acknowledged valve write cannot confirm closure or trigger target
+  reconciliation. Historical traces cannot quantify the latency improvement
+  or click-to-MQTT delay. Verify the new timings and latest-setpoint behavior
+  live before closing this item. See the
   [live latency follow-up](mixing/README.md#shower-dashboard-latency-follow-up)
   and [setpoint trace analysis](mixing/README.md#setpoint-responsiveness-from-the-live-trace).
 - **Graceful degradation.** Complete the supply side by identifying the

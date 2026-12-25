@@ -344,7 +344,7 @@ impl MqttBridge {
                     (
                         "valve_feedback",
                         match valve_feedback {
-                            Some(ValveFeedback::Clean { valve }) => {
+                            Some(ValveFeedback::Clean { valve, .. }) => {
                                 Some(a20::feedback_percent(valve.feedback))
                             }
                             _ => None,

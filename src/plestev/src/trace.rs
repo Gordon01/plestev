@@ -143,7 +143,7 @@ impl<W: Write> Trace<W> {
                 row[6] = self.elapsed(received_at[0]);
                 row[10] = self.elapsed(received_at[1]);
             }
-            ValveFeedback::Clean { valve: status } => valve(&mut row[28..31], status),
+            ValveFeedback::Clean { valve: status, .. } => valve(&mut row[28..31], status),
         }
         match sample.meters {
             MeterFeedback::Mixing { hot, cold } => {

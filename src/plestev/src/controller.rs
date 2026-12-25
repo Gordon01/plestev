@@ -145,6 +145,8 @@ pub enum CommandError {
     InvalidFlow,
     #[error("fresh, healthy sensor readings are required")]
     InvalidReadings,
+    #[error("valve {0} feedback predates its latest acknowledged target")]
+    ValveFeedbackStale(u16),
     #[error("valve {0} has not confirmed a zero target, closed feedback and no error")]
     ValveNotClosed(u16),
     #[error("fault reset requires healthy supply and meter-reported stopped flow")]

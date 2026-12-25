@@ -15,7 +15,7 @@ use plestev::{
     installation::Mode,
     modbus::ModbusAdapter,
     mqtt::{MqttBridge, MqttCommand, ReceivedEvent, coalesce_setpoints},
-    runner::OutletRunner,
+    runner::{OutletRunner, SamplePoller},
     trace::{Event as TraceEvent, Trace},
 };
 use rumqttc::v5::{Event, Incoming as Packet};
@@ -23,7 +23,6 @@ use tokio::{signal, time};
 use tracing::{info, warn};
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
-const CONTROL_PERIOD: Duration = Duration::from_millis(100);
 const TELEMETRY_PERIOD: Duration = Duration::from_secs(1);
 
 /// Runs the water-mixing service; the subcommands are bench tools for Modbus devices and
@@ -104,8 +103,6 @@ async fn run(
     let mut persisted_faults = load_faults(&state_path)?;
 
     let mut mqtt = MqttBridge::new(&config)?;
-    let mut control_timer = time::interval(CONTROL_PERIOD);
-    control_timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     let mut telemetry_timer = time::interval(TELEMETRY_PERIOD);
     telemetry_timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     let ctrl_c = signal::ctrl_c();
@@ -114,7 +111,9 @@ async fn run(
     let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())
         .context("register SIGTERM handler")?;
 
+    let reader = modbus.reader();
     let mut runner = OutletRunner::start(&config, modbus, &persisted_faults).await;
+    let mut poller = SamplePoller::spawn(reader);
     let result: Result<()> = async {
         persist_faults_if_changed(&state_path, runner.controllers(), &mut persisted_faults)?;
     info!(
@@ -149,9 +148,12 @@ async fn run(
                 )
                 .await?;
             }
-            _ = control_timer.tick() => {
+            samples = poller.recv() => {
+                let Some(samples) = samples else {
+                    bail!("Modbus sample poller stopped");
+                };
                 let previous: Vec<_> = runner.controllers().iter().map(OutletController::state_name).collect();
-                runner.cycle(trace.as_mut()).await?;
+                runner.ingest(samples, trace.as_mut()).await?;
                 for (controller, previous) in runner.controllers().iter().zip(previous) {
                     if controller.state_name() != previous {
                         publish_control_state(&mqtt, controller);
@@ -172,6 +174,13 @@ async fn run(
 
     Ok(())
     }.await;
+    let poller_result = poller.stop().await;
+    let result = match (result, poller_result) {
+        (Err(error), Err(stop)) => Err(error.context(format!(
+            "stopping Modbus sample poller also failed: {stop:#}"
+        ))),
+        (result, stop) => result.and(stop),
+    };
     let result = runner.finish(trace.as_mut(), result).await;
     let saved = persist_faults_if_changed(&state_path, runner.controllers(), &mut persisted_faults);
     match (result, saved) {

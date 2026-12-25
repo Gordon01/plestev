@@ -1,9 +1,12 @@
-use std::{net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 use thiserror::Error;
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::{
+    sync::Mutex as AsyncMutex,
+    time::{Instant, sleep_until, timeout},
+};
 use tokio_modbus::{
     ExceptionCode,
     client::{Context as ModbusContext, tcp},
@@ -326,13 +329,13 @@ impl Bus {
 enum ChannelLayout {
     Mixing {
         outlet: MixingHandle,
-        hot_resends: Resends,
-        cold_resends: Resends,
+        hot_resends: Arc<AsyncMutex<Resends>>,
+        cold_resends: Arc<AsyncMutex<Resends>>,
     },
     Clean {
         valve: DeviceHandle,
         meter: Option<DeviceHandle>,
-        resends: Resends,
+        resends: Arc<AsyncMutex<Resends>>,
     },
 }
 
@@ -355,6 +358,20 @@ pub struct OutletSample {
     pub valves: ValveFeedback,
     pub meters: MeterFeedback,
     pub probe: Option<(sbwr::Snapshot, Instant)>,
+}
+
+impl OutletSample {
+    pub(crate) fn valve_feedback_fresh(&self, last_write_at: [Option<Instant>; 2]) -> [bool; 2] {
+        match self.valves {
+            ValveFeedback::Mixing { received_at, .. } => std::array::from_fn(|index| {
+                last_write_at[index].is_none_or(|write_at| received_at[index] >= write_at)
+            }),
+            ValveFeedback::Clean { received_at, .. } => [
+                last_write_at[0].is_none_or(|write_at| received_at >= write_at),
+                true,
+            ],
+        }
+    }
 }
 
 impl From<MixingSample> for OutletSample {
@@ -409,6 +426,7 @@ impl From<MixingSample> for OutletSample {
 pub enum ValveFeedback {
     Clean {
         valve: a20::Status,
+        received_at: Instant,
     },
     Mixing {
         hot: a20::Status,
@@ -424,7 +442,7 @@ impl ValveFeedback {
 
     pub(crate) fn statuses(self) -> impl Iterator<Item = a20::Status> {
         match self {
-            Self::Clean { valve } => [Some(valve), None],
+            Self::Clean { valve, .. } => [Some(valve), None],
             Self::Mixing { hot, cold, .. } => [Some(hot), Some(cold)],
         }
         .into_iter()
@@ -449,9 +467,21 @@ pub enum MeterFeedback {
     },
 }
 
+#[derive(Clone)]
+pub struct ModbusReader {
+    installation: Arc<Installation>,
+    outlets: Arc<Vec<OutletLayout>>,
+}
+
+#[derive(Clone)]
+struct ModbusWriter {
+    installation: Arc<Installation>,
+    outlets: Arc<Vec<OutletLayout>>,
+}
+
 pub struct ModbusAdapter {
-    installation: Installation,
-    outlets: Vec<OutletLayout>,
+    reader: ModbusReader,
+    writer: ModbusWriter,
 }
 
 impl ModbusAdapter {
@@ -461,6 +491,7 @@ impl ModbusAdapter {
     }
 
     pub(crate) fn new(installation: Installation) -> Result<Self> {
+        let installation = Arc::new(installation);
         let config = installation.config();
         let mut outlets = Vec::with_capacity(config.outlets.len());
         for outlet in &config.outlets {
@@ -469,15 +500,15 @@ impl ModbusAdapter {
                     hot, cold, probe, ..
                 } => ChannelLayout::Mixing {
                     outlet: MixingHandle::new(&installation, hot, cold, probe)?,
-                    hot_resends: Resends::default(),
-                    cold_resends: Resends::default(),
+                    hot_resends: Arc::new(AsyncMutex::new(Resends::default())),
+                    cold_resends: Arc::new(AsyncMutex::new(Resends::default())),
                 },
                 OutletKind::Clean { branch } => {
                     let branch = BranchHandle::new(&installation, branch)?;
                     ChannelLayout::Clean {
                         valve: branch.valve(),
                         meter: branch.meter(),
-                        resends: Resends::default(),
+                        resends: Arc::new(AsyncMutex::new(Resends::default())),
                     }
                 }
             };
@@ -486,18 +517,70 @@ impl ModbusAdapter {
                 channels: layout,
             });
         }
-        Ok(Self {
+        let outlets = Arc::new(outlets);
+        let reader = ModbusReader {
+            installation: Arc::clone(&installation),
+            outlets: Arc::clone(&outlets),
+        };
+        let writer = ModbusWriter {
             installation,
             outlets,
-        })
+        };
+        Ok(Self { reader, writer })
+    }
+
+    pub fn reader(&self) -> ModbusReader {
+        self.reader.clone()
     }
 
     #[cfg(test)]
     pub(crate) fn simulator(&self) -> Option<&Simulator> {
-        self.installation.simulator()
+        self.reader.installation.simulator()
     }
 
     pub async fn read_all(&self) -> Vec<Result<OutletSample, ReadError>> {
+        self.reader.read_all().await
+    }
+
+    pub async fn write_valves(&self, index: usize, demand: ValveDemand) -> Result<()> {
+        self.writer.write_valves(index, demand).await
+    }
+
+    pub(crate) async fn close_outlet(
+        &self,
+        index: usize,
+        progress: &[MeterProgress; 2],
+        limit: Duration,
+    ) -> Result<()> {
+        self.writer.close_outlet(index, progress, limit).await
+    }
+
+    pub async fn apply_valves(
+        &self,
+        index: usize,
+        demand: ValveDemand,
+        sample: Option<&OutletSample>,
+    ) -> Result<Vec<TargetOutcome>> {
+        self.writer
+            .apply_valves(index, demand, sample, [true; 2])
+            .await
+    }
+
+    pub(crate) async fn apply_valves_with_freshness(
+        &self,
+        index: usize,
+        demand: ValveDemand,
+        sample: Option<&OutletSample>,
+        feedback_fresh: [bool; 2],
+    ) -> Result<Vec<TargetOutcome>> {
+        self.writer
+            .apply_valves(index, demand, sample, feedback_fresh)
+            .await
+    }
+}
+
+impl ModbusReader {
+    pub(crate) async fn read_all(&self) -> Vec<Result<OutletSample, ReadError>> {
         let installation = &self.installation;
         join_all(self.outlets.iter().map(|outlet| async {
             let result: Result<OutletSample> = async {
@@ -507,12 +590,14 @@ impl ModbusAdapter {
                     }
                     ChannelLayout::Clean { valve, meter, .. } => {
                         let valve_status = valve.read_valve(installation).await?;
+                        let valve_received_at = Instant::now();
                         let meter = meter
                             .as_ref()
                             .context("branch has no configured flowmeter")?;
                         let (meter, received_at) = meter.read_meter(installation).await?;
                         let valves = ValveFeedback::Clean {
                             valve: valve_status,
+                            received_at: valve_received_at,
                         };
                         Ok(OutletSample {
                             reading: OutletReading {
@@ -544,8 +629,10 @@ impl ModbusAdapter {
         }))
         .await
     }
+}
 
-    pub async fn write_valves(&self, index: usize, demand: ValveDemand) -> Result<()> {
+impl ModbusWriter {
+    async fn write_valves(&self, index: usize, demand: ValveDemand) -> Result<()> {
         let layout = self
             .outlets
             .get(index)
@@ -556,7 +643,6 @@ impl ModbusAdapter {
                     .context("clean-water valve demand exceeds 1000 per mille")?;
                 valve.set_target(&self.installation, position).await
             }
-
             ChannelLayout::Mixing { outlet, .. } => {
                 let hot = a20::encode_per_mille(demand.hot_per_mille)
                     .context("hot valve demand exceeds 1000 per mille")?;
@@ -566,7 +652,6 @@ impl ModbusAdapter {
                 if hot_result.is_err() && (hot != 0 || cold != 0) {
                     return hot_result;
                 }
-                // A close request should reach the cold valve even if the hot valve didn't respond.
                 let cold_result = outlet
                     .cold
                     .valve()
@@ -582,7 +667,7 @@ impl ModbusAdapter {
         }
     }
 
-    pub(crate) async fn close_outlet(
+    async fn close_outlet(
         &self,
         index: usize,
         progress: &[MeterProgress; 2],
@@ -628,11 +713,12 @@ impl ModbusAdapter {
         }
     }
 
-    pub async fn apply_valves(
-        &mut self,
+    async fn apply_valves(
+        &self,
         index: usize,
         demand: ValveDemand,
         sample: Option<&OutletSample>,
+        feedback_fresh: [bool; 2],
     ) -> Result<Vec<TargetOutcome>> {
         let channels = &self
             .outlets
@@ -648,23 +734,24 @@ impl ModbusAdapter {
             return Ok(vec![TargetOutcome::Written; count]);
         };
 
-        let Self {
-            installation,
-            outlets,
-        } = self;
-        let layout = outlets
-            .get_mut(index)
+        let layout = self
+            .outlets
+            .get(index)
             .context("outlet index is out of range")?;
-        match (&mut layout.channels, sample.valves) {
+        match (&layout.channels, sample.valves) {
             (
                 ChannelLayout::Clean { valve, resends, .. },
-                ValveFeedback::Clean { valve: status },
+                ValveFeedback::Clean { valve: status, .. },
             ) => {
+                if !feedback_fresh[0] {
+                    return Ok(vec![TargetOutcome::Unchanged]);
+                }
                 let target = a20::encode_per_mille(demand.clean_per_mille)
                     .context("clean-water valve demand exceeds 1000 per mille")?;
+                let mut resends = resends.lock().await;
                 Ok(vec![
                     valve
-                        .reconcile_target(installation, status, target, resends)
+                        .reconcile_target(&self.installation, status, target, &mut resends)
                         .await?,
                 ])
             }
@@ -673,7 +760,6 @@ impl ModbusAdapter {
                     outlet,
                     hot_resends,
                     cold_resends,
-                    ..
                 },
                 ValveFeedback::Mixing {
                     hot: hot_status,
@@ -681,22 +767,37 @@ impl ModbusAdapter {
                     ..
                 },
             ) => {
-                let hot = a20::encode_per_mille(demand.hot_per_mille)
+                let hot_target = a20::encode_per_mille(demand.hot_per_mille)
                     .context("hot valve demand exceeds 1000 per mille")?;
-                let cold = a20::encode_per_mille(demand.cold_per_mille)
+                let cold_target = a20::encode_per_mille(demand.cold_per_mille)
                     .context("cold valve demand exceeds 1000 per mille")?;
-                let hot = outlet
-                    .hot
-                    .valve()
-                    .reconcile_target(installation, hot_status, hot, hot_resends)
-                    .await
-                    .context("reconcile hot valve target")?;
-                let cold = outlet
-                    .cold
-                    .valve()
-                    .reconcile_target(installation, cold_status, cold, cold_resends)
-                    .await
-                    .context("reconcile cold valve target")?;
+                let hot = if feedback_fresh[0] {
+                    let mut resends = hot_resends.lock().await;
+                    outlet
+                        .hot
+                        .valve()
+                        .reconcile_target(&self.installation, hot_status, hot_target, &mut resends)
+                        .await
+                        .context("reconcile hot valve target")?
+                } else {
+                    TargetOutcome::Unchanged
+                };
+                let cold = if feedback_fresh[1] {
+                    let mut resends = cold_resends.lock().await;
+                    outlet
+                        .cold
+                        .valve()
+                        .reconcile_target(
+                            &self.installation,
+                            cold_status,
+                            cold_target,
+                            &mut resends,
+                        )
+                        .await
+                        .context("reconcile cold valve target")?
+                } else {
+                    TargetOutcome::Unchanged
+                };
                 Ok(vec![hot, cold])
             }
             _ => bail!("outlet sample valve layout does not match the configured outlet"),
@@ -866,7 +967,7 @@ mod tests {
         let simulator = Simulator::start(config.simulated_installation().unwrap())
             .await
             .unwrap();
-        let mut adapter = ModbusAdapter::new(
+        let adapter = ModbusAdapter::new(
             Installation::with_simulator(config, simulator, IO_TIMEOUT)
                 .await
                 .unwrap(),
@@ -949,6 +1050,48 @@ mod tests {
                 .await
                 .unwrap(),
             [TargetOutcome::Unchanged, TargetOutcome::Unchanged]
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_valve_feedback_does_not_reconcile_that_valve() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
+        let config = ServiceConfig::load(&path).unwrap();
+        let simulator = Simulator::start(config.simulated_installation().unwrap())
+            .await
+            .unwrap();
+        let adapter = ModbusAdapter::new(
+            Installation::with_simulator(config, simulator, IO_TIMEOUT)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let sample = adapter.read_all().await;
+        let sample = sample[0].as_ref().unwrap();
+        let feedback_fresh =
+            sample.valve_feedback_fresh([Some(Instant::now() + Duration::from_secs(1)), None]);
+        assert_eq!(feedback_fresh, [false, true]);
+        let demand = ValveDemand {
+            hot_per_mille: 500,
+            cold_per_mille: 250,
+            ..ValveDemand::default()
+        };
+
+        assert_eq!(
+            adapter
+                .apply_valves_with_freshness(0, demand, Some(sample), feedback_fresh)
+                .await
+                .unwrap(),
+            [TargetOutcome::Unchanged, TargetOutcome::ResentAfterRestart]
+        );
+        let updated = adapter.read_all().await;
+        let ValveFeedback::Mixing { hot, cold, .. } = updated[0].as_ref().unwrap().valves else {
+            panic!("expected mixing feedback");
+        };
+        assert_eq!(hot.target, a20::UNSET_TARGET);
+        assert_eq!(
+            cold.target,
+            a20::encode_per_mille(demand.cold_per_mille).unwrap()
         );
     }
 

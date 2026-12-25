@@ -10,6 +10,9 @@ license = "MIT"
 [workspace.dependencies]
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive", "env"] }
+futures-util = { version = "0.3", default-features = false, features = [
+  "alloc",
+] }
 rumqttc = { version = "0.25", default-features = false, features = [
   "use-rustls-no-provider",
 ] }

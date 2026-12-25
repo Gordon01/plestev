@@ -6,33 +6,24 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use clap::Parser;
 use plestev::{
     bench,
     config::{DEFAULT_CONFIG, ServiceConfig},
-    controller::{
-        OutletController, OutletReading, OutletState, SupplyReading, ValveDemand,
-        validate_fault_store,
-    },
+    controller::{OutletController, OutletState, validate_fault_store},
     installation::Mode,
-    modbus::{ModbusAdapter, OutletSample, ReadError},
+    modbus::ModbusAdapter,
     mqtt::{MqttBridge, MqttCommand},
+    runner::OutletRunner,
 };
 use rumqttc::v5::{Event, Incoming as Packet};
 use tokio::{signal, time};
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
 const CONTROL_PERIOD: Duration = Duration::from_millis(100);
 const TELEMETRY_PERIOD: Duration = Duration::from_secs(1);
-const STOPPED_FLOW_LPM: f64 = 0.1;
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
-
-struct RuntimeSample {
-    supply: Option<SupplyReading>,
-    outlets: Vec<Result<OutletSample, ReadError>>,
-}
 
 /// Runs the water-mixing service; the subcommands are bench tools for Modbus devices and
 /// serial gateways.
@@ -88,72 +79,11 @@ async fn main() -> Result<()> {
     run(config, cli.state_dir, modbus).await
 }
 
-async fn run(
-    config: ServiceConfig,
-    state_directory: PathBuf,
-    mut modbus: ModbusAdapter,
-) -> Result<()> {
+async fn run(config: ServiceConfig, state_directory: PathBuf, modbus: ModbusAdapter) -> Result<()> {
     fs::create_dir_all(&state_directory)
         .with_context(|| format!("create state directory {}", state_directory.display()))?;
     let state_path = state_directory.join("faults.json");
     let mut persisted_faults = load_faults(&state_path)?;
-
-    let supply = config.supply.map(|supply| SupplyReading {
-        hot_temperature_c: supply.hot_temperature_c,
-        cold_temperature_c: supply.cold_temperature_c,
-        hot_pressure_kpa: supply.pressure_kpa,
-        cold_pressure_kpa: supply.pressure_kpa,
-    });
-
-    let now = Instant::now();
-    let mut controllers: Vec<_> = config
-        .outlets
-        .iter()
-        .map(|outlet| {
-            OutletController::new(
-                outlet.clone(),
-                now,
-                persisted_faults.get(&outlet.id).cloned(),
-            )
-        })
-        .collect();
-    for (index, controller) in controllers.iter_mut().enumerate() {
-        if let Err(error) = modbus.write_valves(index, ValveDemand::default()).await {
-            controller.trip(now, format!("startup valve close failed: {error:#}"));
-            error!(
-                channel = index,
-                error = format_args!("{error:#}"),
-                "startup valve close failed; other outlets will continue"
-            );
-        }
-    }
-    let readings = modbus.read_all().await;
-    for (index, (controller, sample)) in controllers.iter_mut().zip(&readings).enumerate() {
-        if let Err(error) = sample {
-            warn!(
-                channel = index,
-                error = format_args!("{error:#}"),
-                "startup sensor read unavailable"
-            );
-        }
-        controller.step(
-            now,
-            supply,
-            sample.as_ref().ok().map(|sample| sample.reading),
-        );
-        if sample
-            .as_ref()
-            .is_ok_and(|sample| sample.reading.total_flow_lpm() > STOPPED_FLOW_LPM)
-        {
-            controller.trip(now, "startup flow was not verified stopped");
-        }
-    }
-    let mut last_sample = Some(RuntimeSample {
-        supply,
-        outlets: readings,
-    });
-
-    persist_faults_if_changed(&state_path, &controllers, &mut persisted_faults)?;
 
     let mut mqtt = MqttBridge::new(&config)?;
     let mut control_timer = time::interval(CONTROL_PERIOD);
@@ -166,6 +96,9 @@ async fn run(
     let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())
         .context("register SIGTERM handler")?;
 
+    let mut runner = OutletRunner::start(&config, modbus, &persisted_faults).await;
+    let result: Result<()> = async {
+    persist_faults_if_changed(&state_path, runner.controllers(), &mut persisted_faults)?;
     info!(
         outlets = config.outlets.len(),
         "starting local control; waiting for Home Assistant MQTT presence"
@@ -182,55 +115,13 @@ async fn run(
                 break;
             }
             _ = control_timer.tick() => {
-                let readings = modbus.read_all().await;
-                let now = Instant::now();
-                if let Some(supply) = supply.filter(|supply| !supply.is_healthy()) {
-                    warn!(
-                        hot_pressure_kpa = supply.hot_pressure_kpa,
-                        cold_pressure_kpa = supply.cold_pressure_kpa,
-                        "shared water supply is outside configured operating bounds"
-                    );
-                }
-                for (index, (controller, sample)) in controllers.iter_mut().zip(&readings).enumerate() {
-                    if let Err(error) = sample {
-                        warn!(
-                            channel = index,
-                            error = format_args!("{error:#}"),
-                            "outlet sensor read failed"
-                        );
-                        if matches!(
-                            controller.state(),
-                            OutletState::ProvingColdFlow | OutletState::Regulating | OutletState::Stopping
-                        ) {
-                            controller.trip(now, format!("outlet sensor read failed: {error:#}"));
-                        }
-                    }
-                    controller.step(
-                        now,
-                        supply,
-                        sample.as_ref().ok().map(|sample| sample.reading),
-                    );
-                }
-                persist_faults_if_changed(&state_path, &controllers, &mut persisted_faults)?;
-                for index in 0..controllers.len() {
-                    let demand = controllers[index].demand();
-                    let sample = readings.get(index).and_then(|sample| sample.as_ref().ok());
-                    if let Err(error) = modbus.apply_valves(index, demand, sample).await {
-                        let reason = format!("outlet valve write failed: {error:#}");
-                        controllers[index].trip(now, reason);
-                        persist_faults_if_changed(&state_path, &controllers, &mut persisted_faults)?;
-                        error!(channel = index, error = format_args!("{error:#}"), "valve write failed; retrying closure");
-                        if let Err(close_error) = modbus.write_valves(index, ValveDemand::default()).await {
-                            error!(channel = index, close_error = format_args!("{close_error:#}"), "simulated valve closure could not be confirmed");
-                        }
-                    }
-                }
-                last_sample = Some(RuntimeSample { supply, outlets: readings });
+                runner.cycle().await;
+                persist_faults_if_changed(&state_path, runner.controllers(), &mut persisted_faults)?;
             }
             _ = telemetry_timer.tick() => {
                 if let Err(error) = mqtt.publish_state(
-                    &controllers,
-                    last_sample.as_ref().map(|sample| sample.outlets.as_slice()),
+                    runner.controllers(),
+                    Some(runner.samples()),
                 ) {
                     warn!(error = format_args!("{error:#}"), "could not queue Home Assistant telemetry; local control continues");
                 }
@@ -250,8 +141,8 @@ async fn run(
                         } else {
                             info!("connected to MQTT broker and published discovery");
                             if let Err(error) = mqtt.publish_state(
-                                &controllers,
-                                last_sample.as_ref().map(|sample| sample.outlets.as_slice()),
+                                runner.controllers(),
+                                Some(runner.samples()),
                             ) {
                                 warn!(error = format_args!("{error:#}"), "could not publish initial Home Assistant state");
                             }
@@ -265,14 +156,13 @@ async fn run(
                                 if let Err(error) = apply_command(
                                     command,
                                     mqtt.is_ha_online(),
-                                    &mut controllers,
-                                    last_sample.as_ref(),
+                                    &mut runner,
                                 ) {
                                     warn!(error = format_args!("{error:#}"), "Home Assistant command rejected");
                                 } else {
                                     persist_faults_if_changed(
                                         &state_path,
-                                            &controllers,
+                                            runner.controllers(),
                                             &mut persisted_faults,
                                     )?;
                                 }
@@ -283,8 +173,8 @@ async fn run(
                         if was_online != mqtt.is_ha_online() {
                             info!(online = mqtt.is_ha_online(), "Home Assistant MQTT presence changed");
                             if let Err(error) = mqtt.publish_state(
-                                &controllers,
-                                last_sample.as_ref().map(|sample| sample.outlets.as_slice()),
+                                runner.controllers(),
+                                Some(runner.samples()),
                             ) {
                                 warn!(error = format_args!("{error:#}"), "could not publish MQTT presence update");
                             }
@@ -296,89 +186,52 @@ async fn run(
         }
     }
 
-    orderly_shutdown(
-        &mut modbus,
-        &mut controllers,
-        supply,
-        &state_path,
-        &mut persisted_faults,
-    )
-    .await?;
     Ok(())
+    }.await;
+    runner.shutdown().await;
+    let saved = persist_faults_if_changed(&state_path, runner.controllers(), &mut persisted_faults);
+    match (result, saved) {
+        (Err(error), Err(save)) => {
+            Err(error.context(format!("saving shutdown fault state also failed: {save:#}")))
+        }
+        (result, saved) => result.and(saved),
+    }
 }
 
-fn apply_command(
-    command: MqttCommand,
-    ha_online: bool,
-    controllers: &mut [OutletController],
-    sample: Option<&RuntimeSample>,
-) -> Result<()> {
+fn apply_command(command: MqttCommand, ha_online: bool, runner: &mut OutletRunner) -> Result<()> {
     let now = Instant::now();
+    if !ha_online && !matches!(command, MqttCommand::Stop(_)) {
+        bail!("Home Assistant is offline or its status is unknown");
+    }
     match command {
         MqttCommand::Stop(index) => {
-            controllers
-                .get_mut(index)
-                .ok_or_else(|| anyhow!("unknown outlet index {index}"))?
-                .stop(now);
+            runner.controller(index)?.stop(now);
         }
         MqttCommand::Start(index) => {
-            let controller = controllers
-                .get_mut(index)
-                .ok_or_else(|| anyhow!("unknown outlet index {index}"))?;
-            if !ha_online {
-                bail!("Home Assistant is offline or its status is unknown");
-            }
-            let sample = sample.context("cannot start without a fresh Modbus sample")?;
-            let reading = require_outlet_reading(sample, index)?;
-            controller.start(now, ha_online, sample.supply.unwrap_or_default(), reading)?;
+            let reading = runner.reading(index)?;
+            let supply = runner.supply().unwrap_or_default();
+            runner
+                .controller(index)?
+                .start(now, ha_online, supply, reading)?;
         }
         MqttCommand::SetTemperature(index, temperature) => {
-            if !ha_online {
-                bail!("Home Assistant is offline or its status is unknown");
-            }
-            let controller = controllers
-                .get_mut(index)
-                .ok_or_else(|| anyhow!("unknown outlet index {index}"))?;
-            let sample = sample.context("cannot set temperature without fresh supply readings")?;
-            controller.set_temperature_target(
-                temperature,
-                sample
-                    .supply
-                    .context("mixed outlet needs fresh supply temperature readings")?,
-            )?;
+            let supply = runner
+                .supply()
+                .context("mixed outlet needs fresh supply temperature readings")?;
+            runner
+                .controller(index)?
+                .set_temperature_target(temperature, supply)?;
         }
         MqttCommand::SetFlow(index, flow) => {
-            if !ha_online {
-                bail!("Home Assistant is offline or its status is unknown");
-            }
-            controllers
-                .get_mut(index)
-                .ok_or_else(|| anyhow!("unknown outlet index {index}"))?
-                .set_flow_target(flow)?;
+            runner.controller(index)?.set_flow_target(flow)?;
         }
         MqttCommand::Reset(index) => {
-            if !ha_online {
-                bail!("Home Assistant is offline or its status is unknown");
-            }
-            let controller = controllers
-                .get_mut(index)
-                .ok_or_else(|| anyhow!("unknown outlet index {index}"))?;
-            let sample = sample.context("cannot reset fault without fresh sensor readings")?;
-            let reading = require_outlet_reading(sample, index)?;
-            controller.reset_fault(sample.supply.unwrap_or_default(), reading)?;
+            let reading = runner.reading(index)?;
+            let supply = runner.supply().unwrap_or_default();
+            runner.controller(index)?.reset_fault(supply, reading)?;
         }
     }
     Ok(())
-}
-
-fn require_outlet_reading(sample: &RuntimeSample, index: usize) -> Result<OutletReading> {
-    sample
-        .outlets
-        .get(index)
-        .ok_or_else(|| anyhow!("missing Modbus readings for outlet {index}"))?
-        .as_ref()
-        .map(|sample| sample.reading)
-        .map_err(|error| anyhow!("outlet {index} has no fresh valid sensor sample: {error:#}"))
 }
 
 fn load_faults(path: &Path) -> Result<HashMap<String, String>> {
@@ -432,89 +285,6 @@ fn persist_faults_if_changed(
         }
         *previous = faults;
     }
-    Ok(())
-}
-
-async fn orderly_shutdown(
-    modbus: &mut ModbusAdapter,
-    controllers: &mut [OutletController],
-    supply: Option<SupplyReading>,
-    state_path: &Path,
-    persisted_faults: &mut HashMap<String, String>,
-) -> Result<()> {
-    let now = Instant::now();
-    for controller in controllers.iter_mut() {
-        controller.stop(now);
-    }
-    for (index, controller) in controllers.iter_mut().enumerate() {
-        let demand = controller.demand();
-        if let Err(error) = modbus.write_valves(index, demand).await {
-            let reason = format!("orderly shutdown valve write failed: {error:#}");
-            controller.trip(now, reason);
-        }
-    }
-
-    let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-    let mut stopped = false;
-    while Instant::now() < deadline {
-        let readings = modbus.read_all().await;
-        stopped = !readings.is_empty()
-            && readings.iter().all(|sample| {
-                sample
-                    .as_ref()
-                    .is_ok_and(|sample| sample.reading.total_flow_lpm() <= STOPPED_FLOW_LPM)
-            });
-        for (index, (controller, sample)) in controllers.iter_mut().zip(&readings).enumerate() {
-            if let Err(error) = sample {
-                warn!(
-                    channel = index,
-                    error = format_args!("{error:#}"),
-                    "could not verify outlet flow during shutdown"
-                );
-            }
-            controller.step(
-                Instant::now(),
-                supply,
-                sample.as_ref().ok().map(|sample| sample.reading),
-            );
-        }
-        for (index, controller) in controllers.iter_mut().enumerate() {
-            let demand = controller.demand();
-            let sample = readings.get(index).and_then(|sample| sample.as_ref().ok());
-            if let Err(error) = modbus.apply_valves(index, demand, sample).await {
-                controller.trip(
-                    Instant::now(),
-                    format!("orderly shutdown valve write failed: {error:#}"),
-                );
-                if let Err(close_error) = modbus.write_valves(index, ValveDemand::default()).await {
-                    error!(
-                        channel = index,
-                        close_error = format_args!("{close_error:#}"),
-                        "simulated valve closure could not be confirmed"
-                    );
-                }
-                error!(
-                    channel = index,
-                    error = format_args!("{error:#}"),
-                    "valve write failed during shutdown"
-                );
-            }
-        }
-        if stopped {
-            break;
-        }
-        time::sleep(Duration::from_millis(100)).await;
-    }
-    if !stopped {
-        let now = Instant::now();
-        for controller in controllers.iter_mut() {
-            if !controller.has_fault() {
-                controller.trip(now, "shutdown ended before zero flow was verified");
-            }
-        }
-        warn!("shutdown completed without confirmed zero flow");
-    }
-    persist_faults_if_changed(state_path, controllers, persisted_faults)?;
     Ok(())
 }
 

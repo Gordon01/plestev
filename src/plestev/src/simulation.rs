@@ -12,7 +12,7 @@ use tokio::time::Instant;
 async fn configured_shower_reaches_its_temperature_and_flow_targets() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
     let config = ServiceConfig::load(&path).unwrap();
-    let mut adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+    let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
         .await
         .unwrap();
     let supply_config = config.supply.unwrap();
@@ -87,7 +87,7 @@ async fn meterless_mixing_experiment_exposes_probe_lag_after_cold_loss() {
     };
     let probe = config.probes.iter().find(|item| &item.id == probe).unwrap();
     let unit = probe.unit.get();
-    let mut adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+    let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
         .await
         .unwrap();
     let supply = config.supply.unwrap();

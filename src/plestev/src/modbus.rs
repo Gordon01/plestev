@@ -1,6 +1,7 @@
 use std::{net::SocketAddr, time::Duration};
 
 use anyhow::{Context, Result, bail};
+use futures_util::future::join_all;
 use thiserror::Error;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_modbus::{
@@ -430,13 +431,9 @@ impl ModbusAdapter {
         self.installation.simulator()
     }
 
-    pub async fn read_all(&mut self) -> Vec<Result<OutletSample, ReadError>> {
-        let Self {
-            installation,
-            outlets,
-        } = self;
-        let mut samples = Vec::with_capacity(outlets.len());
-        for outlet in outlets {
+    pub async fn read_all(&self) -> Vec<Result<OutletSample, ReadError>> {
+        let installation = &self.installation;
+        join_all(self.outlets.iter().map(|outlet| async {
             let result: Result<(
                 OutletReading,
                 ValveFeedback,
@@ -509,21 +506,19 @@ impl ModbusAdapter {
                 }
             }
             .await;
-            samples.push(
-                result
-                    .map(|(reading, valves, meters, probe)| OutletSample {
-                        reading,
-                        valves,
-                        meters,
-                        probe,
-                    })
-                    .map_err(|source| ReadError {
-                        outlet: outlet.id.clone(),
-                        source,
-                    }),
-            );
-        }
-        samples
+            result
+                .map(|(reading, valves, meters, probe)| OutletSample {
+                    reading,
+                    valves,
+                    meters,
+                    probe,
+                })
+                .map_err(|source| ReadError {
+                    outlet: outlet.id.clone(),
+                    source,
+                })
+        }))
+        .await
     }
 
     pub async fn write_valves(&self, index: usize, demand: ValveDemand) -> Result<()> {
@@ -749,7 +744,7 @@ mod tests {
         let simulator = Simulator::start(config.simulated_installation().unwrap())
             .await
             .unwrap();
-        let mut adapter = ModbusAdapter::new(
+        let adapter = ModbusAdapter::new(
             Installation::with_simulator(config, simulator, IO_TIMEOUT)
                 .await
                 .unwrap(),
@@ -905,7 +900,7 @@ mod tests {
             .leave_flowmeter_reads_unanswered("dr134", 50, 1)
             .unwrap();
 
-        let mut adapter = ModbusAdapter::new(
+        let adapter = ModbusAdapter::new(
             Installation::with_simulator(config, simulator, IO_TIMEOUT)
                 .await
                 .unwrap(),

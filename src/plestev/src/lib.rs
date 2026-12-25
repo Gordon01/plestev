@@ -10,6 +10,7 @@ mod meter_progress;
 pub mod modbus;
 pub mod mqtt;
 mod net;
+pub mod runner;
 
 #[cfg(test)]
 mod simulation;

@@ -5,7 +5,8 @@ use std::{
     process::{Command, Output},
 };
 
-use plestev_sim::{PlantOptions, Simulator};
+use plestev_devices::curve::ValveFlowModel;
+use plestev_sim::{Branch, Gateway, Installation, MeterConfig, Outlet, Simulator, ValveConfig};
 
 struct Bench {
     simulator: Simulator,
@@ -18,10 +19,30 @@ impl Bench {
             std::env::temp_dir().join(format!("plestev-transcript-{name}-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let simulator = Simulator::start_with_valve_speed(
-            PlantOptions {
-                channels: 1,
-                capacity_lpm: 20.0,
-                channel_models: Vec::new(),
+            Installation {
+                gateways: vec![Gateway {
+                    id: "sim".to_owned(),
+                }],
+                valves: vec![ValveConfig {
+                    gateway: "sim".to_owned(),
+                    unit: 129,
+                    flow_model: ValveFlowModel::Linear,
+                }],
+                meters: vec![MeterConfig {
+                    gateway: "sim".to_owned(),
+                    unit: 3,
+                }],
+                branches: vec![Branch {
+                    id: "sim-cold".to_owned(),
+                    valve_gateway: "sim".to_owned(),
+                    valve_unit: 129,
+                    meter_gateway: "sim".to_owned(),
+                    meter_unit: 3,
+                }],
+                outlets: vec![Outlet::Clean {
+                    branch: "sim-cold".to_owned(),
+                }],
+                ..Installation::default()
             },
             NonZeroU8::new(50).unwrap(),
         )
@@ -31,14 +52,14 @@ impl Bench {
     }
 
     async fn calibrate(&self, flowmeter: u8, flow_limit: &str, log: Option<&str>) -> Output {
-        let address = self.simulator.address();
+        let address = self.simulator.address("sim").unwrap();
         fs::write(
             self.root.join("config.toml"),
             format!(
                 "[[outlets]]\nid = \"test-tap\"\nname = \"Test tap\"\ntype = \"clean\"\n\
-                branch = {{ model = \"linear\" }}\ndefault_flow_lpm = 4.0\n\
+                branch = \"sim-cold\"\ndefault_flow_lpm = 4.0\n\
                 max_flow_lpm = 6.0\nmax_run_seconds = 60\n\
-                [[gateways]]\nid = \"sim\"\nmodbus_endpoint = \"{address}\"\nmanage = false\n\
+                [[gateways]]\nid = \"sim\"\nmodbus_endpoint = \"{address}\"\n\
                 [[valves]]\nid = \"valve-129\"\ngateway = \"sim\"\nunit = 129\n\
                 nominal_diameter_mm = 20\nv_port_angle_degrees = 30\n\
                 [[flowmeters]]\nid = \"flowmeter-sim\"\ngateway = \"sim\"\nunit = {flowmeter}\n\
@@ -97,7 +118,10 @@ impl Drop for Bench {
 #[tokio::test]
 async fn diagnostics_are_opt_in_and_an_armed_abort_reports_verified_closure() {
     let bench = Bench::new("armed-abort").await;
-    bench.simulator.restart_valve_on_reversals(129, 1).unwrap();
+    bench
+        .simulator
+        .restart_valve_on_reversals("sim", 129, 1)
+        .unwrap();
     let output = bench.calibrate(3, "0.4", Some("plestev::bench=info")).await;
     let transcript = String::from_utf8(output.stderr).unwrap();
     let logs = String::from_utf8(output.stdout).unwrap();

@@ -5,7 +5,6 @@
 //! devices; the controller's client uses the same constants and decoders to talk to them.
 
 pub mod a20;
-pub mod bus;
 pub mod curve;
 pub mod gateway;
 pub mod k24;

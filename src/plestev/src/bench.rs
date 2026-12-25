@@ -11,16 +11,15 @@ use std::{
     time::Duration,
 };
 
-use crate::net::{self, Endpoint};
+use crate::net::Endpoint;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use plestev_devices::{
     a20,
-    bus::{Branch, FlowmeterId, default_valve_unit},
     k24::{self, reg},
     sbwr,
 };
-use plestev_sim::{PlantOptions, Simulator};
+use plestev_sim::Simulator;
 use tokio::time::{self, Instant, Interval, MissedTickBehavior};
 
 use crate::{
@@ -129,10 +128,10 @@ pub enum ValveCommand {
 
 #[derive(Debug, Args)]
 pub struct Connection {
-    /// Modbus TCP endpoint as HOST or HOST:PORT; the port defaults to 502.
-    #[arg(long, env = "PLESTEV_ENDPOINT")]
-    endpoint: Option<String>,
-    /// Use an in-process simulator instead of --endpoint.
+    /// Gateway ID from the selected configuration.
+    #[arg(long)]
+    gateway: String,
+    /// Simulate the configured installation instead of connecting to its gateway.
     #[arg(long)]
     simulate: bool,
     /// Per-request timeout in milliseconds.
@@ -147,50 +146,40 @@ struct Session {
 }
 
 impl Connection {
-    async fn open(&self) -> Result<Session> {
+    async fn open(&self, config_path: Option<&Path>) -> Result<Session> {
         let io_timeout = Duration::from_millis(self.io_timeout_ms);
+        let config = load_config(config_path)?;
+        let gateway = config
+            .gateways
+            .iter()
+            .find(|gateway| gateway.id == self.gateway)
+            .with_context(|| format!("no gateway {} in the configuration", self.gateway))?;
         if self.simulate {
-            return Session::simulated(io_timeout).await;
+            let simulator = Simulator::start(config.simulated_installation()?).await?;
+            let address = simulator
+                .address(&self.gateway)
+                .with_context(|| format!("simulator has no gateway {}", self.gateway))?;
+            eprintln!("simulated gateway {} on {address}", self.gateway);
+            return Ok(Session::simulated(address, io_timeout, simulator));
         }
-        let endpoint = self
-            .endpoint
-            .as_deref()
-            .context("pass --endpoint HOST:PORT (or set PLESTEV_ENDPOINT), or --simulate")?;
-        Session::live(&net::modbus_endpoint(endpoint)?, io_timeout).await
+        let address = resolve(&gateway.modbus_endpoint).await?;
+        Session::live(address, io_timeout).await
     }
 }
 
 impl Session {
-    async fn live(endpoint: &Endpoint, io_timeout: Duration) -> Result<Self> {
+    async fn live(endpoint: SocketAddr, io_timeout: Duration) -> Result<Self> {
         Ok(Self {
-            bus: Bus::new(resolve(endpoint).await?, io_timeout),
+            bus: Bus::new(endpoint, io_timeout),
             _simulator: None,
         })
     }
 
-    async fn simulated(io_timeout: Duration) -> Result<Self> {
-        let simulator = Simulator::start(PlantOptions {
-            channels: 1,
-            capacity_lpm: 20.0,
-            channel_models: Vec::new(),
-        })
-        .await?;
-        let unit = |branch| {
-            let valve = default_valve_unit(0, branch).expect("channel 0 has valves");
-            let meter = FlowmeterId::new(0, branch).expect("channel 0 has meters");
-            (valve, meter.unit_id())
-        };
-        let ((hot_valve, hot_meter), (cold_valve, cold_meter)) =
-            (unit(Branch::Hot), unit(Branch::Cold));
-        eprintln!(
-            "simulator on {}: valves {hot_valve} (hot) and {cold_valve} (cold), \
-             flowmeters {hot_meter} (hot) and {cold_meter} (cold)",
-            simulator.address()
-        );
-        Ok(Self {
-            bus: Bus::new(simulator.address(), io_timeout),
+    fn simulated(endpoint: SocketAddr, io_timeout: Duration, simulator: Simulator) -> Self {
+        Self {
+            bus: Bus::new(endpoint, io_timeout),
             _simulator: Some(simulator),
-        })
+        }
     }
 }
 
@@ -255,6 +244,9 @@ pub struct ValveUnits {
 pub struct RigArgs {
     #[command(flatten)]
     selection: Selection,
+    /// Simulate the configured installation rather than reaching physical gateways.
+    #[arg(long)]
+    simulate: bool,
     /// Per-request timeout in milliseconds.
     #[arg(long, default_value_t = 1000)]
     io_timeout_ms: u64,
@@ -270,9 +262,6 @@ struct Selection {
     /// Valve ID from the configuration, sampled without a flowmeter.
     #[arg(long)]
     valve: Option<String>,
-    /// Use an in-process simulator's cold valve and flowmeter.
-    #[arg(long)]
-    simulate: bool,
 }
 
 /// The buses and units picked on the command line; keeps the simulator alive.
@@ -285,34 +274,22 @@ struct Rig {
 impl RigArgs {
     async fn open(&self, config: Option<&Path>) -> Result<Rig> {
         let timeout = Duration::from_millis(self.io_timeout_ms);
-        let Selection {
-            branch,
-            valve,
-            simulate,
-        } = &self.selection;
-        if *simulate {
-            let Session { bus, _simulator } = Session::simulated(timeout).await?;
-            return Ok(Rig {
-                buses: Buses::shared(bus),
-                units: ValveUnits {
-                    unit: default_valve_unit(0, Branch::Cold).expect("channel 0 has valves"),
-                    flowmeter: Some(
-                        FlowmeterId::new(0, Branch::Cold)
-                            .expect("channel 0 has meters")
-                            .unit_id(),
-                    ),
-                },
-                _simulator,
-            });
-        }
-        let config = load_config(config)?;
+        let Selection { branch, valve } = &self.selection;
+        let mut config = load_config(config)?;
+        let simulator = if self.simulate {
+            let simulator = Simulator::start(config.simulated_installation()?).await?;
+            config.use_simulated_endpoints(simulator.addresses())?;
+            Some(simulator)
+        } else {
+            None
+        };
         let (valve, flowmeter) = match (branch, valve) {
             (Some(id), _) => {
                 let branch = config.locate_branch(id)?;
                 (branch.valve, Some(branch.flowmeter))
             }
             (None, Some(id)) => (config.locate_valve(id)?, None),
-            (None, None) => bail!("pass --branch, --valve or --simulate"),
+            (None, None) => bail!("pass --branch or --valve"),
         };
         let valve_address = resolve(&valve.endpoint).await?;
         let meter_address = match &flowmeter {
@@ -325,7 +302,7 @@ impl RigArgs {
                 unit: valve.unit,
                 flowmeter: flowmeter.map(|meter| meter.unit),
             },
-            _simulator: None,
+            _simulator: simulator,
         })
     }
 }
@@ -819,7 +796,7 @@ pub async fn run(command: Command, config: Option<&Path>) -> Result<()> {
             valve,
             flowmeter,
             temperature,
-        } => probe(&connection, &valve, &flowmeter, &temperature).await,
+        } => probe(&connection, config, &valve, &flowmeter, &temperature).await,
         Command::Read {
             connection,
             unit,
@@ -827,8 +804,8 @@ pub async fn run(command: Command, config: Option<&Path>) -> Result<()> {
             count,
             input,
         } => {
-            let mut session = connection.open().await?;
-            let values = if input {
+            let mut session = connection.open(config).await?;
+            let values: Vec<u16> = if input {
                 session.bus.read_input(unit, address, count).await?
             } else {
                 session.bus.read_holding(unit, address, count).await?
@@ -843,7 +820,7 @@ pub async fn run(command: Command, config: Option<&Path>) -> Result<()> {
             multiple,
             values,
         } => {
-            let mut session = connection.open().await?;
+            let mut session = connection.open(config).await?;
             match values.as_slice() {
                 [value] if !multiple => session.bus.write_register(unit, address, *value).await?,
                 values => session.bus.write_registers(unit, address, values).await?,
@@ -914,6 +891,7 @@ pub async fn run(command: Command, config: Option<&Path>) -> Result<()> {
 
 async fn probe(
     connection: &Connection,
+    config: Option<&Path>,
     valves: &[u8],
     flowmeters: &[u8],
     temperature_probes: &[u8],
@@ -921,7 +899,7 @@ async fn probe(
     if valves.is_empty() && flowmeters.is_empty() && temperature_probes.is_empty() {
         bail!("pass at least one --valve, --flowmeter or --temperature unit ID");
     }
-    let mut session = connection.open().await?;
+    let mut session = connection.open(config).await?;
     let bus = &mut session.bus;
     let mut failures = 0;
     for &unit in valves {
@@ -950,7 +928,7 @@ async fn probe(
     for &unit in temperature_probes {
         let range = sbwr::REGISTERS;
         let described = async {
-            let registers = bus.read_holding(unit, range.address, range.count).await?;
+            let registers: Vec<u16> = bus.read_holding(unit, range.address, range.count).await?;
             let probe = sbwr::Snapshot::decode(&registers)
                 .with_context(|| format!("decode the registers of SBWR unit {unit}"))?;
             anyhow::Ok(describe_temperature_probe(unit, &probe))
@@ -972,19 +950,46 @@ async fn probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plestev_devices::curve::ValveFlowModel;
+    use plestev_sim::{
+        Branch as SimBranch, Gateway, Installation, MeterConfig, Outlet, ValveConfig,
+    };
 
     async fn simulated() -> (Simulator, Buses, ValveUnits) {
-        let simulator = Simulator::start(PlantOptions {
-            channels: 1,
-            capacity_lpm: 20.0,
-            channel_models: Vec::new(),
+        let simulator = Simulator::start(Installation {
+            gateways: vec![Gateway {
+                id: "sim".to_owned(),
+            }],
+            valves: vec![ValveConfig {
+                gateway: "sim".to_owned(),
+                unit: 70,
+                flow_model: ValveFlowModel::Linear,
+            }],
+            meters: vec![MeterConfig {
+                gateway: "sim".to_owned(),
+                unit: 50,
+            }],
+            branches: vec![SimBranch {
+                id: "branch".to_owned(),
+                valve_gateway: "sim".to_owned(),
+                valve_unit: 70,
+                meter_gateway: "sim".to_owned(),
+                meter_unit: 50,
+            }],
+            outlets: vec![Outlet::Clean {
+                branch: "branch".to_owned(),
+            }],
+            ..Installation::default()
         })
         .await
         .unwrap();
-        let buses = Buses::shared(Bus::new(simulator.address(), Duration::from_millis(400)));
+        let buses = Buses::shared(Bus::new(
+            simulator.address("sim").unwrap(),
+            Duration::from_millis(400),
+        ));
         let units = ValveUnits {
-            unit: default_valve_unit(0, Branch::Hot).unwrap(),
-            flowmeter: Some(FlowmeterId::new(0, Branch::Hot).unwrap().unit_id()),
+            unit: 70,
+            flowmeter: Some(50),
         };
         (simulator, buses, units)
     }
@@ -1041,7 +1046,9 @@ mod tests {
         move_valve(&mut buses, units, 1000, options(), |_| Ok(()))
             .await
             .unwrap();
-        simulator.restart_valve_on_reversals(units.unit, 1).unwrap();
+        simulator
+            .restart_valve_on_reversals("sim", units.unit, 1)
+            .unwrap();
         let report = move_valve(&mut buses, units, 0, options(), |_| Ok(()))
             .await
             .unwrap();
@@ -1064,9 +1071,11 @@ mod tests {
     async fn move_never_gives_up_on_restarts_and_times_out_from_the_last_send() {
         let (simulator, mut buses, units) = simulated().await;
         // More restarts in a row than the bench valve ever showed, and a read lost to them.
-        simulator.restart_valve_on_reversals(units.unit, 8).unwrap();
         simulator
-            .leave_valve_reads_unanswered(units.unit, UNANSWERED_READS)
+            .restart_valve_on_reversals("sim", units.unit, 8)
+            .unwrap();
+        simulator
+            .leave_valve_reads_unanswered("sim", units.unit, UNANSWERED_READS)
             .unwrap();
         let options = MoveOptions {
             timeout: Duration::from_secs(3),
@@ -1088,7 +1097,7 @@ mod tests {
     async fn move_stops_when_the_valve_stops_answering() {
         let (simulator, mut buses, units) = simulated().await;
         simulator
-            .leave_valve_reads_unanswered(units.unit, UNANSWERED_READS + 1)
+            .leave_valve_reads_unanswered("sim", units.unit, UNANSWERED_READS + 1)
             .unwrap();
         let error = move_valve(&mut buses, units, 1000, options(), |_| Ok(()))
             .await
@@ -1145,8 +1154,8 @@ mod tests {
         });
         flowing.await.unwrap();
         let mut buses = Buses::new(
-            valve_side.address(),
-            meter_side.address(),
+            valve_side.address("sim").unwrap(),
+            meter_side.address("sim").unwrap(),
             Duration::from_millis(400),
         );
         let mut samples = Vec::new();

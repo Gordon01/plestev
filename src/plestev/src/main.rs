@@ -18,7 +18,7 @@ use plestev::{
     modbus::ModbusAdapter,
     mqtt::{MqttBridge, MqttCommand},
 };
-use plestev_sim::{ChannelModel, PlantOptions, Simulator};
+use plestev_sim::Simulator;
 use rumqttc::v5::{Event, Incoming as Packet};
 use tokio::{signal, time};
 use tracing::{error, info, warn};
@@ -45,6 +45,9 @@ struct Cli {
     /// Directory for persisted service state.
     #[arg(long, default_value = "/var/lib/plestev")]
     state_dir: PathBuf,
+    /// Simulate the configured installation using loopback Modbus gateways.
+    #[arg(long)]
+    simulate: bool,
     #[command(subcommand)]
     command: Option<bench::Command>,
 }
@@ -66,13 +69,26 @@ async fn main() -> Result<()> {
         .with(tracing_subscriber::fmt::layer())
         .init();
     if let Some(command) = cli.command {
+        if cli.simulate {
+            bail!("for bench commands, put --simulate after the subcommand");
+        }
         return bench::run(command, cli.config.as_deref()).await;
+    }
+    if !cli.simulate {
+        bail!(
+            "service hardware control is disabled; pass --simulate to run the configured installation"
+        );
     }
     let path = cli
         .config
         .as_deref()
         .unwrap_or_else(|| Path::new(DEFAULT_CONFIG));
-    run(ServiceConfig::load(path)?, cli.state_dir).await
+    let mut config = ServiceConfig::load(path)?;
+    let simulator = Simulator::start(config.simulated_installation()?)
+        .await
+        .context("start configured loopback simulators")?;
+    config.use_simulated_endpoints(simulator.addresses())?;
+    run(config, cli.state_dir).await
 }
 
 async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
@@ -81,52 +97,13 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
     let state_path = state_directory.join("faults.json");
     let mut persisted_faults = load_faults(&state_path)?;
 
-    // In the background, because the control loop does not use the gateway yet. A gateway
-    // that cannot be set up is reported and the service carries on, instead of restarting
-    // into another write.
-    for installed in config.gateways.iter().filter(|gateway| gateway.manage) {
-        let gateway = installed.management.clone().with_context(|| {
-            format!(
-                "gateway {} enables management without settings",
-                installed.id
-            )
-        })?;
-        let id = installed.id.clone();
-        tokio::spawn(async move {
-            if let Err(error) = gateway.set_up().await {
-                error!(
-                    gateway = %id,
-                    host = gateway.host(),
-                    error = format_args!("{error:#}"),
-                    "could not set up the serial gateway"
-                );
-            }
-        });
-    }
-
-    let simulator = Simulator::start(PlantOptions {
-        channels: config.outlets.len(),
-        capacity_lpm: config.simulator.capacity_lpm,
-        channel_models: config
-            .outlets
-            .iter()
-            .map(|outlet| match &outlet.kind {
-                plestev::config::OutletKind::Mixing { .. } => ChannelModel {
-                    mixing: true,
-                    hot: outlet.simulation_flow_models[0].clone(),
-                    cold: outlet.simulation_flow_models[1].clone(),
-                },
-                plestev::config::OutletKind::Clean { .. } => ChannelModel {
-                    mixing: false,
-                    hot: outlet.simulation_flow_models[0].clone(),
-                    cold: outlet.simulation_flow_models[1].clone(),
-                },
-            })
-            .collect(),
-    })
-    .await?;
-    info!(address = %simulator.address(), "simulation-only Modbus TCP endpoint");
-    let mut modbus = ModbusAdapter::for_outlets(simulator.address(), &config.outlets);
+    let mut modbus = ModbusAdapter::connect(&config).await?;
+    let supply = config.supply.map(|supply| SupplyReading {
+        hot_temperature_c: supply.hot_temperature_c,
+        cold_temperature_c: supply.cold_temperature_c,
+        hot_pressure_kpa: supply.pressure_kpa,
+        cold_pressure_kpa: supply.pressure_kpa,
+    });
 
     let now = Instant::now();
     let mut controllers: Vec<_> = config
@@ -146,23 +123,22 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
             .await
             .with_context(|| format!("close simulated valves for channel {index}"))?;
     }
-    let sample = modbus
+    let readings = modbus
         .read_all()
         .await
         .context("read startup sensor state")?;
-    if sample
-        .1
+    if readings
         .iter()
         .any(|reading| reading.total_flow_lpm() > STOPPED_FLOW_LPM)
     {
         bail!("startup blocked because simulated flow is not verified stopped");
     }
-    for (controller, reading) in controllers.iter_mut().zip(&sample.1) {
-        controller.step(now, sample.0, Some(*reading));
+    for (controller, reading) in controllers.iter_mut().zip(&readings) {
+        controller.step(now, supply, Some(*reading));
     }
     let mut last_sample = Some(RuntimeSample {
-        supply: sample.0,
-        outlets: sample.1,
+        supply,
+        outlets: readings,
     });
 
     persist_faults_if_changed(&state_path, &controllers, &mut persisted_faults)?;
@@ -197,7 +173,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                 let result = modbus.read_all().await;
                 let now = Instant::now();
                 match result {
-                    Ok((supply, readings)) => {
+                    Ok(readings) => {
                         if let Some(supply) = supply.filter(|supply| !supply.is_healthy()) {
                             warn!(
                                 hot_pressure_kpa = supply.hot_pressure_kpa,
@@ -247,7 +223,6 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
             _ = telemetry_timer.tick() => {
                 if let Err(error) = mqtt.publish_state(
                     &controllers,
-                    last_sample.as_ref().and_then(|sample| sample.supply),
                     last_sample.as_ref().map(|sample| sample.outlets.as_slice()),
                 ) {
                     warn!(error = format_args!("{error:#}"), "could not queue Home Assistant telemetry; local control continues");
@@ -269,7 +244,6 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                             info!("connected to MQTT broker and published discovery");
                             if let Err(error) = mqtt.publish_state(
                                 &controllers,
-                                last_sample.as_ref().and_then(|sample| sample.supply),
                                 last_sample.as_ref().map(|sample| sample.outlets.as_slice()),
                             ) {
                                 warn!(error = format_args!("{error:#}"), "could not publish initial Home Assistant state");
@@ -303,7 +277,6 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                             info!(online = mqtt.is_ha_online(), "Home Assistant MQTT presence changed");
                             if let Err(error) = mqtt.publish_state(
                                 &controllers,
-                                last_sample.as_ref().and_then(|sample| sample.supply),
                                 last_sample.as_ref().map(|sample| sample.outlets.as_slice()),
                             ) {
                                 warn!(error = format_args!("{error:#}"), "could not publish MQTT presence update");
@@ -319,6 +292,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
     orderly_shutdown(
         &mut modbus,
         &mut controllers,
+        supply,
         &state_path,
         &mut persisted_faults,
     )
@@ -453,6 +427,7 @@ fn persist_faults_if_changed(
 async fn orderly_shutdown(
     modbus: &mut ModbusAdapter,
     controllers: &mut [OutletController],
+    supply: Option<SupplyReading>,
     state_path: &Path,
     persisted_faults: &mut HashMap<String, String>,
 ) -> Result<()> {
@@ -474,7 +449,7 @@ async fn orderly_shutdown(
     let mut stopped = false;
     while Instant::now() < deadline {
         match modbus.read_all().await {
-            Ok((supply, readings)) => {
+            Ok(readings) => {
                 stopped = readings
                     .iter()
                     .all(|reading| reading.total_flow_lpm() <= STOPPED_FLOW_LPM);
@@ -548,7 +523,7 @@ mod tests {
         );
         let move_to =
             |args: &[&str]| Cli::try_parse_from(["plestev", "valve", "move"].iter().chain(args));
-        assert!(move_to(&["--simulate", "--to", "25"]).is_ok());
+        assert!(move_to(&["--simulate", "--branch", "shower-cold", "--to", "25"]).is_ok());
         assert!(move_to(&["--branch", "shower-cold", "--raw", "2500"]).is_ok());
         assert!(move_to(&["--valve", "valve-71", "--to", "25"]).is_ok());
         assert!(move_to(&["--simulate"]).is_err());

@@ -13,6 +13,7 @@
       "args": [
         "--config",
         "${workspaceFolder}/config.mac-debug.toml",
+        "--simulate",
         "--state-dir",
         "${workspaceFolder}/target/plestev-mac-debug-state"
       ],

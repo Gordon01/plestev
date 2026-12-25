@@ -1,14 +1,15 @@
 use std::fs;
 use std::future::pending;
 use std::io::{self, Write, sink};
-use std::num::NonZeroU8;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
 use plestev_devices::{a20, k24};
-use plestev_sim::{PlantOptions, Simulator};
+use plestev_sim::{
+    Branch as SimBranch, Gateway, Installation, MeterConfig, Outlet, Simulator, ValveConfig,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{self, Instant};
@@ -52,13 +53,8 @@ installation_id = "test"
 [[outlets]]
 id = "test-outlet"
 name = "Test outlet"
-type = "mixing"
-default_temperature_c = 38.0
-max_temperature_c = 40.0
-trip_temperature_c = 42.0
-probe = "simulated"
-hot = { model = "linear" }
-cold = { model = "linear" }
+type = "clean"
+branch = "bench-branch"
 default_flow_lpm = 4.0
 max_flow_lpm = 6.0
 max_run_seconds = 180
@@ -73,8 +69,8 @@ fn configured_pair(
 ) -> String {
     format!(
         "{TEST_CONFIG}\n\
-        [[gateways]]\nid = \"valves\"\nmodbus_endpoint = \"{valve_endpoint}\"\nmanage = false\n\
-        [[gateways]]\nid = \"meters\"\nmodbus_endpoint = \"{meter_endpoint}\"\nmanage = false\n\
+        [[gateways]]\nid = \"valves\"\nmodbus_endpoint = \"{valve_endpoint}\"\n\
+        [[gateways]]\nid = \"meters\"\nmodbus_endpoint = \"{meter_endpoint}\"\n\
         [[valves]]\nid = \"valve-{valve}\"\ngateway = \"valves\"\nunit = {valve}\n\
         nominal_diameter_mm = 20\nv_port_angle_degrees = 30\n\
         [[flowmeters]]\nid = \"flowmeter-{meter}\"\ngateway = \"meters\"\nunit = {meter}\n\
@@ -108,7 +104,7 @@ fn live_requires_explicit_authorization_and_bounded_limits() {
         .is_err()
     );
     assert!(parse(&["--simulate", "--live"]).is_err());
-    assert!(parse(&["--simulate", "--branch", "bench-branch"]).is_err());
+    assert!(parse(&["--simulate", "--branch", "bench-branch"]).is_ok());
     assert!(parse(&["--simulate", "--flow-by", "20"]).is_err());
     for (opening, flow_by, flow_limit, seconds, expected_flow_by) in [
         ("15", "10", "3", "60", Some(10)),
@@ -175,7 +171,6 @@ fn live_takes_the_branch_limits_and_each_device_gateway() {
         ),
         (70, 50, 15, 15, 8.0, 60)
     );
-    let endpoints = endpoints.unwrap();
     assert_eq!(
         (endpoints.valve.to_string(), endpoints.flowmeter.to_string()),
         ("valves.local:502".to_owned(), "meters.local:503".to_owned())
@@ -190,19 +185,48 @@ fn live_takes_the_branch_limits_and_each_device_gateway() {
 
 async fn bench() -> (Simulator, Buses, Settings) {
     let simulator = Simulator::start_with_valve_speed(
-        PlantOptions {
-            channels: 1,
-            capacity_lpm: 20.0,
-            channel_models: Vec::new(),
+        Installation {
+            gateways: vec![Gateway {
+                id: "sim".to_owned(),
+            }],
+            valves: vec![ValveConfig {
+                gateway: "sim".to_owned(),
+                unit: 129,
+                flow_model: plestev_devices::curve::ValveFlowModel::Linear,
+            }],
+            meters: [2, 3]
+                .into_iter()
+                .map(|unit| MeterConfig {
+                    gateway: "sim".to_owned(),
+                    unit,
+                })
+                .collect(),
+            branches: vec![SimBranch {
+                id: "bench-branch".to_owned(),
+                valve_gateway: "sim".to_owned(),
+                valve_unit: 129,
+                meter_gateway: "sim".to_owned(),
+                meter_unit: 3,
+            }],
+            outlets: vec![Outlet::Clean {
+                branch: "bench-branch".to_owned(),
+            }],
+            ..Installation::default()
         },
-        NonZeroU8::new(50).unwrap(),
+        std::num::NonZeroU8::new(50).unwrap(),
     )
     .await
     .unwrap();
-    let bus = Buses::shared(Bus::new(simulator.address(), IO_TIMEOUT));
-    let (mut settings, endpoints) = parse(&["--simulate"]).unwrap().settings(None).unwrap();
-    assert!(endpoints.is_none());
-    assert_eq!((settings.valve, settings.flowmeter), (129, 3));
+    let bus = Buses::shared(Bus::new(simulator.address("sim").unwrap(), IO_TIMEOUT));
+    let mut settings = Settings {
+        simulated: true,
+        valve: 129,
+        flowmeter: 3,
+        max_percent: 100,
+        flow_by_percent: STEP,
+        max_flow_lpm: 50.0,
+        max_seconds: 600,
+    };
     settings.max_percent = STEP;
     (simulator, bus, settings)
 }
@@ -238,7 +262,7 @@ async fn minimal_configured_live_command_reaches_read_only_preflight() {
         },
         _,
     ) = bench().await;
-    let endpoint = simulator.address().to_string();
+    let endpoint = simulator.address("sim").unwrap().to_string();
     let dir = TestDir::new("live-preflight");
     let config = dir.0.join("bench.toml");
     fs::write(
@@ -381,13 +405,15 @@ async fn capped_sweep_returns_to_zero_and_keeps_the_turn_only_once() {
 async fn restarts_and_an_unanswered_read_do_not_stop_the_sweep() {
     let (simulator, mut bus, settings) = bench().await;
     // More restarts in a row at the first opening than the bench valve ever showed.
-    simulator.restart_valve_on_reversals(129, 6).unwrap();
+    simulator.restart_valve_on_reversals("sim", 129, 6).unwrap();
     let mut observer = Bus::new(bus.valve.endpoint(), IO_TIMEOUT);
     let mut csv = Vec::new();
     let points = acquire(&mut bus, settings, &mut csv, &mut sink(), async {
         wait_for_flow(&mut observer).await;
-        simulator.restart_valve_on_reversals(129, 1).unwrap();
-        simulator.leave_valve_reads_unanswered(129, 1).unwrap();
+        simulator.restart_valve_on_reversals("sim", 129, 1).unwrap();
+        simulator
+            .leave_valve_reads_unanswered("sim", 129, 1)
+            .unwrap();
         pending().await
     })
     .await
@@ -410,7 +436,9 @@ async fn restarts_and_an_unanswered_read_do_not_stop_the_sweep() {
 #[tokio::test(start_paused = true)]
 async fn an_unanswered_read_before_arming_stops_without_a_write() {
     let (simulator, mut bus, settings) = bench().await;
-    simulator.leave_valve_reads_unanswered(129, 1).unwrap();
+    simulator
+        .leave_valve_reads_unanswered("sim", 129, 1)
+        .unwrap();
     let error = acquire(&mut bus, settings, &mut Vec::new(), &mut sink(), pending())
         .await
         .unwrap_err();
@@ -481,7 +509,7 @@ async fn unanswered_meter_reads_do_not_stop_the_sweep_until_a_third_in_a_row() {
         let result = acquire(&mut bus, settings, &mut csv, &mut sink(), async {
             wait_for_flow(&mut observer).await;
             simulator
-                .leave_flowmeter_reads_unanswered(3, reads)
+                .leave_flowmeter_reads_unanswered("sim", 3, reads)
                 .unwrap();
             pending().await
         })
@@ -517,7 +545,7 @@ async fn a_meter_dropout_while_opening_is_measured_again() {
     // Longer than the 7 s window at 8 %, so one window reads no flow at all.
     let points = acquire(&mut bus, settings, &mut csv, &mut sink(), async {
         wait_for_target(&mut observer, 800).await;
-        simulator.drop_out_flowmeter(3, 9.0).unwrap();
+        simulator.drop_out_flowmeter("sim", 3, 9.0).unwrap();
         pending().await
     })
     .await
@@ -543,7 +571,7 @@ async fn a_lasting_meter_dropout_stops_after_measuring_again() {
     let mut csv = Vec::new();
     let error = acquire(&mut bus, settings, &mut csv, &mut sink(), async {
         wait_for_target(&mut observer, 800).await;
-        simulator.drop_out_flowmeter(3, 1000.0).unwrap();
+        simulator.drop_out_flowmeter("sim", 3, 1000.0).unwrap();
         pending().await
     })
     .await
@@ -576,7 +604,7 @@ async fn mismatched_close_reply_reconnects_and_verifies_stopped() {
     ) = bench().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut bus = Buses::shared(Bus::new(listener.local_addr().unwrap(), IO_TIMEOUT));
-    let endpoint = simulator.address();
+    let endpoint = simulator.address("sim").unwrap();
     let relay = async move {
         let mut inject = true;
         loop {
@@ -635,7 +663,9 @@ async fn a_rising_total_prevents_verified_emergency_closure() {
         let mut total = 100_u32;
         loop {
             let (mut client, _) = listener.accept().await.unwrap();
-            let mut device = TcpStream::connect(simulator.address()).await.unwrap();
+            let mut device = TcpStream::connect(simulator.address("sim").unwrap())
+                .await
+                .unwrap();
             while let Some(request) = read_frame(&mut client).await {
                 device.write_all(&request).await.unwrap();
                 let mut reply = read_frame(&mut device).await.unwrap();
@@ -846,7 +876,7 @@ async fn a_stalled_valve_reports_unverified_closure_after_attempting_zero() {
 }
 
 async fn transcript_run(dir: &TestDir, simulator: &Simulator, out: &mut Vec<u8>) -> Result<()> {
-    let endpoint = simulator.address().to_string();
+    let endpoint = simulator.address("sim").unwrap().to_string();
     let config = dir.0.join("bench.toml");
     fs::write(
         &config,
@@ -872,7 +902,7 @@ fn transcript_trace(transcript: &str) -> String {
 #[tokio::test(start_paused = true)]
 async fn success_narrates_the_sweep_and_keeps_recovered_retries_in_the_trace() {
     let (simulator, _, _) = bench().await;
-    simulator.restart_valve_on_reversals(129, 1).unwrap();
+    simulator.restart_valve_on_reversals("sim", 129, 1).unwrap();
     let dir = TestDir::new("success-transcript");
     let mut out = Vec::new();
     transcript_run(&dir, &simulator, &mut out).await.unwrap();
@@ -954,7 +984,7 @@ async fn recording_failure_cannot_prevent_closing() {
 #[tokio::test(start_paused = true)]
 async fn wrong_branch_aborts_at_flow_by_without_replacing_calibration() {
     let (simulator, _, _) = bench().await;
-    let endpoint = simulator.address().to_string();
+    let endpoint = simulator.address("sim").unwrap().to_string();
     let dir = TestDir::new("wrong-branch");
     let config = dir.0.join("bench.toml");
     // Valve 129 is the simulator's cold valve; meter 2 measures the hot branch.

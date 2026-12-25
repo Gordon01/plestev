@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     net::IpAddr,
+    net::SocketAddr,
     path::{Path, PathBuf},
 };
 
@@ -12,7 +13,6 @@ use plestev_devices::{
 };
 use serde::Deserialize;
 
-use crate::gateway::GatewayConfig;
 use crate::net::{self, Endpoint};
 
 /// The service and live calibration's default configuration file.
@@ -27,9 +27,8 @@ pub struct ServiceConfig {
     pub installation_id: String,
     #[serde(default)]
     pub mqtt: MqttConfig,
-    #[serde(default)]
-    pub simulator: SimulatorConfig,
-    /// A serial gateway to bring to its settings when the service starts.
+    pub supply: Option<SupplyConfig>,
+    /// A serial gateway in the configured installation.
     #[serde(default)]
     pub gateways: Vec<InstalledGateway>,
     #[serde(default)]
@@ -73,16 +72,12 @@ impl Default for MqttConfig {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default)]
-pub struct SimulatorConfig {
-    pub capacity_lpm: f64,
-}
-
-impl Default for SimulatorConfig {
-    fn default() -> Self {
-        Self { capacity_lpm: 16.0 }
-    }
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupplyConfig {
+    pub hot_temperature_c: f64,
+    pub cold_temperature_c: f64,
+    pub pressure_kpa: f64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -94,8 +89,8 @@ pub struct OutletConfig {
     pub max_run_seconds: u64,
     #[serde(flatten)]
     pub kind: OutletKind,
-    #[serde(skip, default = "default_simulation_models")]
-    pub simulation_flow_models: [ValveFlowModel; 2],
+    #[serde(skip, default = "default_flow_models")]
+    pub flow_models: [ValveFlowModel; 2],
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -105,19 +100,13 @@ pub enum OutletKind {
         default_temperature_c: f64,
         max_temperature_c: f64,
         trip_temperature_c: f64,
-        probe: ProbeKind,
-        hot: SimulationValve,
-        cold: SimulationValve,
+        probe: String,
+        hot: String,
+        cold: String,
     },
     Clean {
-        branch: SimulationValve,
+        branch: String,
     },
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProbeKind {
-    Simulated,
 }
 
 impl OutletConfig {
@@ -132,27 +121,6 @@ impl OutletConfig {
             OutletKind::Clean { .. } => None,
         }
     }
-
-    pub fn simulation_valves(&self) -> [Option<String>; 2] {
-        fn inventory_valve(valve: &SimulationValve) -> Option<String> {
-            match valve {
-                SimulationValve::Linear => None,
-                SimulationValve::Inventory { valve } => Some(valve.clone()),
-            }
-        }
-        match &self.kind {
-            OutletKind::Mixing { hot, cold, .. } => [inventory_valve(hot), inventory_valve(cold)],
-            OutletKind::Clean { branch } => [inventory_valve(branch), None],
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[serde(tag = "model", rename_all = "snake_case")]
-pub enum SimulationValve {
-    Linear,
-    Inventory { valve: String },
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -161,9 +129,6 @@ pub struct InstalledGateway {
     pub id: String,
     #[serde(deserialize_with = "physical_endpoint")]
     pub(crate) modbus_endpoint: Endpoint,
-    #[serde(default)]
-    pub manage: bool,
-    pub management: Option<GatewayConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -175,6 +140,8 @@ pub struct ValveInventory {
     pub nominal_diameter_mm: u16,
     pub v_port_angle_degrees: u16,
     pub curve: Option<PathBuf>,
+    #[serde(skip, default = "linear_flow_model")]
+    pub(crate) flow_model: ValveFlowModel,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -259,10 +226,8 @@ impl ServiceConfig {
     }
 
     fn load_simulation_curves(&mut self, root: &Path) -> Result<()> {
-        let mut models = HashMap::new();
-        for valve in &self.valves {
+        for valve in &mut self.valves {
             let Some(curve_path) = valve.curve.as_ref() else {
-                models.insert(valve.id.as_str(), ValveFlowModel::Linear);
                 continue;
             };
             let path = if curve_path.is_absolute() {
@@ -337,22 +302,147 @@ impl ServiceConfig {
                     path.display()
                 )
             })?;
-            models.insert(valve.id.as_str(), ValveFlowModel::Measured(curve));
+            valve.flow_model = ValveFlowModel::Measured(curve);
         }
-
+        let valve_models: HashMap<_, _> = self
+            .valves
+            .iter()
+            .map(|valve| (valve.id.as_str(), valve.flow_model.clone()))
+            .collect();
+        let branch_models: HashMap<_, _> = self
+            .branches
+            .iter()
+            .map(|branch| {
+                let valve_model = valve_models
+                    .get(branch.valve.as_str())
+                    .with_context(|| format!("branch {} valve model disappeared", branch.id))?;
+                Ok((branch.id.as_str(), valve_model.clone()))
+            })
+            .collect::<Result<_>>()?;
         for outlet in &mut self.outlets {
-            let refs = outlet.simulation_valves();
-            for (index, valve_id) in refs.into_iter().enumerate() {
-                if let Some(valve_id) = valve_id {
-                    outlet.simulation_flow_models[index] =
-                        models.get(valve_id.as_str()).cloned().with_context(|| {
-                            format!(
-                                "outlet {} references missing valve model {valve_id}",
-                                outlet.id
-                            )
-                        })?;
-                }
-            }
+            outlet.flow_models = match &outlet.kind {
+                OutletKind::Mixing { hot, cold, .. } => [
+                    branch_models
+                        .get(hot.as_str())
+                        .with_context(|| format!("outlet {} hot branch disappeared", outlet.id))?
+                        .clone(),
+                    branch_models
+                        .get(cold.as_str())
+                        .with_context(|| format!("outlet {} cold branch disappeared", outlet.id))?
+                        .clone(),
+                ],
+                OutletKind::Clean { branch } => [
+                    branch_models
+                        .get(branch.as_str())
+                        .with_context(|| format!("outlet {} branch disappeared", outlet.id))?
+                        .clone(),
+                    ValveFlowModel::Linear,
+                ],
+            };
+        }
+        Ok(())
+    }
+
+    pub fn simulated_installation(&self) -> Result<plestev_sim::Installation> {
+        let mut installation = plestev_sim::Installation {
+            gateways: self
+                .gateways
+                .iter()
+                .map(|gateway| plestev_sim::Gateway {
+                    id: gateway.id.clone(),
+                })
+                .collect(),
+            valves: self
+                .valves
+                .iter()
+                .map(|valve| plestev_sim::ValveConfig {
+                    gateway: valve.gateway.clone(),
+                    unit: valve.unit,
+                    flow_model: valve.flow_model.clone(),
+                })
+                .collect(),
+            meters: self
+                .flowmeters
+                .iter()
+                .map(|meter| plestev_sim::MeterConfig {
+                    gateway: meter.gateway.clone(),
+                    unit: meter.unit,
+                })
+                .collect(),
+            probes: self
+                .probes
+                .iter()
+                .map(|probe| plestev_sim::ProbeConfig {
+                    gateway: probe.gateway.clone(),
+                    unit: probe.unit.get(),
+                })
+                .collect(),
+            branches: self
+                .branches
+                .iter()
+                .map(|branch| {
+                    let valve = self
+                        .valves
+                        .iter()
+                        .find(|valve| valve.id == branch.valve)
+                        .context("validated branch valve disappeared")?;
+                    let meter = self
+                        .flowmeters
+                        .iter()
+                        .find(|meter| meter.id == branch.flowmeter)
+                        .context("validated branch meter disappeared")?;
+                    Ok(plestev_sim::Branch {
+                        id: branch.id.clone(),
+                        valve_gateway: valve.gateway.clone(),
+                        valve_unit: valve.unit,
+                        meter_gateway: meter.gateway.clone(),
+                        meter_unit: meter.unit,
+                    })
+                })
+                .collect::<Result<_>>()?,
+            outlets: self
+                .outlets
+                .iter()
+                .map(|outlet| match &outlet.kind {
+                    OutletKind::Mixing {
+                        hot, cold, probe, ..
+                    } => {
+                        let probe = self
+                            .probes
+                            .iter()
+                            .find(|item| item.id == *probe)
+                            .context("validated outlet probe disappeared")?;
+                        Ok(plestev_sim::Outlet::Mixing {
+                            hot_branch: hot.clone(),
+                            cold_branch: cold.clone(),
+                            probe_gateway: probe.gateway.clone(),
+                            probe_unit: probe.unit.get(),
+                        })
+                    }
+                    OutletKind::Clean { branch } => Ok(plestev_sim::Outlet::Clean {
+                        branch: branch.clone(),
+                    }),
+                })
+                .collect::<Result<_>>()?,
+            ..plestev_sim::Installation::default()
+        };
+        if let Some(supply) = self.supply {
+            installation.hot_temperature_c = supply.hot_temperature_c;
+            installation.cold_temperature_c = supply.cold_temperature_c;
+            installation.pressure_kpa = supply.pressure_kpa;
+        }
+        Ok(installation)
+    }
+
+    pub fn use_simulated_endpoints(
+        &mut self,
+        addresses: &HashMap<String, SocketAddr>,
+    ) -> Result<()> {
+        for gateway in &mut self.gateways {
+            let address = addresses
+                .get(&gateway.id)
+                .with_context(|| format!("simulator has no endpoint for gateway {}", gateway.id))?;
+            gateway.modbus_endpoint = Endpoint::Ip(*address);
         }
         Ok(())
     }
@@ -381,10 +471,24 @@ impl ServiceConfig {
         if self.mqtt.ha_status_topic.trim().is_empty() {
             bail!("Home Assistant status topic must not be empty");
         }
-        if !self.simulator.capacity_lpm.is_finite()
-            || !(0.1..=100.0).contains(&self.simulator.capacity_lpm)
-        {
-            bail!("simulator capacity must be between 0.1 and 100 L/min");
+        let has_mixing_outlet = self
+            .outlets
+            .iter()
+            .any(|outlet| outlet.temperature_limits().is_some());
+        if has_mixing_outlet {
+            let supply = self
+                .supply
+                .context("mixing outlets require a [supply] configuration")?;
+            ensure!(
+                supply.hot_temperature_c.is_finite()
+                    && supply.cold_temperature_c.is_finite()
+                    && supply.pressure_kpa.is_finite()
+                    && (-10.0..=100.0).contains(&supply.hot_temperature_c)
+                    && (-10.0..=50.0).contains(&supply.cold_temperature_c)
+                    && supply.hot_temperature_c - supply.cold_temperature_c >= 5.0
+                    && (100.0..=1200.0).contains(&supply.pressure_kpa),
+                "configured supply temperatures and pressure are outside healthy operating bounds"
+            );
         }
         let mut gateway_ids = HashSet::new();
         for gateway in &self.gateways {
@@ -395,18 +499,6 @@ impl ServiceConfig {
                 "duplicate gateway id: {}",
                 gateway.id
             );
-            if gateway.manage {
-                let management = gateway.management.as_ref().with_context(|| {
-                    format!("gateway {} enables management without settings", gateway.id)
-                })?;
-                management.check()?;
-            } else {
-                ensure!(
-                    gateway.management.is_none(),
-                    "gateway {} has management settings but manage is false",
-                    gateway.id
-                );
-            }
         }
 
         let mut ids = HashSet::with_capacity(self.outlets.len());
@@ -490,6 +582,7 @@ impl ServiceConfig {
             );
         }
         let mut assigned_devices = HashSet::new();
+        let mut branch_ids = HashSet::new();
         for branch in &self.branches {
             validate_id(&branch.id).with_context(|| format!("invalid branch id: {}", branch.id))?;
             ensure!(
@@ -519,7 +612,10 @@ impl ServiceConfig {
                 .calibration_limits
                 .validate()
                 .with_context(|| format!("invalid calibration limits for branch {}", branch.id))?;
+            branch_ids.insert(branch.id.as_str());
         }
+        let probe_ids: HashSet<_> = self.probes.iter().map(|probe| probe.id.as_str()).collect();
+        let mut assigned_branches = HashSet::new();
         for outlet in &self.outlets {
             validate_id(&outlet.id).with_context(|| format!("invalid outlet id: {}", outlet.id))?;
             if !ids.insert(&outlet.id) {
@@ -563,26 +659,46 @@ impl ServiceConfig {
                     outlet.id
                 );
             }
-            for valve_id in outlet.simulation_valves().into_iter().flatten() {
-                ensure!(
-                    valve_by_id.contains_key(valve_id.as_str()),
-                    "outlet {} simulation references unknown valve {}",
-                    outlet.id,
-                    valve_id
-                );
-            }
             match &outlet.kind {
                 OutletKind::Mixing {
                     probe, hot, cold, ..
                 } => {
-                    let _ = probe;
                     ensure!(
-                        !matches!((hot, cold), (SimulationValve::Inventory { valve: a }, SimulationValve::Inventory { valve: b }) if a == b),
-                        "outlet {} cannot use one valve for both mixing branches",
+                        probe_ids.contains(probe.as_str()),
+                        "outlet {} references unknown probe {}",
+                        outlet.id,
+                        probe
+                    );
+                    ensure!(
+                        branch_ids.contains(hot.as_str()) && branch_ids.contains(cold.as_str()),
+                        "outlet {} references an unknown mixing branch",
+                        outlet.id
+                    );
+                    ensure!(
+                        hot != cold,
+                        "outlet {} cannot use one branch for both mixing sides",
+                        outlet.id
+                    );
+                    ensure!(
+                        assigned_branches.insert(hot.as_str())
+                            && assigned_branches.insert(cold.as_str()),
+                        "outlet {} reuses a branch assigned to another outlet",
                         outlet.id
                     );
                 }
-                OutletKind::Clean { .. } => {}
+                OutletKind::Clean { branch } => {
+                    ensure!(
+                        branch_ids.contains(branch.as_str()),
+                        "outlet {} references unknown branch {}",
+                        outlet.id,
+                        branch
+                    );
+                    ensure!(
+                        assigned_branches.insert(branch.as_str()),
+                        "outlet {} reuses a branch assigned to another outlet",
+                        outlet.id
+                    );
+                }
             }
         }
         for valve in &self.valves {
@@ -591,15 +707,6 @@ impl ServiceConfig {
                     !curve.as_os_str().is_empty(),
                     "valve {} has an empty curve path",
                     valve.id
-                );
-            }
-        }
-        for gateway in &self.gateways {
-            if let Some(management) = &gateway.management {
-                ensure!(
-                    management.host() != gateway.modbus_endpoint.to_string(),
-                    "gateway {} management and Modbus endpoints must be configured separately",
-                    gateway.id
                 );
             }
         }
@@ -614,6 +721,15 @@ impl ServiceConfig {
             .find(|valve| valve.id == id)
             .with_context(|| format!("no valve {id} in the configuration"))?;
         self.locate(valve.unit, &valve.gateway)
+    }
+
+    pub(crate) fn locate_probe(&self, id: &str) -> Result<Located> {
+        let probe = self
+            .probes
+            .iter()
+            .find(|probe| probe.id == id)
+            .with_context(|| format!("no probe {id} in the configuration"))?;
+        self.locate(probe.unit.get(), &probe.gateway)
     }
 
     /// The configured branch with this ID: where to reach its valve and flowmeter, which may
@@ -727,8 +843,12 @@ struct CalibrationFileInverse {
     target_counts_by_percent: Vec<u16>,
 }
 
-fn default_simulation_models() -> [ValveFlowModel; 2] {
+fn default_flow_models() -> [ValveFlowModel; 2] {
     [ValveFlowModel::Linear, ValveFlowModel::Linear]
+}
+
+fn linear_flow_model() -> ValveFlowModel {
+    ValveFlowModel::Linear
 }
 
 #[cfg(test)]
@@ -736,32 +856,7 @@ mod tests {
     use super::*;
 
     fn config() -> ServiceConfig {
-        ServiceConfig {
-            installation_id: "house".to_owned(),
-            mqtt: MqttConfig::default(),
-            simulator: SimulatorConfig::default(),
-            gateways: Vec::new(),
-            valves: Vec::new(),
-            flowmeters: Vec::new(),
-            probes: Vec::new(),
-            branches: Vec::new(),
-            outlets: vec![OutletConfig {
-                id: "shower".to_owned(),
-                name: "Shower (simulation)".to_owned(),
-                default_flow_lpm: 7.0,
-                max_flow_lpm: 8.0,
-                max_run_seconds: 900,
-                kind: OutletKind::Mixing {
-                    default_temperature_c: 38.0,
-                    max_temperature_c: 40.0,
-                    trip_temperature_c: 42.0,
-                    probe: ProbeKind::Simulated,
-                    hot: SimulationValve::Linear,
-                    cold: SimulationValve::Linear,
-                },
-                simulation_flow_models: default_simulation_models(),
-            }],
-        }
+        ServiceConfig::from_toml(include_str!("../../../config.toml")).unwrap()
     }
 
     #[test]
@@ -798,41 +893,15 @@ mod tests {
 
     #[test]
     fn loads_toml_and_rejects_bad_ids() {
-        let loaded = ServiceConfig::from_toml(
-            r#"
-installation_id = "house"
-
-[[outlets]]
-id = "bathroom-hand-faucet"
-name = "Bathroom hand faucet (simulation)"
-type = "clean"
-branch = { model = "linear" }
-default_flow_lpm = 4.0
-max_flow_lpm = 6.0
-max_run_seconds = 180
-"#,
-        )
-        .unwrap();
-        assert_eq!(loaded.outlets[0].id, "bathroom-hand-faucet");
-        assert!(
-            ServiceConfig::from_toml(
-                r#"
-[gateway]
-model = "waveshare"
-host = "127.0.0.1"
-
-[[outlets]]
-id = "faucet"
-name = "Faucet"
-type = "clean"
-branch = { model = "linear" }
-default_flow_lpm = 1.0
-max_flow_lpm = 2.0
-max_run_seconds = 60
-"#
-            )
-            .is_err()
+        assert_eq!(config().outlets[0].id, "shower");
+        let invalid =
+            include_str!("../../../config.toml").replace("id = \"shower\"", "id = \"Shower\"");
+        assert!(ServiceConfig::from_toml(&invalid).is_err());
+        let unknown = format!(
+            "{}\n[unknown]\nfield = true",
+            include_str!("../../../config.toml")
         );
+        assert!(ServiceConfig::from_toml(&unknown).is_err());
         assert!(validate_id("Kitchen").is_err());
         assert!(validate_id("bad id").is_err());
     }
@@ -847,7 +916,7 @@ max_run_seconds = 60
                 .iter()
                 .map(|outlet| outlet.id.as_str())
                 .collect::<Vec<_>>(),
-            ["shower", "bathroom-hand-faucet", "kitchen"]
+            ["shower"]
         );
         assert_eq!(config.valves.len(), 2);
         assert_eq!(config.flowmeters.len(), 2);
@@ -905,7 +974,6 @@ max_run_seconds = 60
                 .as_deref(),
             Some(Path::new("docs/a20/calibrations/valve-71.toml"))
         );
-        assert!(config.gateways.iter().all(|gateway| !gateway.manage));
     }
 
     #[test]
@@ -917,7 +985,7 @@ max_run_seconds = 60
             .iter()
             .find(|outlet| outlet.id == "shower")
             .unwrap();
-        let ValveFlowModel::Measured(curve) = &shower.simulation_flow_models[1] else {
+        let ValveFlowModel::Measured(curve) = &shower.flow_models[1] else {
             panic!("shower cold branch did not load its measured curve");
         };
         assert!((curve.full_scale_lpm() - 12.255920479212403).abs() < 1e-12);

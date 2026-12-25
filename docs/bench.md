@@ -1,30 +1,26 @@
 # Hardware bench
 
-The `plestev` subcommands talk to real A20-485 valves and K24 meters through
-Modbus TCP gateways, outside the control loop. To try them without hardware,
-use `--simulate` instead.
-
-The raw commands `probe`, `read` and `write` address one bus. Use
-`--endpoint HOST[:PORT]` or `PLESTEV_ENDPOINT`; the port defaults to 502, and
-an IPv6 address with a port needs brackets (`[::1]:502`). The bench valves
-are on the Waveshare and the meters on the DR134:
+Bench commands are separate from the service. They use configured devices
+and gateways by default; `--simulate` starts loopback stand-ins for the
+complete configured installation. The raw commands `probe`, `read` and
+`write` select a gateway with `--gateway ID`:
 
 ```sh
-export PLESTEV_ENDPOINT=192.168.1.200          # Waveshare: valves
-plestev probe --valve 70 --valve 71            # decode every known register
-plestev write --unit 71 --address 0x10 --multiple 0
+plestev --config ./config.toml probe --gateway waveshare --valve 70 --valve 71
+plestev --config ./config.toml write --gateway waveshare --unit 71 --address 0x10 --multiple 0
+plestev --config ./config.toml probe --gateway dr134 --flowmeter 50 --flowmeter 51 --temperature 30
+plestev --config ./config.toml read --gateway dr134 --unit 51 --address 0x17 --count 3
+plestev --config ./config.toml probe --gateway dr134 --simulate --temperature 30
 plestev --config ./config.toml valve watch --valve valve-71 --samples 10
 plestev --config ./config.toml valve move --branch shower-cold --to 25 --csv move.csv
-export PLESTEV_ENDPOINT=192.168.1.112          # DR134: meters
-plestev probe --flowmeter 50 --flowmeter 51 --temperature 30
-plestev read --unit 51 --address 0x17 --count 3
 ```
 
 `valve move` and `valve watch` take their devices from the
 [configuration](../config.toml), which is `/etc/plestev/config.toml` unless
 `--config` selects another file. `--branch` picks a branch's valve, and
 samples its meter through the meter's own gateway. `--valve` picks a valve
-alone. A valve and meter behind the same gateway share one connection.
+alone. Add `--simulate` to use the configured loopback installation instead
+of touching hardware.
 
 The `gateway waveshare` and `gateway dr134` subcommands show and set up the
 serial gateways; see the [Waveshare](gateway/README.md#configuration) and
@@ -72,13 +68,12 @@ It does not check the meter's absolute accuracy or configure the service.
 Try the simulated cold branch first:
 
 ```sh
-plestev calibrate --simulate
+plestev --config ./config.toml calibrate --simulate --branch shower-cold
 ```
 
-The simulator sweeps from 0 to 100 % and back, visiting the turn once and
-measuring zero separately at each end. The
-simulator's ideal branch gives 5 L/min at 50 % and 10 L/min at 100 %.
-These are **not** estimates of real flow.
+The simulator sweeps the configured valve and meter through their configured
+gateway stand-ins. It uses the configured valve curve (or a linear model when
+no curve is recorded); simulated flow is not an estimate of real flow.
 
 ### Before a live run
 
@@ -168,10 +163,10 @@ away from 58–65 % scattered with a standard deviation of 0.03 L/min, against
 commands 6797 counts, about 68 %. Its largest hysteresis, 0.66 L/min, again
 sits at 23 %.
 
-Calibration ignores `PLESTEV_ENDPOINT`. A live run requires `--live` to
-confirm these conditions and a `--branch` from the installation
+Calibration requires a `--branch` from the installation
 [configuration](../config.toml). The branch's valve and meter are reached
-through their own gateways, and the branch's limits apply:
+through their own gateways. Use exactly one of `--live` and `--simulate`;
+`--live` confirms the safety conditions below and applies the branch's limits:
 
 ```sh
 plestev --config ./config.toml calibrate --live --branch shower-cold

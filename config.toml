@@ -1,5 +1,5 @@
-# Installation inventory and loopback simulation profiles. The service never
-# connects to physical field devices.
+# Installation inventory. `plestev --simulate` runs this configuration against
+# loopback gateway stand-ins; the service refuses to run without the explicit flag.
 installation_id = "home"
 
 [mqtt]
@@ -14,49 +14,10 @@ allow_retained_presence = true
 # username_env = "PL_ESTEV_MQTT_USERNAME"
 # password_env = "PL_ESTEV_MQTT_PASSWORD"
 
-[simulator]
-capacity_lpm = 16.0
-
-# Bring the serial gateway to these settings in the background when the service starts. The
-# service writes only when a setting differs, and carries on if the gateway cannot be set up.
-# Omitted settings are left alone. The bench values below keep a quiet bus between the valve's
-# and the meter's replies; see docs/gateway/README.md.
-# [[gateways]]
-# id = "waveshare"
-# modbus_endpoint = "192.168.1.200:502"
-# manage = true
-# [gateways.management]
-# model = "waveshare"
-# host = "192.168.1.200"
-# device_id = "28-82-C7-34-23-DE"
-#
-# [gateways.management.settings]
-# modbus_port = 502
-# baud = 9600
-# parity = "none"
-# data_bits = 8
-# stop_bits = 1
-# protocol = "modbus-tcp"
-# mode = "multi-host"
-# multi_host_wait_ms = 512
-# bus_idle_ms = 200
-#
-# A PUSR USR-DR134 is set up over its web interface instead; see docs/dr134/README.md.
-# [[gateways]]
-# id = "dr134"
-# modbus_endpoint = "192.168.1.112:502"
-# manage = true
-# [gateways.management]
-# model = "dr134"
-# host = "192.168.1.112"
-# mac = "d4-ad-20-e2-f8-71"
-# user = "admin"
-# password = "admin"
-#
-# [gateways.management.settings]
-# mode = "multi-host"
-# poll_timeout_ms = 200
-# poll_interval_ms = 200
+[supply]
+hot_temperature_c = 60.0
+cold_temperature_c = 12.0
+pressure_kpa = 300.0
 
 [[outlets]]
 id = "shower"
@@ -68,19 +29,17 @@ type = "mixing"
 default_temperature_c = 38.0
 max_temperature_c = 40.0
 trip_temperature_c = 42.0
-probe = "simulated"
-hot = { model = "inventory", valve = "valve-70" }
-cold = { model = "inventory", valve = "valve-71" }
+probe = "shower-mixed-temperature"
+hot = "shower-hot"
+cold = "shower-cold"
 
 [[gateways]]
 id = "waveshare"
 modbus_endpoint = "192.168.1.200:502"
-manage = false
 
 [[gateways]]
 id = "dr134"
 modbus_endpoint = "192.168.1.112:502"
-manage = false
 
 # The valves have the Waveshare bus to themselves. The meters and the SBWR probe are on the
 # DR134 behind an isolated hub; see docs/e810/README.md.
@@ -134,31 +93,3 @@ flowmeter = "flowmeter-51"
 max_percent = 100
 max_flow_lpm = 15.0
 max_seconds = 900
-
-[[outlets]]
-id = "bathroom-hand-faucet"
-name = "Bathroom hand faucet"
-default_flow_lpm = 4.0
-max_flow_lpm = 6.0
-max_run_seconds = 180
-type = "mixing"
-default_temperature_c = 35.0
-max_temperature_c = 38.0
-trip_temperature_c = 40.0
-probe = "simulated"
-hot = { model = "linear" }
-cold = { model = "linear" }
-
-[[outlets]]
-id = "kitchen"
-name = "Kitchen faucet"
-default_flow_lpm = 5.0
-max_flow_lpm = 6.0
-max_run_seconds = 180
-type = "mixing"
-default_temperature_c = 35.0
-max_temperature_c = 42.0
-trip_temperature_c = 44.0
-probe = "simulated"
-hot = { model = "linear" }
-cold = { model = "linear" }

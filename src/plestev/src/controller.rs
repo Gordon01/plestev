@@ -282,13 +282,13 @@ impl OutletController {
             self.cold_progress_since = now;
             ValveDemand {
                 hot_per_mille: 0,
-                cold_per_mille: self.config.simulation_flow_models[1]
+                cold_per_mille: self.config.flow_models[1]
                     .target_per_mille(self.target_flow_lpm.min(2.0), true),
                 clean_per_mille: 0,
             }
         } else {
             ValveDemand {
-                clean_per_mille: self.config.simulation_flow_models[0]
+                clean_per_mille: self.config.flow_models[0]
                     .target_per_mille(self.target_flow_lpm, true),
                 ..ValveDemand::default()
             }
@@ -441,7 +441,7 @@ impl OutletController {
             } else if let Some(flow) = reading.clean_flow_lpm {
                 self.demand.clean_per_mille = bounded_step(
                     self.demand.clean_per_mille,
-                    self.config.simulation_flow_models[0]
+                    self.config.flow_models[0]
                         .target_per_mille(self.target_flow_lpm, self.target_flow_lpm >= flow),
                     MAX_VALVE_STEP_PER_CYCLE,
                 );
@@ -494,11 +494,11 @@ impl OutletController {
             .sqrt()
             .clamp(0.1, 1.0);
         self.expected_cold_flow_lpm = cold_flow_target / pressure_scale;
-        let hot_command = self.config.simulation_flow_models[0].target_per_mille(
+        let hot_command = self.config.flow_models[0].target_per_mille(
             hot_flow_target / pressure_scale,
             hot_flow_target >= reading.hot_flow_lpm,
         );
-        let cold_command = self.config.simulation_flow_models[1].target_per_mille(
+        let cold_command = self.config.flow_models[1].target_per_mille(
             cold_flow_target / pressure_scale,
             cold_flow_target >= reading.cold_flow_lpm,
         );
@@ -580,11 +580,11 @@ mod tests {
                 default_temperature_c: 38.0,
                 max_temperature_c: 40.0,
                 trip_temperature_c: 42.0,
-                probe: crate::config::ProbeKind::Simulated,
-                hot: crate::config::SimulationValve::Linear,
-                cold: crate::config::SimulationValve::Linear,
+                probe: "probe".to_owned(),
+                hot: "hot".to_owned(),
+                cold: "cold".to_owned(),
             },
-            simulation_flow_models: [
+            flow_models: [
                 plestev_devices::curve::ValveFlowModel::Linear,
                 plestev_devices::curve::ValveFlowModel::Linear,
             ],
@@ -599,9 +599,9 @@ mod tests {
             max_flow_lpm: 8.0,
             max_run_seconds: 900,
             kind: crate::config::OutletKind::Clean {
-                branch: crate::config::SimulationValve::Linear,
+                branch: "branch".to_owned(),
             },
-            simulation_flow_models: [
+            flow_models: [
                 plestev_devices::curve::ValveFlowModel::Linear,
                 plestev_devices::curve::ValveFlowModel::Linear,
             ],

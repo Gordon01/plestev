@@ -26,14 +26,14 @@ calibration path is relative to the configuration file.
 
 The [SBWR temperature probe](sbwr/README.md) is assigned to the shower's
 mixed-water outlet. The hot and cold inlet pressure and temperature probes
-still need to be identified. The physical branches and probe remain
-inventory-only; the service gets its temperature readings from the simulator.
+still need to be identified; `[supply]` in the configuration currently
+provides nominal inlet values for simulation.
 
 ## Communication topology
 
 Field devices use Modbus RTU over RS-485 behind serial-to-Ethernet gateways.
 The inventory and branch-to-gateway assignments are in [config.toml](../config.toml);
-the simulator's register maps and unit IDs are not physical register maps.
+simulation uses those same gateways and unit IDs, not a separate unit plan.
 
 ```mermaid
 flowchart LR
@@ -46,8 +46,9 @@ flowchart LR
     flow["K24 flowmeters"]
     sensors["SBWR mixed-water probe"]
 
-    app -->|"simulation only"| simulator
-    bench -->|"manual, explicit endpoint"| gateways
+    app -->|"--simulate: configured gateway stand-ins"| simulator
+    bench -->|"manual, configured gateway"| gateways
+    bench -. "--simulate" .-> simulator
     gateways <-->|"Modbus TCP / RTU"| bus
     bus --- valves
     bus --- flow
@@ -78,10 +79,11 @@ in the [DR134 bench tests](dr134/README.md#observed-behaviour).
 
 ## Software boundary
 
-The service control loop uses the loopback simulator and cannot command
-physical valves. Each gateway is unmanaged by default; `manage = true` in its
-configuration opts only that gateway into settings management, not physical
-device control. The separate [bench subcommands](bench.md) can access real
-devices after explicit operator commands. Hardware control needs accurate
-physical register maps, independent protections and a separate safety review.
-See the [project overview](../README.md) for the full runtime boundary.
+The service refuses to start without `--simulate` and currently cannot
+command physical valves. Simulation starts a loopback gateway stand-in for
+each configured gateway and serves the configured devices at their physical
+unit IDs. The separate [bench subcommands](bench.md) access real devices
+through configured gateways after explicit operator commands. Hardware
+control needs accurate physical register maps, independent protections and a
+separate safety review. See the [project overview](../README.md) for the full
+runtime boundary.

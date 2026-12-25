@@ -20,7 +20,7 @@ use plestev_sim::Simulator;
 use thiserror::Error;
 use tokio::time::{self, Instant};
 
-use super::{Buses, MoveOptions, Resends, Session, Settlement, Unanswered, resolve, ticker};
+use super::{Buses, MoveOptions, Resends, Settlement, Unanswered, load_config, resolve, ticker};
 use crate::config::{CALIBRATION_STEP as STEP, MIN_CALIBRATION_FLOW_LPM as MIN_FLOW_LPM};
 use crate::modbus::NoReply;
 pub use args::Args;
@@ -75,12 +75,23 @@ pub(super) async fn run(args: Args, config: Option<&Path>) -> Result<()> {
     .await
 }
 
-/// The buses for a live run, or for the simulator, which is kept alive alongside.
-async fn open(endpoints: Option<&Endpoints>) -> Result<(Buses, Option<Simulator>)> {
-    let Some(endpoints) = endpoints else {
-        let Session { bus, _simulator } = Session::simulated(IO_TIMEOUT).await?;
-        return Ok((Buses::shared(bus), _simulator));
-    };
+/// The selected branch's buses, with the configured installation simulated when requested.
+async fn open(
+    endpoints: &Endpoints,
+    simulated: bool,
+    config_path: Option<&Path>,
+) -> Result<(Buses, Option<Simulator>)> {
+    if simulated {
+        let config = load_config(config_path)?;
+        let simulator = Simulator::start(config.simulated_installation()?).await?;
+        let valve = simulator
+            .address(&endpoints.valve_gateway)
+            .with_context(|| format!("simulator has no gateway {}", endpoints.valve_gateway))?;
+        let flowmeter = simulator
+            .address(&endpoints.flowmeter_gateway)
+            .with_context(|| format!("simulator has no gateway {}", endpoints.flowmeter_gateway))?;
+        return Ok((Buses::new(valve, flowmeter, IO_TIMEOUT), Some(simulator)));
+    }
     let valve = resolve(&endpoints.valve).await?;
     let flowmeter = resolve(&endpoints.flowmeter).await?;
     Ok((Buses::new(valve, flowmeter, IO_TIMEOUT), None))
@@ -124,7 +135,7 @@ async fn run_in(args: Args, config: Option<&Path>, root: &Path, out: &mut dyn Wr
         ),
     );
     let started = Instant::now();
-    let mut rig = match open(endpoints.as_ref()).await {
+    let mut rig = match open(&endpoints, settings.simulated, config).await {
         Ok(rig) => rig,
         Err(error) => {
             writeln!(file, "{CSV_HEADER}")?;

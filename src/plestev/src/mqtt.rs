@@ -16,7 +16,7 @@ use tokio::{sync::mpsc, time};
 
 use crate::{
     config::{OutletConfig, OutletKind, ServiceConfig},
-    controller::{OutletController, OutletReading, OutletState, SupplyReading},
+    controller::{OutletController, OutletReading, OutletState},
 };
 
 const MQTT_QUEUE_CAPACITY: usize = 256;
@@ -206,7 +206,6 @@ impl MqttBridge {
     pub fn publish_state(
         &self,
         controllers: &[OutletController],
-        supply: Option<SupplyReading>,
         readings: Option<&[OutletReading]>,
     ) -> Result<()> {
         for (index, controller) in controllers.iter().enumerate() {
@@ -319,79 +318,10 @@ impl MqttBridge {
                 )?;
             }
         }
-        if let Some(supply) = supply {
-            let root = self.supply_topic();
-            for (name, value) in [
-                ("temperature_hot", supply.hot_temperature_c),
-                ("temperature_cold", supply.cold_temperature_c),
-                ("pressure_hot", supply.hot_pressure_kpa),
-                ("pressure_cold", supply.cold_pressure_kpa),
-            ] {
-                self.publish(
-                    format!("{root}/{name}"),
-                    format!("{value:.1}"),
-                    QoS::AtLeastOnce,
-                    true,
-                )?;
-            }
-        }
         Ok(())
     }
 
     fn publish_discovery(&self, config: &ServiceConfig) -> Result<()> {
-        if config
-            .outlets
-            .iter()
-            .any(|outlet| outlet.temperature_limits().is_some())
-        {
-            let supply_device = json!({
-                "identifiers": [format!("plestev_{}_supply", config.installation_id)],
-                "name": format!("{} water supply (simulation)", config.installation_id),
-                "manufacturer": "Plestev",
-                "model": "Loopback simulator only"
-            });
-            for (object, name, topic, unit, device_class) in [
-                (
-                    "temperature_hot",
-                    "Hot inlet temperature",
-                    "temperature_hot",
-                    "°C",
-                    "temperature",
-                ),
-                (
-                    "temperature_cold",
-                    "Cold inlet temperature",
-                    "temperature_cold",
-                    "°C",
-                    "temperature",
-                ),
-                (
-                    "pressure_hot",
-                    "Hot inlet pressure",
-                    "pressure_hot",
-                    "kPa",
-                    "pressure",
-                ),
-                (
-                    "pressure_cold",
-                    "Cold inlet pressure",
-                    "pressure_cold",
-                    "kPa",
-                    "pressure",
-                ),
-            ] {
-                let payload = self.sensor_discovery(
-                    object,
-                    name,
-                    &format!("{}/{}", self.supply_topic(), topic),
-                    unit,
-                    Some(device_class),
-                    &supply_device,
-                );
-                self.publish_discovery_payload("sensor", &format!("supply_{object}"), payload)?;
-            }
-        }
-
         for outlet in &config.outlets {
             self.publish_outlet_discovery(config, outlet)?;
         }
@@ -405,19 +335,12 @@ impl MqttBridge {
     ) -> Result<()> {
         let root = self.outlet_topic(&outlet.id);
         let object_id = outlet.id.replace('-', "_");
-        let mut device = json!({
+        let device = json!({
             "identifiers": [format!("plestev_{}_{}", config.installation_id, outlet.id)],
             "name": format!("{} (simulation)", outlet.name),
             "manufacturer": "Plestev",
             "model": "Loopback simulator only"
         });
-        if config
-            .outlets
-            .iter()
-            .any(|item| item.temperature_limits().is_some())
-        {
-            device["via_device"] = json!(format!("plestev_{}_supply", config.installation_id));
-        }
         let common = json!({
             "availability_topic": self.availability_topic,
             "device": device
@@ -612,10 +535,6 @@ impl MqttBridge {
     fn outlet_topic(&self, outlet_id: &str) -> String {
         format!("{}/{outlet_id}", self.base_topic)
     }
-
-    fn supply_topic(&self) -> String {
-        format!("{}/supply", self.base_topic)
-    }
 }
 
 async fn run_event_loop(
@@ -654,7 +573,7 @@ fn merge(mut left: Value, right: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{MqttConfig, OutletConfig, SimulatorConfig};
+    use crate::config::{MqttConfig, OutletConfig, SupplyConfig};
 
     fn config() -> ServiceConfig {
         ServiceConfig {
@@ -664,7 +583,11 @@ mod tests {
                 client_id: "plestev-test".to_owned(),
                 ..MqttConfig::default()
             },
-            simulator: SimulatorConfig::default(),
+            supply: Some(SupplyConfig {
+                hot_temperature_c: 60.0,
+                cold_temperature_c: 12.0,
+                pressure_kpa: 300.0,
+            }),
             gateways: Vec::new(),
             valves: Vec::new(),
             flowmeters: Vec::new(),
@@ -680,11 +603,11 @@ mod tests {
                     default_temperature_c: 38.0,
                     max_temperature_c: 40.0,
                     trip_temperature_c: 42.0,
-                    probe: crate::config::ProbeKind::Simulated,
-                    hot: crate::config::SimulationValve::Linear,
-                    cold: crate::config::SimulationValve::Linear,
+                    probe: "shower-probe".to_owned(),
+                    hot: "hot-branch".to_owned(),
+                    cold: "cold-branch".to_owned(),
                 },
-                simulation_flow_models: [
+                flow_models: [
                     plestev_devices::curve::ValveFlowModel::Linear,
                     plestev_devices::curve::ValveFlowModel::Linear,
                 ],
@@ -742,7 +665,7 @@ mod tests {
     async fn clean_outlet_has_no_temperature_command_route() {
         let mut config = config();
         config.outlets[0].kind = OutletKind::Clean {
-            branch: crate::config::SimulationValve::Linear,
+            branch: "garden-branch".to_owned(),
         };
         let mut bridge = MqttBridge::new(&config).unwrap();
         assert!(

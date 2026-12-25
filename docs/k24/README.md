@@ -109,9 +109,9 @@ still passed the stalled gears, so a jammed K24 reads 0 under flow instead
 of blocking it, and the first dropout at 55 % was most likely the first
 piece arriving.
 
-The meter was taken apart, the debris removed and the gears freed. It
-counted again afterwards, but has not been timed against a bucket since. On
-the evening of 24 December the bench was taken off the water again.
+The meter was taken apart, the debris removed and the gears freed. It passed a
+bucket check after the repair and is trusted for bench work. The bench was
+taken off the water on the evening of 24 December and is now functional again.
 
 The meter does not answer reads of more than 25 registers, so the client reads
 `0x0000-0x0016` and `0x0017-0x0019` separately. An unanswered request can stall

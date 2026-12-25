@@ -18,8 +18,8 @@ matters and what it is waiting for.
   pipework, for example by isolating a valve's body from the pipes or
   measuring between the pipes and the valves' supply ground.
 - **Wet hardware-in-the-loop test.** Add a separate, explicitly armed
-  30 % move and verified closure test once the bench is wet and meter 50
-  passes its bucket check. Keep motion out of the
+  30 % move and verified closure test on the wet bench. Meter 50 has passed its
+  bucket check. Keep motion out of the
   [read-only hardware test](bench.md#read-only-hardware-test).
 
 ## Hardware and control

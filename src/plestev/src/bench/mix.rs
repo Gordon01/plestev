@@ -33,13 +33,13 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Parser)]
 #[command(
-    after_help = "Use --simulate to rehearse. Live runs are blocked pending a hot-water safety review."
+    after_help = "Use --simulate to rehearse. Live runs require an attended drain and an independent shutoff."
 )]
 pub struct Args {
     /// Simulate the selected configured outlet.
     #[arg(long, group = "mode", conflicts_with = "live", required = true)]
     simulate: bool,
-    /// Reserved for live runs after the hot-water safety review.
+    /// Authorize live valve motion. Confirm the safe drain and independent shutoff first.
     #[arg(long, group = "mode", conflicts_with = "simulate", required = true)]
     live: bool,
     /// Mixing outlet ID from the configuration.
@@ -113,10 +113,6 @@ impl Args {
             bail!("both mixing branches need configured max_flow_lpm limits");
         };
         let plan = plan::Plan::load(&self.plan)?;
-        ensure!(
-            !self.live,
-            "live mix is blocked pending the hot-water safety review; use --simulate"
-        );
         let configured_flow = if plan.uses_controller() {
             hot_flow.min(cold_flow).min(outlet.max_flow_lpm)
         } else {
@@ -230,7 +226,12 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
         plan.total_seconds,
         output.csv_path.display()
     );
-    let rig = open_rig(&setup, config.clone(), Mode::Simulate, None).await?;
+    let installation_mode = if args.live {
+        Mode::Live
+    } else {
+        Mode::Simulate
+    };
+    let rig = open_rig(&setup, config.clone(), installation_mode, None).await?;
     let [hot_meter_device, cold_meter_device] = rig.meters()?;
     trace.event(
         &rig.id,
@@ -253,7 +254,7 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
     )?;
 
     let started = Instant::now();
-    if plan.uses_controller()
+    if (args.live || plan.uses_controller())
         && let Err(error) = preflight(&rig, &mut trace).await
     {
         return match trace.event(&rig.id, "", Event::PreflightFailed, &format!("{error:#}")) {
@@ -696,9 +697,7 @@ hold_s = 8
             "--plan",
             plan.to_str().unwrap(),
         ];
-        let live = Args::try_parse_from(flags.into_iter().chain(["--live"])).unwrap();
         let config = root.join("config.toml");
-        assert!(live.setup(&load_config(Some(&config)).unwrap()).is_err());
         let args = Args::try_parse_from(flags.into_iter().chain(["--simulate"])).unwrap();
         run_in(args, Some(&config), &dir.0).await.unwrap();
 

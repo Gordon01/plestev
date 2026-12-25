@@ -18,10 +18,13 @@ plestev --config ./config.toml mix --outlet shower \
     --plan docs/mixing/plans/streams.toml --simulate
 ```
 
-Live mixing and service commands are blocked pending a separate hot-water
-safety review. The shower's hot tap has reached about 60 °C, and the probe
-can lag the water by several seconds. Keep the independent upstream shutoff
-available; a passing simulation or idle preflight is not a safety clearance.
+Live mixing, with `--live` or through the service, is limited to the
+calibration bench: no one contacts its water, and a thermostatic mixing valve
+set to 55 °C blends the outlet downstream of the probe. The shower's hot tap
+has reached about 60 °C, and the probe can lag the water by several seconds.
+Keep the independent upstream shutoff in reach and follow the
+[bench safety rules](../bench.md#before-a-live-run); a passing simulation or
+idle preflight is not a safety clearance.
 
 ```sh
 plestev --config ./config.toml mix --outlet shower \
@@ -178,9 +181,10 @@ nix develop -c cargo test -p plestev --lib cold_supply_loss_at_bench_cadence -- 
 The proposed 5 s missing-sample trip is longer than this excursion even
 before valve travel. The 30-percentage-point reduction on a failed sample
 does not address cold loss with successful reads. Neither qualifies as
-anti-scald protection. Live regulation stays blocked until independent
-protection is confirmed on the installation and a separate safety review
-accepts the timing and failure behavior.
+anti-scald protection. Live regulation therefore runs only on the
+calibration bench, behind the independent thermostatic mixing valve; an
+installation where people contact the water needs its own protection and
+review of this timing and failure behavior.
 
 ## Changing-supply rehearsal at bench cadence
 

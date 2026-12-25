@@ -29,6 +29,23 @@ at 9600 baud, 8N1, and its Modbus gateway is in multi-host mode with a
 [Observed behaviour](#observed-behaviour)). It restarts itself after an hour
 without network data.
 
+## Firmware
+
+The bench unit reports module firmware V2.0.07 and web pages V4304. A public
+report for another USR-DR134-C7 lists module software V2.1.03.000000.0000 and
+web version V4305 ([report](https://github.com/Xerolux/modbridge/issues/276)).
+This shows that a later module build has been used on a DR134-C7, but it is a
+user-reported version, not PUSR release information or a firmware image.
+
+As checked on 25 December 2026, PUSR's public
+[USR-DR132/DR134 resources](https://www.pusr.com/products/Lipstick-Size-Serial-Device-Server.html)
+listed documentation, setup utilities and a user-defined webpage package, but
+no module firmware image. The [manual](https://www.pusr.com/uploads/20250124/57fbba66ef75af78cf72c900bc464d8d.pdf)
+(sections 3.2.4 and 6.3) directs customers to contact sales for the latest
+firmware and describes upgrading with EthernetTool. No publicly downloadable
+firmware image or compatibility confirmation for the bench unit was found;
+do not treat the reported V2.1.03 build as a verified upgrade for this unit.
+
 It serves its own RS-485 bus, separate from the Waveshare's. Since 24
 December 2026 this bus carries the K24 meters 50 and 51 and the
 [SBWR temperature probe](../sbwr/README.md) 30, behind an

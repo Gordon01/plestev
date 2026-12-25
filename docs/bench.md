@@ -77,6 +77,31 @@ The simulator sweeps the configured valve and meter through their configured
 gateway stand-ins. It uses the configured valve curve (or a linear model when
 no curve is recorded); simulated flow is not an estimate of real flow.
 
+### Adaptive shut-position rehearsal
+
+```sh
+plestev --config ./config.toml calibrate --simulate --learn-shut --branch shower-hot
+plestev --config ./config.toml calibrate --simulate --learn-shut --branch shower-cold
+```
+
+This simulation-only experiment starts by proving volume growth, then closes
+in three-percentage-point steps. It looks for a settled seven-second hold
+with unchanged measured and total volume and a zero indicated flow throughout.
+It holds again three percentage points below the lesser of the no-growth
+target and its measured position, reopens to confirm the meter still counts,
+then returns to verified zero. Each run learns from its own readings and
+saves only a `sim-shut-*.csv` trace. It does not change service behavior.
+
+The retained wet sweeps found volume growth near 17% hot and 14% cold, but
+none on the next closing holds near 14% hot and 11% cold. Use those holds to
+plan measurements, not as parking settings. For a supervised repeat, collect
+and measure drain water independently, one isolated branch at a time, with
+the other valve at zero and an operator at the upstream shutoff. Compare
+settled holds reached from above, including a known-flow hold before and after
+each candidate. Record the collection interval, measured volume and the
+collection method's detection limit; return to verified zero after each
+trial. A stationary K24 is not an independent leak check.
+
 ### Before a live run
 
 The [bench valve](a20/README.md#bench-behaviour) has no working communication-loss

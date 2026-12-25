@@ -2,7 +2,7 @@ use std::fs;
 use std::future::{Future, pending};
 use std::io::{self, Write, sink};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -25,8 +25,8 @@ use super::args::{Args, Settings};
 use super::curve::{Calibration, Point};
 use super::output::{Output, PublishMode};
 use super::{
-    COARSE, SHORT_WINDOW, STEP, Sample, Stop, Sweep, WindowFlow, acquire_until, load_config,
-    rate_lpm, resolution_lpm, run_in, sampling, skips_opening_change, steady_halves,
+    Acquisition, COARSE, SHORT_WINDOW, STEP, Sample, Stop, Sweep, WindowFlow, acquire_until,
+    load_config, rate_lpm, resolution_lpm, run_in, sampling, skips_opening_change, steady_halves,
 };
 
 fn parse(options: &[&str]) -> Result<Args, clap::Error> {
@@ -254,7 +254,82 @@ async fn acquire(
     let started = Instant::now();
     let deadline = started + Duration::from_secs(settings.max_seconds.into());
     let sweep = Sweep::new(installation, branch, settings, csv, out, started)?;
-    acquire_until(sweep, deadline, interrupt).await
+    let Acquisition::Calibration(points) = acquire_until(sweep, deadline, interrupt, false).await?
+    else {
+        unreachable!("test requested a calibration")
+    };
+    Ok(points)
+}
+
+#[tokio::test(start_paused = true)]
+async fn shut_experiment_learns_both_configured_branches_without_saving_a_calibration() {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
+    let dir = TestDir::new("learn-shut");
+    for (branch, unit, bounds) in [("shower-hot", 70, 8..=14), ("shower-cold", 71, 5..=11)] {
+        let args = parse(&["--simulate", "--learn-shut", "--branch", branch]).unwrap();
+        run_in(args, Some(&config), &dir.0, &mut sink())
+            .await
+            .unwrap();
+        let prefix = format!("sim-shut-{unit}-");
+        let trace = fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with(&prefix)
+            })
+            .unwrap();
+        let csv = fs::read_to_string(trace).unwrap();
+        let verified = csv
+            .lines()
+            .find(|line| line.contains(",shut_verified_in_simulation,"))
+            .unwrap();
+        let target: u8 = verified
+            .split_once("learned_target_percent=")
+            .unwrap()
+            .1
+            .split_once(';')
+            .unwrap()
+            .0
+            .parse()
+            .unwrap();
+        assert!(bounds.contains(&target), "{branch}: {target}");
+        let last_ack = csv
+            .lines()
+            .rfind(|line| line.contains(",write_acknowledged,"))
+            .unwrap();
+        assert!(last_ack.ends_with(",\"0\""), "{last_ack}");
+    }
+    assert_eq!(fs::read_dir(dir.0.as_path()).unwrap().count(), 2);
+}
+
+#[test]
+fn shut_experiment_cannot_be_armed_live() {
+    assert!(parse(&["--live", "--learn-shut", "--branch", "shower-hot"]).is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn shut_experiment_returns_to_zero_if_no_positive_target_is_available() {
+    let (simulator, installation, settings) = bench().await;
+    let branch = BranchHandle::new(&installation, "bench-branch").unwrap();
+    let mut csv = Vec::new();
+    let mut out = sink();
+    let started = Instant::now();
+    let sweep = Sweep::new(&installation, branch, settings, &mut csv, &mut out, started).unwrap();
+    let result = acquire_until(
+        sweep,
+        started + Duration::from_secs(settings.max_seconds.into()),
+        pending(),
+        true,
+    )
+    .await;
+    assert!(
+        matches!(result, Err(error) if matches!(error.downcast_ref::<Stop>(), Some(Stop::NoShutTarget)))
+    );
+    assert_stopped(&simulator).await;
 }
 
 async fn assert_stopped(simulator: &Simulator) {

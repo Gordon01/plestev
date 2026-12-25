@@ -36,6 +36,9 @@ pub struct Args {
     /// Replace the saved calibration only after a successful run.
     #[arg(long)]
     pub(super) replace: bool,
+    /// Learn and verify a shut position in simulation; write a trace, not a calibration.
+    #[arg(long, requires = "simulate", conflicts_with_all = ["live", "replace"])]
+    pub(super) learn_shut: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]

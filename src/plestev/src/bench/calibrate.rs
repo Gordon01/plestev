@@ -116,7 +116,14 @@ async fn run_in(args: Args, config: Option<&Path>, root: &Path, out: &mut dyn Wr
     } else {
         PublishMode::CreateNew
     };
-    let (output, mut file) = Output::prepare(root, settings, publish_mode)?;
+    let (output, csv, mut file) = if args.learn_shut {
+        let (csv, file) = Output::shut_trace(root, settings.valve)?;
+        (None, csv, file)
+    } else {
+        let (output, file) = Output::prepare(root, settings, publish_mode)?;
+        let csv = output.csv.clone();
+        (Some(output), csv, file)
+    };
     let (mode, label) = if settings.simulated {
         (Mode::Simulate, "Simulated")
     } else {
@@ -129,7 +136,7 @@ async fn run_in(args: Args, config: Option<&Path>, root: &Path, out: &mut dyn Wr
             settings.valve, settings.flowmeter
         ),
     );
-    progress(out, format_args!("Trace: {}", output.csv.display()));
+    progress(out, format_args!("Trace: {}", csv.display()));
     progress(
         out,
         format_args!(
@@ -176,7 +183,29 @@ async fn run_in(args: Args, config: Option<&Path>, root: &Path, out: &mut dyn Wr
         "Read-only preflight passed. Idle checks do not prove the meter can detect flow.",
     );
     let sweep = Sweep::new(&installation, branch, settings, &mut file, out, started)?;
-    let points = acquire_until(sweep, deadline, tokio::signal::ctrl_c()).await?;
+    let acquisition =
+        acquire_until(sweep, deadline, tokio::signal::ctrl_c(), args.learn_shut).await?;
+    let (points, output) = match (acquisition, output) {
+        (Acquisition::Shut(percent), None) => {
+            event(
+                &mut file,
+                settings,
+                started,
+                None,
+                "shut_verified_in_simulation",
+                &format!("learned_target_percent={percent}; final_target_percent=0"),
+            )?;
+            progress(
+                out,
+                format_args!(
+                    "Simulated shut target: {percent}%. Returned to verified zero; no calibration saved."
+                ),
+            );
+            return Ok(());
+        }
+        (Acquisition::Calibration(points), Some(output)) => (points, output),
+        _ => unreachable!("acquisition and output use the same mode"),
+    };
     progress(
         out,
         format_args!(
@@ -230,6 +259,10 @@ enum Stop {
     FlowLimit(f64),
     #[error("no measurable flow at {0}%")]
     NoFlow(u8),
+    #[error("no positive shut target with clearance from the last no-growth hold")]
+    NoShutTarget,
+    #[error("shut target at {0}% did not hold with stationary counters and zero indicated flow")]
+    ShutTargetFlow(u8),
     #[error("flow fell from {from_lpm:.2} to {to_lpm:.2} L/min at {percent}% while opening")]
     FlowDrop {
         percent: u8,
@@ -325,7 +358,8 @@ async fn acquire_until(
     mut sweep: Sweep<'_>,
     deadline: Instant,
     interrupt: impl Future<Output = std::io::Result<()>>,
-) -> Result<Vec<Point>> {
+    learn_shut: bool,
+) -> Result<Acquisition> {
     let settings = sweep.settings;
     writeln!(sweep.csv, "{CSV_HEADER}")?;
     sweep.record_event(None, "settings", &format!("{settings:?}"))?;
@@ -336,7 +370,7 @@ async fn acquire_until(
             Err(error) => Err(anyhow::Error::new(error).context("listen for Ctrl+C")),
         },
         _ = time::sleep_until(deadline) => Err(Stop::Deadline.into()),
-        result = sweep.collect() => result,
+        result = sweep.acquire(learn_shut) => result,
     };
     if result.is_ok() && sweep.meter_progress.last_proven().is_none() {
         let error = CloseError::FlowUnverified(sweep.meter.unit()).into();
@@ -420,6 +454,18 @@ async fn acquire_until(
     result
 }
 
+enum Acquisition {
+    Calibration(Vec<Point>),
+    Shut(u8),
+}
+
+#[derive(PartialEq, Eq)]
+enum FlowEvidence {
+    Growth,
+    NoGrowth,
+    Inconclusive,
+}
+
 impl<'a> Sweep<'a> {
     fn new(
         installation: &'a Installation,
@@ -460,8 +506,58 @@ impl<'a> Sweep<'a> {
         )?)
     }
 
+    async fn acquire(&mut self, learn_shut: bool) -> Result<Acquisition> {
+        if learn_shut {
+            return self.learn_shut().await.map(Acquisition::Shut);
+        }
+        self.collect().await.map(Acquisition::Calibration)
+    }
+
+    async fn learn_shut(&mut self) -> Result<u8> {
+        self.step(0, Direction::Opening, SHORT_WINDOW).await?;
+        self.armed = true;
+        let cap = self.settings.max_percent;
+        let mut flowing = self.settings.flow_by_percent;
+        loop {
+            let (point, evidence) = self.step(flowing, Direction::Opening, WINDOW).await?;
+            if point.mean_lpm >= MIN_FLOW_LPM && evidence == FlowEvidence::Growth {
+                break;
+            }
+            ensure!(flowing < cap, Stop::NoFlow(flowing));
+            flowing += advance(cap - flowing, FINE);
+        }
+        let mut percent = flowing;
+        let candidate = loop {
+            percent = percent.saturating_sub(FINE);
+            ensure!(percent > FINE, Stop::NoShutTarget);
+            let (point, evidence) = self.step(percent, Direction::Closing, LONG_WINDOW).await?;
+            if evidence == FlowEvidence::NoGrowth {
+                // Leave more clearance than the valve's dead band, even when it lands
+                // below the requested position.
+                let candidate = f64::from(percent).min(point.feedback_percent).floor() as u8;
+                let candidate = candidate.saturating_sub(FINE);
+                ensure!(candidate > 0, Stop::NoShutTarget);
+                break candidate;
+            }
+        };
+        let (_, evidence) = self
+            .step(candidate, Direction::Closing, LONG_WINDOW)
+            .await?;
+        ensure!(
+            evidence == FlowEvidence::NoGrowth,
+            Stop::ShutTargetFlow(candidate)
+        );
+        let (point, evidence) = self.step(flowing, Direction::Opening, WINDOW).await?;
+        ensure!(
+            point.mean_lpm >= MIN_FLOW_LPM && evidence == FlowEvidence::Growth,
+            Stop::NoFlow(flowing)
+        );
+        self.step(0, Direction::Closing, LONG_WINDOW).await?;
+        Ok(candidate)
+    }
+
     async fn collect(&mut self) -> Result<Vec<Point>> {
-        let mut points = vec![self.step(0, Direction::Opening, SHORT_WINDOW).await?];
+        let mut points = vec![self.step(0, Direction::Opening, SHORT_WINDOW).await?.0];
         let cap = self.settings.max_percent;
         let flow_by = self.settings.flow_by_percent;
         progress(
@@ -602,7 +698,7 @@ impl<'a> Sweep<'a> {
             &format!("{reason}; window={window:?}; required={required}"),
         )?;
         match self.step(percent, direction, window).await {
-            Ok(point) => Ok(Some(point)),
+            Ok((point, _)) => Ok(Some(point)),
             Err(error)
                 if !required
                     && matches!(error.downcast_ref::<Stop>(), Some(Stop::Unsettled(_))) =>
@@ -664,7 +760,7 @@ impl<'a> Sweep<'a> {
         percent: u8,
         direction: Direction,
         mut span: Duration,
-    ) -> Result<Point> {
+    ) -> Result<(Point, FlowEvidence)> {
         let target = u16::from(percent) * (a20::FULL_SCALE / 100);
         let mut deadline = Instant::now() + MOTION.timeout;
         if self.armed {
@@ -885,7 +981,16 @@ impl<'a> Sweep<'a> {
                     ),
                 );
             }
-            return Ok(point);
+            let evidence = if flow.volume_lpm > 0.0 {
+                FlowEvidence::Growth
+            } else if first.meter.total_liters == last.meter.total_liters
+                && window.iter().all(|sample| sample.meter.flow_lpm == 0.0)
+            {
+                FlowEvidence::NoGrowth
+            } else {
+                FlowEvidence::Inconclusive
+            };
+            return Ok((point, evidence));
         }
     }
 

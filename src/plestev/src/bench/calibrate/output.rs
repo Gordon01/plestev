@@ -53,22 +53,13 @@ impl Output {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error).with_context(|| format!("inspect {}", toml.display())),
         }
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .context("system clock is before the Unix epoch")?
-            .as_secs();
-        let pid = process::id();
-        for sequence in 0..u32::MAX {
-            let csv = root.join(format!("{stem}-{timestamp}-{pid}-{sequence}.csv"));
-            match File::create_new(&csv) {
-                Ok(file) => return Ok((Self { csv, toml, mode }, file)),
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-                Err(error) => {
-                    return Err(error).with_context(|| format!("create {}", csv.display()));
-                }
-            }
-        }
-        bail!("no available calibration trace name in {}", root.display())
+        let (csv, file) = create_trace(root, &stem)?;
+        Ok((Self { csv, toml, mode }, file))
+    }
+
+    pub(super) fn shut_trace(root: &Path, valve: u8) -> Result<(PathBuf, File)> {
+        fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
+        create_trace(root, &format!("sim-shut-{valve}"))
     }
 
     pub(super) fn publish(&self, calibration: &Calibration) -> Result<()> {
@@ -96,4 +87,23 @@ impl Output {
         }
         result
     }
+}
+
+fn create_trace(root: &Path, stem: &str) -> Result<(PathBuf, File)> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("system clock is before the Unix epoch")?
+        .as_secs();
+    let pid = process::id();
+    for sequence in 0..u32::MAX {
+        let csv = root.join(format!("{stem}-{timestamp}-{pid}-{sequence}.csv"));
+        match File::create_new(&csv) {
+            Ok(file) => return Ok((csv, file)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("create {}", csv.display()));
+            }
+        }
+    }
+    bail!("no available calibration trace name in {}", root.display())
 }

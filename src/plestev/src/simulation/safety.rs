@@ -5,12 +5,12 @@ use tokio::time::Instant;
 use crate::{
     config::{OutletKind, ServiceConfig},
     installation::Mode,
-    modbus::ModbusAdapter,
+    modbus::{ModbusAdapter, ValveFeedback},
     runner::OutletRunner,
 };
 
 #[tokio::test]
-async fn cold_supply_loss_at_bench_cadence_reaches_trip_temperature_before_zero_hot_demand() {
+async fn cold_supply_loss_at_bench_cadence_latches_on_first_stopped_flow_sample() {
     const CYCLE: Duration = Duration::from_millis(1400);
     const PLANT_STEP: Duration = Duration::from_millis(50);
 
@@ -64,6 +64,7 @@ async fn cold_supply_loss_at_bench_cadence_reaches_trip_temperature_before_zero_
 
     let mut water_trip = None;
     let mut hot_zero = None;
+    let mut hot_zero_readback = None;
     let mut peak_c = f64::MIN;
     for tick in 1..=240 {
         crate::advance_test_time(PLANT_STEP).await;
@@ -82,17 +83,25 @@ async fn cold_supply_loss_at_bench_cadence_reaches_trip_temperature_before_zero_
             if runner.controllers()[0].demand().hot_per_mille == 0 {
                 hot_zero.get_or_insert(elapsed);
             }
+            let sample = runner.samples()[0].as_ref().unwrap();
+            let ValveFeedback::Mixing { hot, cold, .. } = sample.valves else {
+                panic!("expected mixing valve feedback");
+            };
+            if elapsed == CYCLE {
+                assert_eq!(sample.reading.cold_flow_lpm, 0.0);
+                assert!(sample.reading.mixed_temperature_c.unwrap() < trip_c);
+                assert!(cold.feedback > 0);
+            }
+            if hot.target == 0 {
+                hot_zero_readback.get_or_insert(elapsed);
+            }
         }
     }
-    let water_trip =
-        water_trip.expect("baseline controller permits modeled water to reach the trip threshold");
-    let hot_zero = hot_zero.expect("controller eventually removes hot demand");
-    assert!(
-        water_trip < hot_zero,
-        "water crossed at {water_trip:?}; zero hot demand at {hot_zero:?}"
-    );
+    assert_eq!(hot_zero, Some(CYCLE));
+    assert_eq!(hot_zero_readback, Some(2 * CYCLE));
     assert!(runner.controllers()[0].has_fault());
+    assert!(water_trip.is_some(), "peak modeled water: {peak_c:.1} C");
     println!(
-        "Cold supply loss at {CYCLE:?} sample cadence from probe {initial_probe_c:.1} C: water reached {trip_c} C at {water_trip:?}, hot demand reached zero at {hot_zero:?}, peak water {peak_c:.1} C"
+        "Cold supply loss at {CYCLE:?} sample cadence from probe {initial_probe_c:.1} C: first water sample at or above {trip_c} C: {water_trip:?}; zero hot demand: {hot_zero:?}; readback: {hot_zero_readback:?}; peak water: {peak_c:.1} C"
     );
 }

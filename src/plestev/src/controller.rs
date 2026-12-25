@@ -456,6 +456,9 @@ impl OutletController {
         }
 
         if matches!(self.state, OutletState::ProvingColdFlow) {
+            if reading.cold_flow_lpm <= MIN_STOPPED_FLOW_LPM {
+                self.cold_proof_start_liters = reading.cold_measured_liters;
+            }
             let proof_volume = reading
                 .cold_measured_liters
                 .zip(self.cold_proof_start_liters)
@@ -476,6 +479,10 @@ impl OutletController {
                 return;
             }
             if let Some(target_temperature) = self.target_temperature_c {
+                if reading.cold_flow_lpm <= MIN_STOPPED_FLOW_LPM {
+                    self.trip(now, "cold flow meter reports stopped flow while mixing");
+                    return;
+                }
                 let hot_lost_after =
                     meter_lost_after(self.expected_hot_flow_lpm, HOT_METER_STARTUP_GRACE);
                 let cold_lost_after =
@@ -723,7 +730,20 @@ mod tests {
         controller.step(
             now + Duration::from_secs(3),
             Some(supply()),
+            Some(mixing_reading(0.0, 0.0, 12.0, 1.01)),
+        );
+        assert_eq!(controller.state_name(), "proving_cold_flow");
+        assert_eq!(controller.demand().hot_per_mille, 0);
+        controller.step(
+            now + Duration::from_secs(4),
+            Some(supply()),
             Some(mixing_reading(0.0, 1.0, 12.0, 1.01)),
+        );
+        assert_eq!(controller.state_name(), "proving_cold_flow");
+        controller.step(
+            now + Duration::from_secs(5),
+            Some(supply()),
+            Some(mixing_reading(0.0, 1.0, 12.0, 1.02)),
         );
         assert_eq!(controller.state_name(), "regulating");
         assert!(controller.demand().hot_per_mille > 0);

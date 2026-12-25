@@ -51,10 +51,11 @@ matters and what it is waiting for.
   resistors on short buses.
 - **Attended regulation gate.** Keep the service and `mix` simulation-only.
   At measured bench cadence, the [cold-loss rehearsal](mixing/README.md#regulation-safety-rehearsal)
-  exceeded 42 °C before the controller requested hot closure. Verify
-  independent anti-scald protection that also works on cold-water loss,
-  power loss and lost communications. Have the installation and proposed
-  failure policy reviewed separately before any live trial.
+  still exceeded 42 °C even when the controller requested hot closure on
+  the first stopped-flow sample. Verify independent anti-scald protection
+  that also works on cold-water loss, power loss and lost communications.
+  Have the installation and proposed failure policy reviewed separately
+  before any live trial.
 - **Regulation and shutdown.** Rehearse changing supply at bench cadence,
   including stable temperature and flow targets, verified closure through the
   shared I/O, and Home Assistant command and fault recovery. The valve ignores

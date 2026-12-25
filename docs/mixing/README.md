@@ -160,10 +160,16 @@ The checked-in regulation plan settled within 0.5 °C of 38 °C and within
 That did not carry over to the bench cadence. With a 1.4 s sample interval,
 the probe was at 40.0 °C before fault injection while targeting 38 °C and
 6 L/min. When the simulator cut the cold supply just after a sample, the
-cold valve still indicated open. Modeled water at the probe reached 42 °C
-after about 2.2 s and peaked at 52 °C. The controller did not command zero
-hot opening until 4.2 s, before accounting for how long the valve took to
-close.
+cold valve still indicated open. Originally the controller waited for
+the meter's measured-volume watchdog: it commanded zero hot opening at
+4.2 s, after modeled water reached 42 °C at about 2.2 s.
+
+The controller now latches a fault when the cold meter first reports
+stopped flow while regulating. In the same rehearsal, hot demand went to
+zero on the 1.4 s sample and the next sample at 2.8 s read back a zero
+target. That is not proof of closure. Modeled water still reached 42 °C at
+2.55 s and peaked at 52 °C. The faster response does not make live
+regulation safe.
 
 ```sh
 nix develop -c cargo test -p plestev --lib cold_supply_loss_at_bench_cadence -- --nocapture

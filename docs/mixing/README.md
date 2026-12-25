@@ -299,6 +299,15 @@ reporting is not a direct observation of water at the drain. The historical
 trace did not capture MQTT receipt time, so it cannot quantify how much command
 delay came from waiting for an in-progress sensor cycle.
 
+As an interim improvement, the service loop uses biased selection: shutdown
+signals are first, then queued MQTT events, then the routine control and
+telemetry ticks. A scratch model of the previous loop shape estimated command
+pickup at mean 1.10 s, median 0.835 s, p90 2.31 s and maximum 3.15 s with
+unbiased selection; prioritizing commands estimated mean 0.33 s, median
+0.327 s, p90 0.61 s and maximum 0.70 s. These are model outputs, not live
+measurements. The loop still cannot interrupt a sensor cycle or a command's
+serial writes; the sampler/control split is the planned durable fix.
+
 ### Earlier live commissioning
 
 On 25 December 2026 the service drove the bench valves from Home Assistant

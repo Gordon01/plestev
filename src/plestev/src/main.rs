@@ -123,6 +123,7 @@ async fn run(
     );
     loop {
         tokio::select! {
+            biased;
             interrupt = &mut ctrl_c => {
                 interrupt.context("listen for Ctrl+C")?;
                 info!("received interrupt; closing valves");
@@ -132,6 +133,21 @@ async fn run(
             _ = terminate.recv() => {
                 info!("received SIGTERM; closing valves");
                 break;
+            }
+            events = mqtt.recv_batch() => {
+                let Some(events) = events else {
+                    bail!("MQTT event loop stopped");
+                };
+                handle_mqtt_events(
+                    events,
+                    &config,
+                    &mut mqtt,
+                    &mut runner,
+                    &mut trace,
+                    &state_path,
+                    &mut persisted_faults,
+                )
+                .await?;
             }
             _ = control_timer.tick() => {
                 let previous: Vec<_> = runner.controllers().iter().map(OutletController::state_name).collect();
@@ -150,21 +166,6 @@ async fn run(
                 ) {
                     warn!(error = format_args!("{error:#}"), "could not queue Home Assistant telemetry; local control continues");
                 }
-            }
-            events = mqtt.recv_batch() => {
-                let Some(events) = events else {
-                    bail!("MQTT event loop stopped");
-                };
-                handle_mqtt_events(
-                    events,
-                    &config,
-                    &mut mqtt,
-                    &mut runner,
-                    &mut trace,
-                    &state_path,
-                    &mut persisted_faults,
-                )
-                .await?;
             }
         }
     }

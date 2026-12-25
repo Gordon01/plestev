@@ -52,6 +52,24 @@ impl DeviceHandle {
             .await
     }
 
+    pub(crate) async fn resend(
+        self,
+        installation: &Installation,
+        target: u16,
+        resends: &mut Resends,
+    ) -> Result<()> {
+        let mut bus = installation.bus(self.bus).await?;
+        resends.resend(&mut bus, self.unit, target).await
+    }
+
+    pub(crate) async fn read_flow(self, installation: &Installation) -> Result<f64> {
+        installation
+            .bus(self.bus)
+            .await?
+            .read_flow_lpm(self.unit)
+            .await
+    }
+
     pub(crate) async fn read_meter(
         self,
         installation: &Installation,

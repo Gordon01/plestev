@@ -240,7 +240,7 @@ answered in 210 ms on average (330 ms at most) and the meter in 277 ms
 (434 ms at most). A round of both took about 490 ms. Two clients on separate
 connections, one per unit, both got 30 of 30 replies; each waited 480 ms on
 average and up to 681 ms, because the gateway queues their requests. Plestev's
-`probe` of both units and `valve watch --flowmeter` work in this mode.
+`probe` of both units and the former `valve watch --flowmeter` worked in this mode.
 Multi-host mode does not cache: every request goes to the bus.
 
 ### Valves alone

@@ -325,6 +325,8 @@ mod tests {
         assert!(move_to(&["--simulate", "--branch", "shower-cold", "--to", "25"]).is_ok());
         assert!(move_to(&["--branch", "shower-cold", "--raw", "2500"]).is_ok());
         assert!(move_to(&["--valve", "valve-71", "--to", "25"]).is_ok());
+        assert!(move_to(&["--valve", "valve-71", "--to", "25", "--csv", "move.csv"]).is_err());
+        assert!(Cli::try_parse_from(["plestev", "valve", "watch"]).is_err());
         assert!(move_to(&["--simulate"]).is_err());
         assert!(move_to(&["--to", "25"]).is_err());
         assert!(move_to(&["--simulate", "--to", "25", "--raw", "2500"]).is_err());

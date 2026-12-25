@@ -3,11 +3,9 @@
 
 use std::{
     fmt::{self, Write as _},
-    fs::File,
-    io::{BufWriter, Write as _},
     net::SocketAddr,
     num::ParseIntError,
-    path::{Path, PathBuf},
+    path::Path,
     time::Duration,
 };
 
@@ -18,11 +16,11 @@ use plestev_devices::{
     k24::{self, reg},
     sbwr,
 };
-use plestev_sim::Simulator;
 use tokio::time::{self, Instant, Interval, MissedTickBehavior};
 
 use crate::{
     config::{DEFAULT_CONFIG, ServiceConfig},
+    device_io::{BranchHandle, DeviceHandle},
     gateway,
     installation::{Installation, Mode},
     modbus::{Bus, Resends, Unanswered},
@@ -79,7 +77,7 @@ pub enum Command {
         #[arg(required = true, value_parser = parse_u16)]
         values: Vec<u16>,
     },
-    /// Move or watch an A20-485 valve.
+    /// Move an A20-485 valve.
     #[command(subcommand)]
     Valve(ValveCommand),
     /// Measure opening and closing curves for one valve and its branch meter.
@@ -99,8 +97,9 @@ pub enum ValveCommand {
         rig: RigArgs,
         #[command(flatten)]
         target: TargetArgs,
-        #[command(flatten)]
-        recording: Recording,
+        /// Sampling interval in milliseconds.
+        #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u64).range(100..))]
+        interval_ms: u64,
         /// Give up if the valve has not settled this many seconds after the target was last
         /// sent. A lost target is re-sent as often as the valve loses it.
         #[arg(long, default_value_t = 20.0)]
@@ -111,16 +110,6 @@ pub enum ValveCommand {
         /// ...for this many seconds.
         #[arg(long, default_value_t = 0.5)]
         stable_for: f64,
-    },
-    /// Sample a valve, and optionally a flowmeter, without writing anything.
-    Watch {
-        #[command(flatten)]
-        rig: RigArgs,
-        #[command(flatten)]
-        recording: Recording,
-        /// Stop after this many samples instead of running until Ctrl+C.
-        #[arg(long)]
-        samples: Option<usize>,
     },
 }
 
@@ -137,14 +126,8 @@ pub struct Connection {
     io_timeout_ms: u64,
 }
 
-/// An open bus; keeps the simulator alive when `--simulate` is used.
-struct Session {
-    bus: Bus,
-    _simulator: Option<Simulator>,
-}
-
 impl Connection {
-    async fn open(&self, config_path: Option<&Path>) -> Result<Session> {
+    async fn open(&self, config_path: Option<&Path>) -> Result<(Installation, usize)> {
         let io_timeout = Duration::from_millis(self.io_timeout_ms);
         let mode = if self.simulate {
             Mode::Simulate
@@ -157,11 +140,8 @@ impl Connection {
         if self.simulate {
             eprintln!("simulated gateway {} on {endpoint}", self.gateway);
         }
-        let buses = installation.into_bus_pair(&endpoint, &endpoint)?;
-        Ok(Session {
-            bus: buses.first,
-            _simulator: buses.simulator,
-        })
+        let bus = installation.bus_index(&endpoint)?;
+        Ok((installation, bus))
     }
 }
 
@@ -210,10 +190,10 @@ impl Buses {
 }
 
 /// The valve to drive or watch, and the flowmeter sampled with it.
-#[derive(Clone, Copy, Debug)]
-pub struct ValveUnits {
-    pub unit: u8,
-    pub flowmeter: Option<u8>,
+#[derive(Clone, Copy)]
+struct ValveDevices {
+    valve: DeviceHandle,
+    meter: Option<DeviceHandle>,
 }
 
 #[derive(Debug, Args)]
@@ -240,15 +220,8 @@ struct Selection {
     valve: Option<String>,
 }
 
-/// The buses and units picked on the command line; keeps the simulator alive.
-struct Rig {
-    buses: Buses,
-    units: ValveUnits,
-    _simulator: Option<Simulator>,
-}
-
 impl RigArgs {
-    async fn open(&self, config: Option<&Path>) -> Result<Rig> {
+    async fn open(&self, config: Option<&Path>) -> Result<(Installation, ValveDevices)> {
         let timeout = Duration::from_millis(self.io_timeout_ms);
         let Selection { branch, valve } = &self.selection;
         let mode = if self.simulate {
@@ -258,26 +231,24 @@ impl RigArgs {
         };
         let installation =
             Installation::open_with_timeout(load_config(config)?, mode, timeout).await?;
-        let (valve, flowmeter) = match (branch, valve) {
+        let devices = match (branch, valve) {
             (Some(id), _) => {
-                let branch = installation.config().locate_branch(id)?;
-                (branch.valve, branch.flowmeter)
+                let branch = BranchHandle::new(&installation, id)?;
+                ValveDevices {
+                    valve: branch.valve(),
+                    meter: branch.meter(),
+                }
             }
-            (None, Some(id)) => (installation.config().locate_valve(id)?, None),
+            (None, Some(id)) => {
+                let valve = installation.config().locate_valve(id)?;
+                ValveDevices {
+                    valve: DeviceHandle::new(&installation, &valve.endpoint, valve.unit)?,
+                    meter: None,
+                }
+            }
             (None, None) => bail!("pass --branch or --valve"),
         };
-        let meter_endpoint = flowmeter
-            .as_ref()
-            .map_or(&valve.endpoint, |meter| &meter.endpoint);
-        let buses = installation.into_bus_pair(&valve.endpoint, meter_endpoint)?;
-        Ok(Rig {
-            buses: Buses::from_parts(buses.first, buses.second),
-            units: ValveUnits {
-                unit: valve.unit,
-                flowmeter: flowmeter.map(|meter| meter.unit),
-            },
-            _simulator: buses.simulator,
-        })
+        Ok((installation, devices))
     }
 }
 
@@ -303,44 +274,12 @@ impl TargetArgs {
     }
 }
 
-#[derive(Debug, Args)]
-pub struct Recording {
-    /// Sampling interval in milliseconds.
-    #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u64).range(100..))]
-    pub interval_ms: u64,
-    /// Also write the samples to this CSV file.
-    #[arg(long)]
-    pub csv: Option<PathBuf>,
-}
-
-impl Recording {
-    fn interval(&self) -> Duration {
-        Duration::from_millis(self.interval_ms)
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sample {
+struct Sample {
     /// When the valve reading arrived; the flow is read after it.
     pub elapsed_s: f64,
     pub valve: a20::Status,
     pub flow_lpm: Option<f64>,
-}
-
-impl Sample {
-    pub const CSV_HEADER: &str = "elapsed_s,target,feedback,feedback_percent,error,flow_lpm";
-
-    pub fn csv_row(&self) -> String {
-        let percent = a20::feedback_percent(self.valve.feedback);
-        let flow = self
-            .flow_lpm
-            .map(|flow| format!("{flow:.2}"))
-            .unwrap_or_default();
-        format!(
-            "{:.3},{},{},{percent:.2},{},{flow}",
-            self.elapsed_s, self.valve.target, self.valve.feedback, self.valve.error
-        )
-    }
 }
 
 impl fmt::Display for Sample {
@@ -385,14 +324,14 @@ impl fmt::Display for Feedback {
 
 /// Times a valve reading and adds the flow, read straight after it.
 async fn sample(
-    buses: &mut Buses,
-    units: ValveUnits,
+    installation: &Installation,
+    meter: Option<DeviceHandle>,
     started: Instant,
     valve: a20::Status,
 ) -> Result<Sample> {
     let elapsed_s = started.elapsed().as_secs_f64();
-    let flow_lpm = match units.flowmeter {
-        Some(unit) => Some(buses.meter().read_flow_lpm(unit).await?),
+    let flow_lpm = match meter {
+        Some(meter) => Some(meter.read_flow(installation).await?),
         None => None,
     };
     Ok(Sample {
@@ -440,8 +379,7 @@ impl Settlement {
 }
 
 #[derive(Debug)]
-pub struct MoveReport {
-    pub samples: Vec<Sample>,
+struct MoveReport {
     /// When the feedback entered the tolerance band for good.
     pub reached_after_s: f64,
     pub settled_after_s: f64,
@@ -452,33 +390,31 @@ pub struct MoveReport {
 /// Writes `target`, then samples until the feedback stays within tolerance for `stable_for`.
 /// Re-sends the target whenever the valve loses it, which restarts both the settling and the
 /// timeout, and reads again after a valve read goes unanswered.
-pub async fn move_valve(
-    buses: &mut Buses,
-    units: ValveUnits,
+async fn move_valve(
+    installation: &Installation,
+    devices: ValveDevices,
     target: u16,
     options: MoveOptions,
-    mut on_sample: impl FnMut(&Sample) -> Result<()>,
+    mut on_sample: impl FnMut(Sample),
 ) -> Result<MoveReport> {
     let started = Instant::now();
-    buses.valve.set_valve_target(units.unit, target).await?;
+    devices.valve.set_target(installation, target).await?;
     let mut sent = started;
     let mut ticker = ticker(options.interval);
-    let mut samples = Vec::new();
     let mut settlement = Settlement::default();
     let mut resends = Resends::default();
     let mut unanswered = Unanswered::default();
     loop {
         ticker.tick().await;
-        let Some(valve) = unanswered.tolerate(buses.valve.read_valve(units.unit).await)? else {
+        let Some(valve) = unanswered.tolerate(devices.valve.read_valve(installation).await)? else {
             continue;
         };
-        let sample = sample(buses, units, started, valve).await?;
-        on_sample(&sample)?;
-        samples.push(sample);
+        let sample = sample(installation, devices.meter, started, valve).await?;
+        on_sample(sample);
         if valve.error != 0 {
             bail!(
                 "valve {} reports error status {} at feedback {}",
-                units.unit,
+                devices.valve.unit(),
                 valve.error,
                 Feedback(valve.feedback)
             );
@@ -486,12 +422,14 @@ pub async fn move_valve(
         if valve.target == a20::UNSET_TARGET {
             settlement = Settlement::default();
             sent = Instant::now();
-            resends.resend(&mut buses.valve, units.unit, target).await?;
+            devices
+                .valve
+                .resend(installation, target, &mut resends)
+                .await?;
         } else if let Some(since) =
             settlement.observe(target, valve.feedback, sample.elapsed_s, options)
         {
             return Ok(MoveReport {
-                samples,
                 reached_after_s: since,
                 settled_after_s: sample.elapsed_s,
                 resends: resends.count(),
@@ -501,60 +439,12 @@ pub async fn move_valve(
             bail!(
                 "valve {} did not settle at {} within {:.1} s of the target being sent; last \
                  feedback {}",
-                units.unit,
+                devices.valve.unit(),
                 Position(target),
                 options.timeout.as_secs_f64(),
                 Feedback(valve.feedback)
             );
         }
-    }
-}
-
-/// Samples without writing, `samples` times or forever.
-pub async fn watch(
-    buses: &mut Buses,
-    units: ValveUnits,
-    interval: Duration,
-    samples: Option<usize>,
-    mut on_sample: impl FnMut(&Sample) -> Result<()>,
-) -> Result<()> {
-    let started = Instant::now();
-    let mut ticker = ticker(interval);
-    for _ in 0..samples.unwrap_or(usize::MAX) {
-        ticker.tick().await;
-        let valve = buses.valve.read_valve(units.unit).await?;
-        on_sample(&sample(buses, units, started, valve).await?)?;
-    }
-    Ok(())
-}
-
-/// Prints samples and mirrors them into an optional CSV file, flushed per row so an
-/// interrupted run keeps its data.
-struct Recorder {
-    csv: Option<BufWriter<File>>,
-}
-
-impl Recorder {
-    fn create(path: Option<&Path>) -> Result<Self> {
-        let csv = path
-            .map(|path| -> Result<_> {
-                let file =
-                    File::create(path).with_context(|| format!("create {}", path.display()))?;
-                let mut csv = BufWriter::new(file);
-                writeln!(csv, "{}", Sample::CSV_HEADER)?;
-                Ok(csv)
-            })
-            .transpose()?;
-        Ok(Self { csv })
-    }
-
-    fn record(&mut self, sample: &Sample) -> Result<()> {
-        println!("{sample}");
-        if let Some(csv) = &mut self.csv {
-            writeln!(csv, "{}", sample.csv_row())?;
-            csv.flush()?;
-        }
-        Ok(())
     }
 }
 
@@ -733,11 +623,12 @@ pub async fn run(command: Command, config: Option<&Path>) -> Result<()> {
             count,
             input,
         } => {
-            let mut session = connection.open(config).await?;
+            let (installation, bus) = connection.open(config).await?;
+            let mut bus = installation.bus(bus).await?;
             let values: Vec<u16> = if input {
-                session.bus.read_input(unit, address, count).await?
+                bus.read_input(unit, address, count).await?
             } else {
-                session.bus.read_holding(unit, address, count).await?
+                bus.read_holding(unit, address, count).await?
             };
             print!("{}", format_registers(address, &values));
             Ok(())
@@ -749,10 +640,11 @@ pub async fn run(command: Command, config: Option<&Path>) -> Result<()> {
             multiple,
             values,
         } => {
-            let mut session = connection.open(config).await?;
+            let (installation, bus) = connection.open(config).await?;
+            let mut bus = installation.bus(bus).await?;
             match values.as_slice() {
-                [value] if !multiple => session.bus.write_register(unit, address, *value).await?,
-                values => session.bus.write_registers(unit, address, values).await?,
+                [value] if !multiple => bus.write_register(unit, address, *value).await?,
+                values => bus.write_registers(unit, address, values).await?,
             }
             println!(
                 "wrote {} register(s) from {address:#06x} on unit {unit}",
@@ -763,23 +655,22 @@ pub async fn run(command: Command, config: Option<&Path>) -> Result<()> {
         Command::Valve(ValveCommand::Move {
             rig,
             target,
-            recording,
+            interval_ms,
             timeout,
             tolerance,
             stable_for,
         }) => {
             let target = target.register()?;
             let options = MoveOptions {
-                interval: recording.interval(),
+                interval: Duration::from_millis(interval_ms),
                 timeout: seconds(timeout, "--timeout")?,
                 tolerance: a20::encode_percent(tolerance)
                     .context("--tolerance must be within 0-100 %")?,
                 stable_for: seconds(stable_for, "--stable-for")?,
             };
-            let mut recorder = Recorder::create(recording.csv.as_deref())?;
-            let mut rig = rig.open(config).await?;
-            let report = move_valve(&mut rig.buses, rig.units, target, options, |sample| {
-                recorder.record(sample)
+            let (installation, devices) = rig.open(config).await?;
+            let report = move_valve(&installation, devices, target, options, |sample| {
+                println!("{sample}");
             })
             .await?;
             print!(
@@ -797,22 +688,6 @@ pub async fn run(command: Command, config: Option<&Path>) -> Result<()> {
             println!();
             Ok(())
         }
-        Command::Valve(ValveCommand::Watch {
-            rig,
-            recording,
-            samples,
-        }) => {
-            let mut recorder = Recorder::create(recording.csv.as_deref())?;
-            let mut rig = rig.open(config).await?;
-            watch(
-                &mut rig.buses,
-                rig.units,
-                recording.interval(),
-                samples,
-                |sample| recorder.record(sample),
-            )
-            .await
-        }
         Command::Calibrate(args) => calibrate::run(args, config).await,
         Command::Mix(args) => mix::run(args, config).await,
         Command::Gateway(command) => gateway::run(command).await,
@@ -829,8 +704,8 @@ async fn probe(
     if valves.is_empty() && flowmeters.is_empty() && temperature_probes.is_empty() {
         bail!("pass at least one --valve, --flowmeter or --temperature unit ID");
     }
-    let mut session = connection.open(config).await?;
-    let bus = &mut session.bus;
+    let (installation, bus) = connection.open(config).await?;
+    let mut bus = installation.bus(bus).await?;
     let mut failures = 0;
     for &unit in valves {
         let described = async {
@@ -881,48 +756,24 @@ async fn probe(
 mod tests {
     use super::*;
     use crate::modbus::{NoReply, UNANSWERED_READS};
-    use plestev_devices::curve::ValveFlowModel;
-    use plestev_sim::{
-        Branch as SimBranch, Gateway, Installation, MeterConfig, Outlet, ValveConfig,
-    };
+    use std::path::PathBuf;
 
-    async fn simulated() -> (Simulator, Buses, ValveUnits) {
-        let simulator = Simulator::start(Installation {
-            gateways: vec![Gateway {
-                id: "sim".to_owned(),
-            }],
-            valves: vec![ValveConfig {
-                gateway: "sim".to_owned(),
-                unit: 70,
-                flow_model: ValveFlowModel::Linear,
-            }],
-            meters: vec![MeterConfig {
-                gateway: "sim".to_owned(),
-                unit: 50,
-            }],
-            branches: vec![SimBranch {
-                id: "branch".to_owned(),
-                valve_gateway: "sim".to_owned(),
-                valve_unit: 70,
-                meter_gateway: Some("sim".to_owned()),
-                meter_unit: Some(50),
-            }],
-            outlets: vec![Outlet::Clean {
-                branch: "branch".to_owned(),
-            }],
-            ..Installation::default()
-        })
-        .await
-        .unwrap();
-        let buses = Buses::shared(Bus::new(
-            simulator.address("sim").unwrap(),
-            Duration::from_millis(400),
-        ));
-        let units = ValveUnits {
-            unit: 70,
-            flowmeter: Some(50),
-        };
-        (simulator, buses, units)
+    async fn simulated() -> (Installation, ValveDevices) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
+        let mut config = ServiceConfig::load(&path).unwrap();
+        config.valves[0].flow_model = plestev_devices::curve::ValveFlowModel::Linear;
+        let installation =
+            Installation::open_with_timeout(config, Mode::Simulate, Duration::from_millis(400))
+                .await
+                .unwrap();
+        let branch = BranchHandle::new(&installation, "shower-hot").unwrap();
+        (
+            installation,
+            ValveDevices {
+                valve: branch.valve(),
+                meter: branch.meter(),
+            },
+        )
     }
 
     fn options() -> MoveOptions {
@@ -935,20 +786,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn move_samples_until_the_feedback_settles_and_records_flow() {
-        let (_simulator, mut buses, units) = simulated().await;
-        let mut seen = 0;
-        let report = move_valve(&mut buses, units, 1000, options(), |_| {
-            seen += 1;
-            Ok(())
+    async fn move_samples_feedback_and_flow_from_the_configured_gateways() {
+        let (installation, devices) = simulated().await;
+        let mut samples = Vec::new();
+        let report = move_valve(&installation, devices, 1000, options(), |sample| {
+            samples.push(sample)
         })
         .await
         .unwrap();
         // A 0.3 s pause before the first move, then about 1.4 s to cover 9 % while speeding up.
         assert!((1.5..2.5).contains(&report.reached_after_s), "{report:?}");
-        assert_eq!(seen, report.samples.len());
-        assert!(report.samples[0].valve.feedback < 900);
-        let last = report.samples.last().unwrap();
+        assert!(samples[0].valve.feedback < 900);
+        let last = samples.last().unwrap();
         assert_eq!((last.valve.target, last.valve.feedback), (1000, 1000));
         // The meter's reading is still creeping up to the 1 L/min the valve now passes.
         assert!(
@@ -959,13 +808,16 @@ mod tests {
 
     #[tokio::test]
     async fn move_stops_when_the_valve_reports_a_stall() {
-        let (_simulator, mut buses, units) = simulated().await;
-        buses
-            .valve
-            .write_registers(units.unit, a20::ERROR_STATUS, &[1])
+        let (installation, devices) = simulated().await;
+        let endpoint = installation.gateway_endpoint("waveshare").unwrap();
+        installation
+            .bus(installation.bus_index(&endpoint).unwrap())
+            .await
+            .unwrap()
+            .write_registers(devices.valve.unit(), a20::ERROR_STATUS, &[1])
             .await
             .unwrap();
-        let error = move_valve(&mut buses, units, 5000, options(), |_| Ok(()))
+        let error = move_valve(&installation, devices, 5000, options(), |_| ())
             .await
             .unwrap_err();
         assert!(error.to_string().contains("error status 1"), "{error:#}");
@@ -973,137 +825,75 @@ mod tests {
 
     #[tokio::test]
     async fn move_re_sends_a_lost_target_and_ignores_reads_during_the_restart() {
-        let (simulator, mut buses, units) = simulated().await;
-        move_valve(&mut buses, units, 1000, options(), |_| Ok(()))
+        let (installation, devices) = simulated().await;
+        move_valve(&installation, devices, 1000, options(), |_| ())
             .await
             .unwrap();
-        simulator
-            .restart_valve_on_reversals("sim", units.unit, 1)
+        installation
+            .simulator()
+            .unwrap()
+            .restart_valve_on_reversals("waveshare", devices.valve.unit(), 1)
             .unwrap();
-        let report = move_valve(&mut buses, units, 0, options(), |_| Ok(()))
-            .await
-            .unwrap();
+        let mut samples = Vec::new();
+        let report = move_valve(&installation, devices, 0, options(), |sample| {
+            samples.push(sample)
+        })
+        .await
+        .unwrap();
         assert_eq!(report.resends, 1);
         let lost = |sample: &&Sample| sample.valve.target == a20::UNSET_TARGET;
-        assert!(
-            report
-                .samples
-                .iter()
-                .filter(lost)
-                .any(|s| s.valve.feedback == 0)
-        );
+        assert!(samples.iter().filter(lost).any(|s| s.valve.feedback == 0));
         // Two reversal pauses and 1.4 s of travel, counted from the first write.
         assert!(report.reached_after_s > 1.8, "{report:?}");
-        let last = report.samples.last().unwrap();
+        let last = samples.last().unwrap();
         assert_eq!((last.valve.target, last.valve.feedback), (0, 0));
     }
 
     #[tokio::test]
     async fn move_never_gives_up_on_restarts_and_times_out_from_the_last_send() {
-        let (simulator, mut buses, units) = simulated().await;
+        let (installation, devices) = simulated().await;
+        let simulator = installation.simulator().unwrap();
         // More restarts in a row than the bench valve ever showed, and a read lost to them.
         simulator
-            .restart_valve_on_reversals("sim", units.unit, 8)
+            .restart_valve_on_reversals("waveshare", devices.valve.unit(), 8)
             .unwrap();
         simulator
-            .leave_valve_reads_unanswered("sim", units.unit, UNANSWERED_READS)
+            .leave_valve_reads_unanswered("waveshare", devices.valve.unit(), UNANSWERED_READS)
             .unwrap();
         let options = MoveOptions {
             timeout: Duration::from_secs(3),
             ..options()
         };
-        let report = move_valve(&mut buses, units, 1000, options, |_| Ok(()))
-            .await
-            .unwrap();
+        let mut last = None;
+        let report = move_valve(&installation, devices, 1000, options, |sample| {
+            last = Some(sample)
+        })
+        .await
+        .unwrap();
         assert_eq!(report.resends, 8);
         assert!(
             report.settled_after_s > options.timeout.as_secs_f64(),
             "{report:?}"
         );
-        let last = report.samples.last().unwrap();
+        let last = last.unwrap();
         assert_eq!((last.valve.target, last.valve.feedback), (1000, 1000));
     }
 
     #[tokio::test]
     async fn move_stops_when_the_valve_stops_answering() {
-        let (simulator, mut buses, units) = simulated().await;
-        simulator
-            .leave_valve_reads_unanswered("sim", units.unit, UNANSWERED_READS + 1)
+        let (installation, devices) = simulated().await;
+        installation
+            .simulator()
+            .unwrap()
+            .leave_valve_reads_unanswered("waveshare", devices.valve.unit(), UNANSWERED_READS + 1)
             .unwrap();
-        let error = move_valve(&mut buses, units, 1000, options(), |_| Ok(()))
+        let error = move_valve(&installation, devices, 1000, options(), |_| ())
             .await
             .unwrap_err();
         assert_eq!(
             error.downcast_ref::<NoReply>().map(|missing| missing.unit),
-            Some(units.unit)
+            Some(devices.valve.unit())
         );
-    }
-
-    #[tokio::test]
-    async fn watch_samples_without_writing() {
-        let (_simulator, mut buses, units) = simulated().await;
-        let mut samples = Vec::new();
-        watch(
-            &mut buses,
-            units,
-            Duration::from_millis(20),
-            Some(3),
-            |sample| {
-                samples.push(*sample);
-                Ok(())
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(samples.len(), 3);
-        assert!(
-            samples
-                .iter()
-                .all(|sample| sample.valve.target == a20::UNSET_TARGET)
-        );
-    }
-
-    #[tokio::test]
-    async fn the_flowmeter_is_read_through_its_own_gateway() {
-        let (valve_side, _, units) = simulated().await;
-        let (meter_side, mut meter_bus, _) = simulated().await;
-        meter_bus
-            .valve
-            .set_valve_target(units.unit, 10_000)
-            .await
-            .unwrap();
-        let flowing = time::timeout(Duration::from_secs(10), async {
-            while meter_bus
-                .meter()
-                .read_flow_lpm(units.flowmeter.unwrap())
-                .await
-                .unwrap()
-                == 0.0
-            {
-                time::sleep(Duration::from_millis(20)).await;
-            }
-        });
-        flowing.await.unwrap();
-        let mut buses = Buses::new(
-            valve_side.address("sim").unwrap(),
-            meter_side.address("sim").unwrap(),
-            Duration::from_millis(400),
-        );
-        let mut samples = Vec::new();
-        watch(
-            &mut buses,
-            units,
-            Duration::from_millis(20),
-            Some(1),
-            |sample| {
-                samples.push(*sample);
-                Ok(())
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(samples[0].valve.target, a20::UNSET_TARGET);
-        assert!(samples[0].flow_lpm.is_some_and(|flow| flow > 0.0));
     }
 
     #[tokio::test]
@@ -1120,63 +910,37 @@ mod tests {
             "{} declares no physical branches",
             path.display()
         );
-        for branch in &config.branches {
+        let installation =
+            Installation::open_with_timeout(config, Mode::Live, Duration::from_millis(1500))
+                .await?;
+        for branch in &installation.config().branches {
             let id = &branch.id;
-            let branch = config.locate_branch(id)?;
-            let valve_unit = branch.valve.unit;
+            let branch = BranchHandle::new(&installation, id)?;
+            let valve_unit = branch.valve().unit();
             let meter = branch
-                .flowmeter
+                .meter()
                 .context("hardware branch read test requires a configured flowmeter")?;
-            let meter_unit = meter.unit;
-            let valve_gateway = config
-                .valves
-                .iter()
-                .find(|valve| valve.unit == valve_unit)
-                .context("hardware branch valve disappeared")?
-                .gateway
-                .clone();
-            let meter_gateway = config
-                .flowmeters
-                .iter()
-                .find(|flowmeter| flowmeter.unit == meter_unit)
-                .context("hardware branch flowmeter disappeared")?
-                .gateway
-                .clone();
-            let installation = crate::installation::Installation::open_with_timeout(
-                config.clone(),
-                Mode::Live,
-                Duration::from_millis(1500),
-            )
-            .await?;
-            let valve_endpoint = installation.gateway_endpoint(&valve_gateway)?;
-            let meter_endpoint = installation.gateway_endpoint(&meter_gateway)?;
-            let pair = installation.into_bus_pair(&valve_endpoint, &meter_endpoint)?;
-            let mut buses = Buses::from_parts(pair.first, pair.second);
-            let valve_address = buses.valve.endpoint();
-            let meter_address = buses.meter().endpoint();
-            let valve = buses
-                .valve
-                .read_valve(valve_unit)
+            let meter_unit = meter.unit();
+            let valve = branch
+                .valve()
+                .read_valve(&installation)
                 .await
-                .with_context(|| format!("{id}: read valve {valve_unit} at {valve_address}"))?;
+                .with_context(|| format!("{id}: read valve {valve_unit}"))?;
             ensure!(
                 valve.address == u16::from(valve_unit),
-                "{id}: valve {valve_unit} at {valve_address} reports address {}",
+                "{id}: valve {valve_unit} reports address {}",
                 valve.address
             );
-            let meter = buses
-                .meter()
-                .read_flowmeter(meter_unit)
+            let (meter, _) = meter
+                .read_meter(&installation)
                 .await
-                .with_context(|| format!("{id}: read flowmeter {meter_unit} at {meter_address}"))?;
+                .with_context(|| format!("{id}: read flowmeter {meter_unit}"))?;
             ensure!(
                 meter.address == u16::from(meter_unit),
-                "{id}: flowmeter {meter_unit} at {meter_address} reports address {}",
+                "{id}: flowmeter {meter_unit} reports address {}",
                 meter.address
             );
-            println!(
-                "{id}: read valve {valve_unit} at {valve_address} and flowmeter {meter_unit} at {meter_address}"
-            );
+            println!("{id}: read valve {valve_unit} and flowmeter {meter_unit}");
         }
         Ok(())
     }

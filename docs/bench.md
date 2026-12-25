@@ -11,11 +11,10 @@ plestev --config ./config.toml write --gateway waveshare --unit 71 --address 0x1
 plestev --config ./config.toml probe --gateway dr134 --flowmeter 50 --flowmeter 51 --temperature 30
 plestev --config ./config.toml read --gateway dr134 --unit 51 --address 0x17 --count 3
 plestev --config ./config.toml probe --gateway dr134 --simulate --temperature 30
-plestev --config ./config.toml valve watch --valve valve-71 --samples 10
-plestev --config ./config.toml valve move --branch shower-cold --to 25 --csv move.csv
+plestev --config ./config.toml valve move --simulate --branch shower-cold --to 25
 ```
 
-`valve move` and `valve watch` take their devices from the
+`valve move` takes its devices from the
 [configuration](../config.toml), which is `/etc/plestev/config.toml` unless
 `--config` selects another file. `--branch` picks a branch's valve, and
 samples its meter through the meter's own gateway. `--valve` picks a valve
@@ -31,10 +30,10 @@ leaves the valve at that target. If the valve's controller restarts and
 forgets the target (see the [A20 notes](a20/README.md#restarts)), it
 re-sends the target as often as the valve loses it and starts settling
 again; its last line says how many re-sends it took. `--timeout` counts from
-the last send. A valve read that goes unanswered is skipped, without a CSV
-row, and read again; a third in a row stops the move. In its CSV,
-`elapsed_s` counts from sending the target to the valve reading; the flow is
-read straight after it, from the branch's meter. `write` uses function 06 for a single value unless
+the last send. A valve read that goes unanswered is skipped and read again;
+a third in a row stops the move. The displayed time counts from sending the
+target to the valve reading; flow is read straight after it, from the
+branch's meter. `write` uses function 06 for a single value unless
 `--multiple` is given, and the A20-485 needs `--multiple`.
 
 When a valve and a meter shared the Waveshare's bus, the gateway served
@@ -44,8 +43,8 @@ so keep the default 1 s `--io-timeout-ms`. The valves alone still need that
 quiet time around writes, and a valve request takes about 225 ms. Plestev
 bench commands also wait at least 200 ms before the next request on the same
 bus after a function 16 write. Keep the gateway's quiet time for other clients.
-`plestev --config ./config.toml valve watch --branch shower-cold` checks a
-branch's valve and meter together. If replies stop, the gateway's byte counters in `plestev gateway waveshare show` tell a
+The read-only test below checks every configured branch's valve and meter.
+If replies stop, the gateway's byte counters in `plestev gateway waveshare show` tell a
 silent device from a lost request. See the
 [rules for bench use](gateway/README.md#rules-for-bench-use).
 
@@ -85,7 +84,7 @@ fallback. Stay at an independent upstream shutoff, with cold water routed to
 a safe visible drain. Verify the valve and meter are on the same branch,
 that Modbus readings have tracked visible flow and returned to zero, and
 that no other client is driving the valve. Zero alone is not proof. Check
-both units with `probe` and `valve watch` first.
+both units with `probe` and the read-only branch test first.
 
 On 23 December 2026, three live runs stopped when the valve's controller
 restarted and lost its target. Each ended with the valve closed again and no

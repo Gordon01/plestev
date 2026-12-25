@@ -1,15 +1,16 @@
 # Installation inventory. `plestev --simulate` runs this configuration against
 # loopback gateway stand-ins; the service refuses to run without the explicit flag.
-installation_id = "home"
+installation_id = "mac-dev"
 
 [mqtt]
-host = "127.0.0.1"
+host = "wsl"
 port = 1883
-client_id = "plestev-sim"
+client_id = "plestev-mac-dev"
 tls = false
+# This broker is reached through the Tailscale tailnet.
+allow_plaintext_remote = true
 ha_status_topic = "homeassistant/status"
-# Enable only when Home Assistant publishes retained online AND offline status.
-allow_retained_presence = true
+allow_retained_presence = false
 # For an authenticated broker, use environment variable names, not secret values:
 # username_env = "PL_ESTEV_MQTT_USERNAME"
 # password_env = "PL_ESTEV_MQTT_PASSWORD"

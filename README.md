@@ -93,16 +93,28 @@ is routed through Tailscale. Keep credentials out of TOML and the Nix store:
 configure `username_env` and `password_env` to environment variable **names**,
 then supply their values with a protected systemd environment file.
 
-## Run locally
+## Run on Mac with Home Assistant on WSL
 
-Use `config.toml` for the single installation, changing the MQTT broker and
-presence options as needed. Curve paths are resolved relative to the selected
-configuration file. Run the configured installation in simulation mode:
+The checked-in [config.toml](config.toml) is the working configuration for
+the Mac simulator. It connects to the WSL broker at `wsl:1883`. Connect the
+Mac to the same Tailscale tailnet as WSL, and serve the WSL loopback broker
+over that tailnet. Home Assistant connects to the broker locally on WSL.
+The development broker accepts anonymous MQTT clients; Tailscale encrypts
+the connection, so no SSH tunnel or MQTT credentials are needed.
+
+From the repository root:
 
 ```sh
-nix develop
-cargo run -p plestev -- --config ./config.toml --simulate --state-dir /tmp/plestev-state
+nix develop -c cargo run --locked -p plestev -- \
+  --config ./config.toml --simulate --state-dir target/plestev-mac-debug-state
 ```
+
+Or in VS Code, install CodeLLDB, open the workspace with Cargo from
+`nix develop` on `PATH` (for example, run `code .` from that shell), and
+select **Plestev simulator (Mac, WSL MQTT)**. Run only one copy at a time:
+both use the same MQTT client ID and state directory. The first fresh
+Home Assistant command also proves presence, so no MQTT integration reload
+is needed after Plestev starts.
 
 Without a broker, the service keeps the local simulator/control loop running
 but blocks starts. Press Ctrl-C to request closure and wait for zero-flow
@@ -111,43 +123,6 @@ starts with configured targets and all outlets off. A latched fault requires
 healthy readings, verified stopped flow, an explicit reset and a separate new
 start. Normal stops close the hot valve first, then close cold after hot flow
 is verified stopped. A fault commands both valves closed immediately.
-
-### Debug on Mac with Home Assistant on WSL
-
-Connect the Mac to the same tailnet as WSL. WSL must be serving the loopback
-broker over Tailscale at `wsl:1883`, with Home Assistant connected to the
-broker locally.
-
-Copy `config.toml` to `config.mac-debug.toml` in the repository root so its
-relative calibration paths still resolve. Set the top-level
-`installation_id = "mac-dev"` and replace `[mqtt]` with:
-
-```toml
-[mqtt]
-host = "wsl"
-port = 1883
-client_id = "plestev-mac-dev"
-tls = false
-allow_plaintext_remote = true
-ha_status_topic = "homeassistant/status"
-allow_retained_presence = false
-```
-
-The WSL development broker accepts anonymous MQTT clients. Omit `username_env`
-and `password_env`; no environment file is needed. Tailscale encrypts the
-connection; no SSH tunnel is needed. In VS Code, install CodeLLDB, open the
-workspace with Cargo from `nix develop` available on `PATH` (for example, run
-`code .` from that shell), and select **Plestev simulator (Mac, WSL MQTT)**.
-Or run from the terminal:
-
-```sh
-nix develop -c env RUST_LOG=plestev=debug cargo run --locked -p plestev -- \
-  --config config.mac-debug.toml --state-dir target/plestev-mac-debug-state
-```
-
-Run only one copy of the debug profile at a time. Its first command from Home
-Assistant also proves Home Assistant is online, so no MQTT integration reload
-is needed after the service starts.
 
 ## NixOS service
 
@@ -168,7 +143,10 @@ module:
 
 `environmentFile` is optional and should be root-owned with mode `0600`. The
 systemd service runs unprivileged, uses `/var/lib/plestev` for persistent fault
-latches and logs to the journal. Install a broker and configuration separately.
+latches and logs to the journal. Set `[mqtt]` for the deployment's broker
+(for example, `host = "127.0.0.1"` if it runs on the same host). If both
+instances use the same broker, give the deployed service its own
+`installation_id` and MQTT `client_id`.
 The selected valve-71 curve path in `config.toml` is relative to that file.
 When installing it as `/etc/plestev/config.toml`, also install the curve at
 `/etc/plestev/docs/a20/calibrations/valve-71.toml`, or update the configured

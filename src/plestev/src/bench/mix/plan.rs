@@ -35,11 +35,36 @@ impl<'de> Deserialize<'de> for Opening {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawStep {
+    label: String,
+    hot: Option<Opening>,
+    cold: Option<Opening>,
+    temperature_c: Option<f64>,
+    flow_lpm: Option<f64>,
+    start: Option<bool>,
+    stop: Option<bool>,
+    hold_s: NonZeroU32,
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct Step {
     pub label: String,
-    pub hot: Opening,
-    pub cold: Opening,
+    pub demand: Demand,
     hold_s: NonZeroU32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Demand {
+    Openings {
+        hot: Opening,
+        cold: Opening,
+    },
+    Targets {
+        temperature_c: f64,
+        flow_lpm: f64,
+        start: bool,
+    },
+    Stop,
 }
 
 impl Step {
@@ -51,7 +76,7 @@ impl Step {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
-    step: Vec<Step>,
+    step: Vec<RawStep>,
 }
 
 #[derive(Clone, Debug)]
@@ -70,22 +95,72 @@ impl Plan {
             .with_context(|| format!("validate mix plan {}", path.display()))
     }
 
-    fn from_steps(steps: Vec<Step>) -> Result<Self> {
+    pub fn uses_controller(&self) -> bool {
+        !matches!(self.steps[0].demand, Demand::Openings { .. })
+    }
+
+    fn from_steps(raw: Vec<RawStep>) -> Result<Self> {
         ensure!(
-            !steps.is_empty(),
+            !raw.is_empty(),
             "mix plan must contain at least one [[step]]"
         );
         let mut total_seconds = 0u32;
-        for (index, step) in steps.iter().enumerate() {
+        let mut steps: Vec<Step> = Vec::with_capacity(raw.len());
+        let mut running = false;
+        for (index, step) in raw.into_iter().enumerate() {
             ensure!(
                 !step.label.trim().is_empty(),
                 "step {} has an empty label",
                 index + 1
             );
+            let demand = match (
+                step.hot,
+                step.cold,
+                step.temperature_c,
+                step.flow_lpm,
+                step.start,
+                step.stop,
+            ) {
+                (Some(hot), Some(cold), None, None, None, None) => Demand::Openings { hot, cold },
+                (None, None, Some(temperature_c), Some(flow_lpm), start, None)
+                    if temperature_c.is_finite()
+                        && flow_lpm.is_finite()
+                        && flow_lpm > 0.0
+                        && start == (!running).then_some(true) =>
+                {
+                    running = true;
+                    Demand::Targets {
+                        temperature_c,
+                        flow_lpm,
+                        start: start.is_some(),
+                    }
+                }
+                (None, None, None, None, None, Some(true)) if running => {
+                    running = false;
+                    Demand::Stop
+                }
+                _ => anyhow::bail!(
+                    "step {} needs hot/cold openings, valid controller targets (start=true only to start), or stop=true while running",
+                    index + 1
+                ),
+            };
+            ensure!(
+                steps
+                    .first()
+                    .is_none_or(|first| matches!(first.demand, Demand::Openings { .. })
+                        == matches!(demand, Demand::Openings { .. })),
+                "manual and controller steps cannot be combined in one plan"
+            );
             total_seconds = total_seconds
-                .checked_add(step.hold_seconds())
+                .checked_add(step.hold_s.get())
                 .context("mix plan duration overflows seconds")?;
+            steps.push(Step {
+                label: step.label,
+                hold_s: step.hold_s,
+                demand,
+            });
         }
+        ensure!(!running, "a controller plan must end with stop=true");
         Ok(Self {
             steps,
             total_seconds,
@@ -121,7 +196,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plan.total_seconds, 12);
-        assert_eq!(plan.steps[1].hot.percent(), 30);
+        assert!(
+            matches!(plan.steps[1].demand, Demand::Openings { hot, .. } if hot.percent() == 30)
+        );
     }
 
     #[test]

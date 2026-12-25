@@ -1,0 +1,23 @@
+[[step]]
+label = "start at 36 C"
+start = true
+temperature_c = 36.0
+flow_lpm = 6.0
+hold_s = 60
+
+[[step]]
+label = "raise to 38 C"
+temperature_c = 38.0
+flow_lpm = 6.0
+hold_s = 60
+
+[[step]]
+label = "reduce flow"
+temperature_c = 38.0
+flow_lpm = 5.0
+hold_s = 45
+
+[[step]]
+label = "stop"
+stop = true
+hold_s = 15

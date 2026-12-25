@@ -18,28 +18,21 @@ plestev --config ./config.toml mix --outlet shower \
     --plan docs/mixing/plans/streams.toml --simulate
 ```
 
-Only run live after rehearsing the exact plan in simulation. The shower's hot
-tap has reached about 60 °C, and the water is routed to a drain. Use an
-attended, safe visible drain, stay at the independent upstream shutoff, keep
-people clear of hot discharge, and ensure no other client is driving either
-valve. Check both valve branches with the read-only `probe` and `valve watch`
-commands immediately before each run. The live preflight sends no writes if configured unit IDs do not match,
-either valve is not at closed, either meter does not report litres and
-stopped/stationary volume with an advancing clock, or the probe does not
-answer.
+Live mixing and service commands are blocked pending a separate hot-water
+safety review. The shower's hot tap has reached about 60 °C, and the probe
+can lag the water by several seconds. Keep the independent upstream shutoff
+available; a passing simulation or idle preflight is not a safety clearance.
 
 ```sh
 plestev --config ./config.toml mix --outlet shower \
-    --plan docs/mixing/plans/streams.toml --live
+    --plan docs/mixing/plans/regulation.toml --simulate
 ```
 
-Press Ctrl+C to stop the plan and begin closure. The command also closes on
-the plan deadline, valve error, combined flow above the limit, meter volume
-that stops advancing at or above the 25% flow-by opening, or a failed device
-read. During sampling, a device that does not answer is retried twice;
-other read errors and any failed preflight read stop immediately. There is
-deliberately no temperature abort; keep hot
-discharge directed safely into the drain. The close is bounded at 60 seconds.
+Press Ctrl+C to stop the plan and begin closure. Both plan types abort on the
+configured probe temperature trip, flow limit, deadline, or valve error.
+Manual opening plans also abort when measured volume stops advancing at or
+above the 25% flow-by opening. They retry an unanswered read twice. The
+temperature trip may cut short the historical hot-only experiments.
 The closure check requires an installed zero target, closed feedback, no
 valve error, and stationary readings from meters that demonstrated measured
 volume growth during the run. An idle meter clock does not prove the meter
@@ -57,6 +50,12 @@ hot = 0
 cold = 25
 hold_s = 30
 ```
+
+Controller plans use `temperature_c` and `flow_lpm` instead of openings.
+Set `start = true` on the first target step, omit it for target changes,
+and end with `stop = true` and a hold to observe shutdown. Do not mix
+manual and controller steps in one plan. Controller plans use the service
+runner without Home Assistant and do not yet verify stopped flow on shutdown.
 
 `--max-flow-lpm` and `--max-seconds` can only lower the configured branch
 limits. Every plan step must also fit both branches' configured opening cap,
@@ -90,6 +89,8 @@ compare repeated steps. Mark target re-sends when fitting transients.
   flow steps for flow-dependent lag.
 - [`fronts.toml`](plans/fronts.toml): hot/cold starts after long and short
   rests to expose pipe water and standing-water drift.
+- [`regulation.toml`](plans/regulation.toml): controller rehearsal at
+  36 → 38 °C, with a flow change and an explicit stop.
 
 ## Results
 

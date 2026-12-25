@@ -5,7 +5,7 @@ use plestev_devices::k24::PULSE_LITERS;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::config::OutletConfig;
+use crate::config::{OutletConfig, SupplyConfig};
 
 pub const MIN_SUPPLY_PRESSURE_KPA: f64 = 100.0;
 const MIN_INLET_SPAN_C: f64 = 5.0;
@@ -41,6 +41,17 @@ impl SupplyReading {
             && self.hot_temperature_c - self.cold_temperature_c >= MIN_INLET_SPAN_C
             && (MIN_SUPPLY_PRESSURE_KPA..=1200.0).contains(&self.hot_pressure_kpa)
             && (MIN_SUPPLY_PRESSURE_KPA..=1200.0).contains(&self.cold_pressure_kpa)
+    }
+}
+
+impl From<SupplyConfig> for SupplyReading {
+    fn from(config: SupplyConfig) -> Self {
+        Self {
+            hot_temperature_c: config.hot_temperature_c,
+            cold_temperature_c: config.cold_temperature_c,
+            hot_pressure_kpa: config.pressure_kpa,
+            cold_pressure_kpa: config.pressure_kpa,
+        }
     }
 }
 

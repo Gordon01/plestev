@@ -346,21 +346,15 @@ With the volume windows and the finer closing pass, the eighth run took
 
 `mix` runs a scripted plan on both valves of a configured mixing outlet and
 records valve feedback, both K24 meters, and the mixed-water probe on one
-timeline. Rehearse the same plan in simulation first:
+timeline. Rehearse regulation in simulation:
 
 ```sh
 plestev --config ./config.toml mix --outlet shower \
-    --plan docs/mixing/plans/streams.toml --simulate
+    --plan docs/mixing/plans/regulation.toml --simulate
 ```
 
-Read [the mixing protocol](mixing/README.md) before a live run. Hot water can
-reach about 60 °C. Use an attended, safe drain, stay by the independent
-upstream shutoff, and keep people clear of hot discharge. Check both branches
-read-only immediately before each run. The command has a no-write preflight
-and closes both valves on interruption or an abort, but it cannot guarantee
-closure after a communication or process failure. If closure is unverified,
-isolate the supply manually. Live runs need explicit operator approval each
-time.
+Live mixing stays disabled pending the hot-water safety review. See
+[the mixing protocol](mixing/README.md) for plan formats and trace details.
 
 The plans are [`streams.toml`](mixing/plans/streams.toml) for the supply
 temperatures at the probe and the transport and probe response, then

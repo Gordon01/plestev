@@ -44,12 +44,7 @@ impl OutletRunner {
                     )
                 })
                 .collect(),
-            supply: config.supply.map(|supply| SupplyReading {
-                hot_temperature_c: supply.hot_temperature_c,
-                cold_temperature_c: supply.cold_temperature_c,
-                hot_pressure_kpa: supply.pressure_kpa,
-                cold_pressure_kpa: supply.pressure_kpa,
-            }),
+            supply: config.supply.map(SupplyReading::from),
             samples: Vec::new(),
         };
         for (index, controller) in runner.controllers.iter_mut().enumerate() {
@@ -120,7 +115,16 @@ impl OutletRunner {
         self.supply
     }
 
-    pub async fn cycle<W: Write>(&mut self, mut trace: Option<&mut Trace<W>>) -> Result<()> {
+    pub async fn cycle<W: Write>(&mut self, trace: Option<&mut Trace<W>>) -> Result<()> {
+        self.cycle_step(trace, "", |_, _| Ok(())).await
+    }
+
+    pub(crate) async fn cycle_step<W: Write>(
+        &mut self,
+        mut trace: Option<&mut Trace<W>>,
+        step: &str,
+        mut check: impl FnMut(&OutletController, &Result<OutletSample, ReadError>) -> Result<()>,
+    ) -> Result<()> {
         self.samples = self.io.read_all().await;
         let now = Instant::now();
         if let Some(supply) = self.supply.filter(|supply| !supply.is_healthy()) {
@@ -155,17 +159,22 @@ impl OutletRunner {
             if let Some(trace) = trace.as_deref_mut() {
                 let outlet = &controller.config().id;
                 if let Ok(sample) = sample {
-                    trace.sample(outlet, "", sample, &[])?;
+                    trace.sample(outlet, step, sample, &[])?;
                 }
+                check(controller, sample)?;
                 if !was_faulted && let OutletState::Faulted { reason, .. } = controller.state() {
-                    trace.event(outlet, "", Event::Trip, reason)?;
+                    trace.event(outlet, step, Event::Trip, reason)?;
                 }
             }
         }
-        self.apply_demands(trace).await
+        self.apply_demands(trace, step).await
     }
 
-    async fn apply_demands<W: Write>(&mut self, mut trace: Option<&mut Trace<W>>) -> Result<()> {
+    async fn apply_demands<W: Write>(
+        &mut self,
+        mut trace: Option<&mut Trace<W>>,
+        step: &str,
+    ) -> Result<()> {
         for (index, controller) in self.controllers.iter_mut().enumerate() {
             let sample = self
                 .samples
@@ -183,7 +192,7 @@ impl OutletRunner {
                                 let demand = controller.demand();
                                 trace.event(
                                     &controller.config().id,
-                                    "",
+                                    step,
                                     event,
                                     &format!("channel={channel}; demand={demand:?}"),
                                 )?;
@@ -209,7 +218,7 @@ impl OutletRunner {
                         );
                     }
                     if let Some(trace) = trace.as_deref_mut() {
-                        trace.event(&controller.config().id, "", Event::Trip, &reason)?;
+                        trace.event(&controller.config().id, step, Event::Trip, &reason)?;
                     }
                 }
             }
@@ -255,7 +264,7 @@ impl OutletRunner {
                     sample.as_ref().ok().map(|sample| sample.reading),
                 );
             }
-            self.apply_demands::<std::fs::File>(None).await?;
+            self.apply_demands::<std::fs::File>(None, "").await?;
             if stopped {
                 return Ok(());
             }

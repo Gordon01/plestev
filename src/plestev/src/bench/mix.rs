@@ -1,6 +1,7 @@
 //! Attended experiments on a configured hot/cold mixing outlet.
 
 mod plan;
+mod regulation;
 
 use std::{
     fs::{self, File},
@@ -19,6 +20,7 @@ use tokio::time::{Instant, timeout_at};
 use super::load_config;
 use crate::{
     config::{OutletKind, ServiceConfig},
+    controller::OutletController,
     device_io::{CloseBranch, CloseError, DeviceHandle, MeterRead, MixingHandle, close_and_verify},
     installation::{Installation, Mode},
     meter_progress::{FLOW_BY_PERCENT, MeterProgress, MeterReset, MeterStopped},
@@ -31,13 +33,13 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Parser)]
 #[command(
-    after_help = "Use --simulate to rehearse. Live runs require an attended drain and an independent shutoff."
+    after_help = "Use --simulate to rehearse. Live runs are blocked pending a hot-water safety review."
 )]
 pub struct Args {
     /// Simulate the selected configured outlet.
     #[arg(long, group = "mode", conflicts_with = "live", required = true)]
     simulate: bool,
-    /// Authorize live valve motion. Confirm the safe drain and independent shutoff first.
+    /// Reserved for live runs after the hot-water safety review.
     #[arg(long, group = "mode", conflicts_with = "simulate", required = true)]
     live: bool,
     /// Mixing outlet ID from the configuration.
@@ -62,6 +64,7 @@ struct Setup {
     max_opening: u8,
     max_flow_lpm: f64,
     max_seconds: u32,
+    trip_temperature_c: f64,
 }
 
 struct RunOutput {
@@ -86,6 +89,7 @@ impl Args {
             hot,
             cold,
             probe: probe_id,
+            trip_temperature_c,
             ..
         } = &outlet.kind
         else {
@@ -108,14 +112,29 @@ impl Args {
         ] else {
             bail!("both mixing branches need configured max_flow_lpm limits");
         };
-        let configured_flow = hot_flow.min(cold_flow);
+        let plan = plan::Plan::load(&self.plan)?;
+        ensure!(
+            !self.live,
+            "live mix is blocked pending the hot-water safety review; use --simulate"
+        );
+        let configured_flow = if plan.uses_controller() {
+            hot_flow.min(cold_flow).min(outlet.max_flow_lpm)
+        } else {
+            hot_flow.min(cold_flow)
+        };
         let [Some(hot_seconds), Some(cold_seconds)] = [
             hot_branch.calibration_limits.max_seconds,
             cold_branch.calibration_limits.max_seconds,
         ] else {
             bail!("both mixing branches need configured max_seconds limits");
         };
-        let configured_seconds = hot_seconds.min(cold_seconds);
+        let configured_seconds = if plan.uses_controller() {
+            hot_seconds
+                .min(cold_seconds)
+                .min(u32::try_from(outlet.max_run_seconds).unwrap_or(u32::MAX))
+        } else {
+            hot_seconds.min(cold_seconds)
+        };
         let configured_opening = [
             hot_branch.calibration_limits.max_percent,
             cold_branch.calibration_limits.max_percent,
@@ -135,7 +154,6 @@ impl Args {
             "--max-seconds must be positive and no greater than the configured branch limit ({configured_seconds})"
         );
 
-        let plan = plan::Plan::load(&self.plan)?;
         let run_budget_seconds =
             u64::from(plan.total_seconds) + u64::try_from(plan.steps.len())? * 5;
         ensure!(
@@ -144,14 +162,34 @@ impl Args {
             plan.total_seconds,
             max_seconds
         );
+        let mut validation = OutletController::new(outlet.clone(), Instant::now().into_std(), None);
         for (index, step) in plan.steps.iter().enumerate() {
-            ensure!(
-                step.hot.percent() <= configured_opening
-                    && step.cold.percent() <= configured_opening,
-                "step {} exceeds the configured {}% opening limit",
-                index + 1,
-                configured_opening
-            );
+            match step.demand {
+                plan::Demand::Openings { hot, cold } => ensure!(
+                    hot.percent() <= configured_opening && cold.percent() <= configured_opening,
+                    "step {} exceeds the configured {}% opening limit",
+                    index + 1,
+                    configured_opening
+                ),
+                plan::Demand::Targets {
+                    temperature_c,
+                    flow_lpm,
+                    ..
+                } => {
+                    let supply = config
+                        .supply
+                        .context("controller plan requires configured supply")?;
+                    validation
+                        .set_temperature_target(temperature_c, supply.into())
+                        .with_context(|| format!("step {} temperature target", index + 1))?;
+                    ensure!(
+                        flow_lpm <= max_flow_lpm,
+                        "step {} exceeds the run flow limit",
+                        index + 1
+                    );
+                }
+                plan::Demand::Stop => {}
+            }
         }
 
         Ok((
@@ -163,6 +201,7 @@ impl Args {
                 max_opening: configured_opening,
                 max_flow_lpm,
                 max_seconds,
+                trip_temperature_c: *trip_temperature_c,
             },
             plan,
         ))
@@ -174,13 +213,13 @@ pub(super) async fn run(args: Args, config_path: Option<&Path>) -> Result<()> {
 }
 
 async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> Result<()> {
-    let config = load_config(config_path)?;
+    let mut config = load_config(config_path)?;
     let (setup, plan) = args.setup(&config)?;
-    let installation_mode = if args.simulate {
-        Mode::Simulate
-    } else {
-        Mode::Live
-    };
+    if plan.uses_controller() {
+        config.outlets.retain(|outlet| outlet.id == setup.id);
+        config.outlets[0].max_flow_lpm = setup.max_flow_lpm;
+        config.outlets[0].max_run_seconds = u64::from(setup.max_seconds);
+    }
     let output = RunOutput::create(output_root, args.simulate)?;
     let mut trace = Trace::new(output.file)?;
     let mode = if args.live { "Live" } else { "Simulated" };
@@ -191,7 +230,7 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
         plan.total_seconds,
         output.csv_path.display()
     );
-    let rig = open_rig(&setup, config, installation_mode, None).await?;
+    let rig = open_rig(&setup, config.clone(), Mode::Simulate, None).await?;
     let [hot_meter_device, cold_meter_device] = rig.meters()?;
     trace.event(
         &rig.id,
@@ -214,7 +253,7 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
     )?;
 
     let started = Instant::now();
-    if args.live
+    if plan.uses_controller()
         && let Err(error) = preflight(&rig, &mut trace).await
     {
         return match trace.event(&rig.id, "", Event::PreflightFailed, &format!("{error:#}")) {
@@ -226,6 +265,9 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
     }
     let deadline = started + Duration::from_secs(u64::from(setup.max_seconds));
     let mut progress: [MeterProgress; 2] = Default::default();
+    if plan.uses_controller() {
+        return regulation::run(rig, &config, &setup, &plan, &mut trace, deadline).await;
+    }
     let result = tokio::select! {
         biased;
         signal = tokio::signal::ctrl_c() => {
@@ -238,7 +280,7 @@ async fn run_in(args: Args, config_path: Option<&Path>, output_root: &Path) -> R
             deadline,
             run_plan(
                 &rig,
-                setup.max_flow_lpm,
+                &setup,
                 &plan,
                 &mut trace,
                 &mut progress,
@@ -358,7 +400,7 @@ async fn preflight(rig: &Rig, trace: &mut Trace) -> Result<()> {
 
 async fn run_plan(
     rig: &Rig,
-    max_flow_lpm: f64,
+    setup: &Setup,
     plan: &plan::Plan,
     trace: &mut Trace,
     progress: &mut [MeterProgress; 2],
@@ -369,16 +411,23 @@ async fn run_plan(
     let cold_valve = rig.outlet.cold.valve();
     let [hot_meter, cold_meter] = rig.meters()?;
     for step in &plan.steps {
+        let plan::Demand::Openings {
+            hot: hot_opening,
+            cold: cold_opening,
+        } = step.demand
+        else {
+            bail!("manual runner requires opening steps");
+        };
         let step_started = Instant::now();
         let hot =
-            a20::encode_percent(f64::from(step.hot.percent())).context("encode hot opening")?;
-        let cold =
-            a20::encode_percent(f64::from(step.cold.percent())).context("encode cold opening")?;
+            a20::encode_percent(f64::from(hot_opening.percent())).context("encode hot opening")?;
+        let cold = a20::encode_percent(f64::from(cold_opening.percent()))
+            .context("encode cold opening")?;
         hot_valve.set_target(&rig.installation, hot).await?;
         tracing::info!(
             step = %step.label,
-            hot_percent = step.hot.percent(),
-            cold_percent = step.cold.percent(),
+            hot_percent = hot_opening.percent(),
+            cold_percent = cold_opening.percent(),
             hold_s = step.hold_seconds(),
             "starting mix step"
         );
@@ -388,8 +437,8 @@ async fn run_plan(
             Event::StepStart,
             &format!(
                 "hot={}%; cold={}%; hold={}s",
-                step.hot.percent(),
-                step.cold.percent(),
+                hot_opening.percent(),
+                cold_opening.percent(),
                 step.hold_seconds()
             ),
         )?;
@@ -421,16 +470,26 @@ async fn run_plan(
                 cycle.cold_valve.error
             );
             ensure!(
-                cycle.hot_meter.flow_lpm + cycle.cold_meter.flow_lpm <= max_flow_lpm,
+                cycle.hot_meter.flow_lpm + cycle.cold_meter.flow_lpm <= setup.max_flow_lpm,
                 "combined flow {:.2} L/min exceeds limit {:.2} L/min",
                 cycle.hot_meter.flow_lpm + cycle.cold_meter.flow_lpm,
-                max_flow_lpm
+                setup.max_flow_lpm
+            );
+            ensure!(
+                cycle.probe.temperature_c < setup.trip_temperature_c,
+                "probe reached the configured temperature trip ({:.1} C)",
+                setup.trip_temperature_c
             );
             let now = Instant::now();
-            progress[0].check(hot_meter.unit(), step.hot.percent(), cycle.hot_meter, now)?;
+            progress[0].check(
+                hot_meter.unit(),
+                hot_opening.percent(),
+                cycle.hot_meter,
+                now,
+            )?;
             progress[1].check(
                 cold_meter.unit(),
-                step.cold.percent(),
+                cold_opening.percent(),
                 cycle.cold_meter,
                 now,
             )?;
@@ -619,6 +678,57 @@ hold_s = 8
         assert!(content.contains("probe_temperature_c"));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn controller_plan_runs_from_start_through_flow_step_and_stop() {
+        let dir = TestDir::new();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let plan = root.join("docs/mixing/plans/regulation.toml");
+        let flags = [
+            "mix",
+            "--outlet",
+            "shower",
+            "--plan",
+            plan.to_str().unwrap(),
+        ];
+        let live = Args::try_parse_from(flags.into_iter().chain(["--live"])).unwrap();
+        let config = root.join("config.toml");
+        assert!(live.setup(&load_config(Some(&config)).unwrap()).is_err());
+        let args = Args::try_parse_from(flags.into_iter().chain(["--simulate"])).unwrap();
+        run_in(args, Some(&config), &dir.0).await.unwrap();
+
+        let path = fs::read_dir(&dir.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let content = fs::read_to_string(path).unwrap();
+        let sample = |step: &str| {
+            content
+                .lines()
+                .rev()
+                .find_map(|line| {
+                    let mut fields = line.split(',');
+                    fields.next()?;
+                    if !fields.next()?.is_empty() || fields.next()? != step {
+                        return None;
+                    }
+                    let fields: Vec<_> = line.split(',').collect();
+                    Some((
+                        fields[21].parse::<f64>().unwrap(),
+                        fields[11].parse::<f64>().unwrap() + fields[16].parse::<f64>().unwrap(),
+                    ))
+                })
+                .unwrap_or_else(|| panic!("no sample for {step}"))
+        };
+        let (temperature, flow) = sample("raise to 38 C");
+        assert!((temperature - 38.0).abs() <= 0.5, "{temperature} C");
+        assert!((flow - 6.0).abs() <= 0.5, "{flow} L/min");
+        let (_, flow) = sample("reduce flow");
+        assert!((flow - 5.0).abs() <= 0.5, "{flow} L/min");
+        assert_eq!(sample("stop").1, 0.0);
+    }
+
     #[tokio::test]
     async fn restarted_valve_target_is_resent() {
         let dir = TestDir::new();
@@ -660,7 +770,7 @@ hold_s = 2
             .unwrap();
         let mut trace = Trace::create(&dir.0.join("restart.csv")).unwrap();
         let mut progress = Default::default();
-        run_plan(&rig, setup.max_flow_lpm, &plan, &mut trace, &mut progress)
+        run_plan(&rig, &setup, &plan, &mut trace, &mut progress)
             .await
             .unwrap();
         assert!(progress.iter().all(MeterProgress::can_verify_stopped_flow));
@@ -679,7 +789,7 @@ hold_s = 2
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/mixing/plans/streams.toml");
         let args = Args::try_parse_from([
             "mix",
-            "--live",
+            "--simulate",
             "--outlet",
             "shower",
             "--plan",

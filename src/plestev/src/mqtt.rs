@@ -1,6 +1,7 @@
 use std::{collections::HashMap, str, time::Duration};
 
 use anyhow::{Context, Result, bail};
+use plestev_devices::a20;
 use rumqttc::{
     Transport,
     v5::{
@@ -17,7 +18,7 @@ use tokio::{sync::mpsc, time};
 use crate::{
     config::{OutletConfig, OutletKind, ServiceConfig},
     controller::{OutletController, OutletState},
-    modbus::OutletSample,
+    modbus::{OutletSample, ReadError, ValveFeedback},
 };
 
 const MQTT_QUEUE_CAPACITY: usize = 256;
@@ -207,13 +208,15 @@ impl MqttBridge {
     pub fn publish_state(
         &self,
         controllers: &[OutletController],
-        readings: Option<&[OutletSample]>,
+        readings: Option<&[Result<OutletSample, ReadError>]>,
     ) -> Result<()> {
         for (index, controller) in controllers.iter().enumerate() {
             let id = &controller.config().id;
             let root = self.outlet_topic(id);
             let sample = readings.and_then(|values| values.get(index));
-            let reading = sample.and_then(|sample| sample.reading.as_ref());
+            let sample_value = sample.and_then(|sample| sample.as_ref().ok());
+            let reading = sample_value.map(|sample| &sample.reading);
+            let valve_feedback = sample_value.map(|sample| sample.valves);
             let switch_state = if matches!(
                 controller.state(),
                 OutletState::Off | OutletState::Faulted { .. }
@@ -251,9 +254,38 @@ impl MqttBridge {
                     ),
                     ("flow_hot", reading.map(|value| value.hot_flow_lpm)),
                     ("flow_cold", reading.map(|value| value.cold_flow_lpm)),
+                    (
+                        "valve_hot_feedback",
+                        match valve_feedback {
+                            Some(ValveFeedback::Mixing { hot, .. }) => {
+                                Some(a20::feedback_percent(hot.feedback))
+                            }
+                            _ => None,
+                        },
+                    ),
+                    (
+                        "valve_cold_feedback",
+                        match valve_feedback {
+                            Some(ValveFeedback::Mixing { cold, .. }) => {
+                                Some(a20::feedback_percent(cold.feedback))
+                            }
+                            _ => None,
+                        },
+                    ),
                 ]);
             } else {
-                telemetry.push(("flow", reading.and_then(|value| value.clean_flow_lpm)));
+                telemetry.extend([
+                    ("flow", reading.and_then(|value| value.clean_flow_lpm)),
+                    (
+                        "valve_feedback",
+                        match valve_feedback {
+                            Some(ValveFeedback::Clean { valve }) => {
+                                Some(a20::feedback_percent(valve.feedback))
+                            }
+                            _ => None,
+                        },
+                    ),
+                ]);
             }
             for (name, value) in telemetry {
                 self.publish(
@@ -278,8 +310,8 @@ impl MqttBridge {
             self.publish(
                 format!("{root}/sensor_status"),
                 match sample {
-                    Some(sample) if sample.error.is_some() => "unavailable",
-                    Some(_) => "available",
+                    Some(Err(_)) => "unavailable",
+                    Some(Ok(_)) => "available",
                     None => "unknown",
                 },
                 QoS::AtLeastOnce,
@@ -457,10 +489,31 @@ impl MqttBridge {
                 ("flow_cold", "Cold branch flow", "flow_cold", "L/min", None),
                 ("valve_hot", "Hot valve command", "valve_hot", "‰", None),
                 ("valve_cold", "Cold valve command", "valve_cold", "‰", None),
+                (
+                    "valve_hot_feedback",
+                    "Hot valve feedback",
+                    "valve_hot_feedback",
+                    "%",
+                    None,
+                ),
+                (
+                    "valve_cold_feedback",
+                    "Cold valve feedback",
+                    "valve_cold_feedback",
+                    "%",
+                    None,
+                ),
             ]),
-            OutletKind::Clean { .. } => {
-                sensors.push(("valve", "Valve command", "valve", "‰", None))
-            }
+            OutletKind::Clean { .. } => sensors.extend([
+                ("valve", "Valve command", "valve", "‰", None),
+                (
+                    "valve_feedback",
+                    "Valve feedback",
+                    "valve_feedback",
+                    "%",
+                    None,
+                ),
+            ]),
         }
         sensors.extend([(
             "flow_shortfall",

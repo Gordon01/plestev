@@ -79,8 +79,8 @@ That document is an efficiency benchmark, not a plumbing safety code.
 
 Set up the Home Assistant MQTT integration and a private local broker. Plestev
 publishes MQTT Discovery devices for each configured outlet. Mixing outlets
-expose temperature targets and branch-flow sensors;
-clean-water outlets expose only their single valve and total flow, with no
+expose temperature targets, branch-flow sensors and valve command/feedback;
+clean-water outlets expose valve command/feedback and total flow, with no
 temperature entities. Common controls include start/stop, flow target and fault
 reset. Entities follow the service's availability.
 

@@ -11,9 +11,12 @@ use clap::Parser;
 use plestev::{
     bench,
     config::{DEFAULT_CONFIG, ServiceConfig},
-    controller::{OutletController, OutletState, SupplyReading, ValveDemand, validate_fault_store},
+    controller::{
+        OutletController, OutletReading, OutletState, SupplyReading, ValveDemand,
+        validate_fault_store,
+    },
     installation::Mode,
-    modbus::{ModbusAdapter, OutletSample},
+    modbus::{ModbusAdapter, OutletSample, ReadError},
     mqtt::{MqttBridge, MqttCommand},
 };
 use rumqttc::v5::{Event, Incoming as Packet};
@@ -28,7 +31,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct RuntimeSample {
     supply: Option<SupplyReading>,
-    outlets: Vec<OutletSample>,
+    outlets: Vec<Result<OutletSample, ReadError>>,
 }
 
 /// Runs the water-mixing service; the subcommands are bench tools for Modbus devices and
@@ -126,13 +129,21 @@ async fn run(
     }
     let readings = modbus.read_all().await;
     for (index, (controller, sample)) in controllers.iter_mut().zip(&readings).enumerate() {
-        if let Some(error) = &sample.error {
-            warn!(channel = index, %error, "startup sensor read unavailable");
+        if let Err(error) = sample {
+            warn!(
+                channel = index,
+                error = format_args!("{error:#}"),
+                "startup sensor read unavailable"
+            );
         }
-        controller.step(now, supply, sample.reading);
+        controller.step(
+            now,
+            supply,
+            sample.as_ref().ok().map(|sample| sample.reading),
+        );
         if sample
-            .reading
-            .is_some_and(|reading| reading.total_flow_lpm() > STOPPED_FLOW_LPM)
+            .as_ref()
+            .is_ok_and(|sample| sample.reading.total_flow_lpm() > STOPPED_FLOW_LPM)
         {
             controller.trip(now, "startup flow was not verified stopped");
         }
@@ -181,23 +192,30 @@ async fn run(
                     );
                 }
                 for (index, (controller, sample)) in controllers.iter_mut().zip(&readings).enumerate() {
-                    if let Some(error) = &sample.error {
-                        warn!(channel = index, %error, "outlet sensor read failed");
+                    if let Err(error) = sample {
+                        warn!(
+                            channel = index,
+                            error = format_args!("{error:#}"),
+                            "outlet sensor read failed"
+                        );
                         if matches!(
                             controller.state(),
                             OutletState::ProvingColdFlow | OutletState::Regulating | OutletState::Stopping
                         ) {
-                            controller.trip(now, format!("outlet sensor read failed: {error}"));
+                            controller.trip(now, format!("outlet sensor read failed: {error:#}"));
                         }
                     }
-                    controller.step(now, supply, sample.reading);
+                    controller.step(
+                        now,
+                        supply,
+                        sample.as_ref().ok().map(|sample| sample.reading),
+                    );
                 }
-                last_sample = Some(RuntimeSample { supply, outlets: readings });
-
                 persist_faults_if_changed(&state_path, &controllers, &mut persisted_faults)?;
                 for index in 0..controllers.len() {
                     let demand = controllers[index].demand();
-                    if let Err(error) = modbus.write_valves(index, demand).await {
+                    let sample = readings.get(index).and_then(|sample| sample.as_ref().ok());
+                    if let Err(error) = modbus.apply_valves(index, demand, sample).await {
                         let reason = format!("outlet valve write failed: {error:#}");
                         controllers[index].trip(now, reason);
                         persist_faults_if_changed(&state_path, &controllers, &mut persisted_faults)?;
@@ -207,6 +225,7 @@ async fn run(
                         }
                     }
                 }
+                last_sample = Some(RuntimeSample { supply, outlets: readings });
             }
             _ = telemetry_timer.tick() => {
                 if let Err(error) = mqtt.publish_state(
@@ -310,12 +329,7 @@ fn apply_command(
                 bail!("Home Assistant is offline or its status is unknown");
             }
             let sample = sample.context("cannot start without a fresh Modbus sample")?;
-            let reading = sample
-                .outlets
-                .get(index)
-                .ok_or_else(|| anyhow!("missing Modbus readings for outlet {index}"))?
-                .reading
-                .ok_or_else(|| anyhow!("outlet {index} has no fresh valid sensor sample"))?;
+            let reading = require_outlet_reading(sample, index)?;
             controller.start(now, ha_online, sample.supply.unwrap_or_default(), reading)?;
         }
         MqttCommand::SetTemperature(index, temperature) => {
@@ -350,16 +364,21 @@ fn apply_command(
                 .get_mut(index)
                 .ok_or_else(|| anyhow!("unknown outlet index {index}"))?;
             let sample = sample.context("cannot reset fault without fresh sensor readings")?;
-            let reading = sample
-                .outlets
-                .get(index)
-                .ok_or_else(|| anyhow!("missing Modbus readings for outlet {index}"))?
-                .reading
-                .ok_or_else(|| anyhow!("outlet {index} has no fresh valid sensor sample"))?;
+            let reading = require_outlet_reading(sample, index)?;
             controller.reset_fault(sample.supply.unwrap_or_default(), reading)?;
         }
     }
     Ok(())
+}
+
+fn require_outlet_reading(sample: &RuntimeSample, index: usize) -> Result<OutletReading> {
+    sample
+        .outlets
+        .get(index)
+        .ok_or_else(|| anyhow!("missing Modbus readings for outlet {index}"))?
+        .as_ref()
+        .map(|sample| sample.reading)
+        .map_err(|error| anyhow!("outlet {index} has no fresh valid sensor sample: {error:#}"))
 }
 
 fn load_faults(path: &Path) -> Result<HashMap<String, String>> {
@@ -442,18 +461,27 @@ async fn orderly_shutdown(
         stopped = !readings.is_empty()
             && readings.iter().all(|sample| {
                 sample
-                    .reading
-                    .is_some_and(|reading| reading.total_flow_lpm() <= STOPPED_FLOW_LPM)
+                    .as_ref()
+                    .is_ok_and(|sample| sample.reading.total_flow_lpm() <= STOPPED_FLOW_LPM)
             });
         for (index, (controller, sample)) in controllers.iter_mut().zip(&readings).enumerate() {
-            if let Some(error) = &sample.error {
-                warn!(channel = index, %error, "could not verify outlet flow during shutdown");
+            if let Err(error) = sample {
+                warn!(
+                    channel = index,
+                    error = format_args!("{error:#}"),
+                    "could not verify outlet flow during shutdown"
+                );
             }
-            controller.step(Instant::now(), supply, sample.reading);
+            controller.step(
+                Instant::now(),
+                supply,
+                sample.as_ref().ok().map(|sample| sample.reading),
+            );
         }
         for (index, controller) in controllers.iter_mut().enumerate() {
             let demand = controller.demand();
-            if let Err(error) = modbus.write_valves(index, demand).await {
+            let sample = readings.get(index).and_then(|sample| sample.as_ref().ok());
+            if let Err(error) = modbus.apply_valves(index, demand, sample).await {
                 controller.trip(
                     Instant::now(),
                     format!("orderly shutdown valve write failed: {error:#}"),

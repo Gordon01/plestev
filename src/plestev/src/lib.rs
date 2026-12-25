@@ -3,6 +3,7 @@
 pub mod bench;
 pub mod config;
 pub mod controller;
+mod device_io;
 pub mod gateway;
 pub mod installation;
 mod meter_progress;

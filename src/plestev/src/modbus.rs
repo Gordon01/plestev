@@ -11,6 +11,7 @@ use tokio_modbus::{
 
 use crate::config::{OutletKind, ServiceConfig};
 use crate::controller::{OutletReading, ValveDemand};
+use crate::device_io::{BranchHandle, DeviceHandle, ProbeHandle};
 use crate::installation::{Installation, Mode};
 use plestev_devices::{
     RegisterRange, a20,
@@ -73,7 +74,7 @@ impl Unanswered {
 pub(crate) struct Resends(u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TargetOutcome {
+pub enum TargetOutcome {
     Unchanged,
     Written,
     ResentAfterRestart,
@@ -324,35 +325,70 @@ impl Bus {
     }
 }
 
-#[derive(Clone, Copy)]
-struct DeviceLocation {
-    bus: usize,
-    unit: u8,
-}
-
 enum ChannelLayout {
     Mixing {
-        hot_valve: DeviceLocation,
-        cold_valve: DeviceLocation,
-        hot_meter: Option<DeviceLocation>,
-        cold_meter: Option<DeviceLocation>,
-        probe: DeviceLocation,
+        hot_valve: DeviceHandle,
+        cold_valve: DeviceHandle,
+        hot_meter: Option<DeviceHandle>,
+        cold_meter: Option<DeviceHandle>,
+        probe: ProbeHandle,
+        hot_resends: Resends,
+        cold_resends: Resends,
     },
     Clean {
-        valve: DeviceLocation,
-        meter: Option<DeviceLocation>,
+        valve: DeviceHandle,
+        meter: Option<DeviceHandle>,
+        resends: Resends,
     },
 }
 
-#[derive(Clone, Debug)]
+struct OutletLayout {
+    id: String,
+    channels: ChannelLayout,
+}
+
+#[derive(Debug, Error)]
+#[error("read outlet {outlet}: {source:#}")]
+pub struct ReadError {
+    outlet: String,
+    #[source]
+    source: anyhow::Error,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct OutletSample {
-    pub reading: Option<OutletReading>,
-    pub error: Option<String>,
+    pub reading: OutletReading,
+    pub valves: ValveFeedback,
+    pub meters: MeterFeedback,
+    pub probe: Option<sbwr::Snapshot>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ValveFeedback {
+    Clean { valve: a20::Status },
+    Mixing { hot: a20::Status, cold: a20::Status },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TimedMeterReading {
+    pub snapshot: k24::Snapshot,
+    pub received_at: Instant,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum MeterFeedback {
+    Clean {
+        meter: TimedMeterReading,
+    },
+    Mixing {
+        hot: TimedMeterReading,
+        cold: TimedMeterReading,
+    },
 }
 
 pub struct ModbusAdapter {
     installation: Installation,
-    outlets: Vec<ChannelLayout>,
+    outlets: Vec<OutletLayout>,
 }
 
 impl ModbusAdapter {
@@ -365,47 +401,35 @@ impl ModbusAdapter {
         let config = installation.config();
         let mut outlets = Vec::with_capacity(config.outlets.len());
         for outlet in &config.outlets {
-            let locate = |endpoint: &crate::net::Endpoint, unit| -> Result<DeviceLocation> {
-                Ok(DeviceLocation {
-                    bus: installation.bus_index(endpoint)?,
-                    unit,
-                })
-            };
             let layout = match &outlet.kind {
                 OutletKind::Mixing {
                     hot, cold, probe, ..
                 } => {
-                    let hot = config.locate_branch(hot)?;
-                    let cold = config.locate_branch(cold)?;
+                    let hot = BranchHandle::new(&installation, hot)?;
+                    let cold = BranchHandle::new(&installation, cold)?;
                     ChannelLayout::Mixing {
-                        hot_valve: locate(&hot.valve.endpoint, hot.valve.unit)?,
-                        cold_valve: locate(&cold.valve.endpoint, cold.valve.unit)?,
-                        hot_meter: hot
-                            .flowmeter
-                            .map(|meter| locate(&meter.endpoint, meter.unit))
-                            .transpose()?,
-                        cold_meter: cold
-                            .flowmeter
-                            .map(|meter| locate(&meter.endpoint, meter.unit))
-                            .transpose()?,
-                        probe: {
-                            let probe = config.locate_probe(probe)?;
-                            locate(&probe.endpoint, probe.unit)?
-                        },
+                        hot_valve: hot.valve(),
+                        cold_valve: cold.valve(),
+                        hot_meter: hot.meter(),
+                        cold_meter: cold.meter(),
+                        probe: ProbeHandle::new(&installation, probe)?,
+                        hot_resends: Resends::default(),
+                        cold_resends: Resends::default(),
                     }
                 }
                 OutletKind::Clean { branch } => {
-                    let branch = config.locate_branch(branch)?;
+                    let branch = BranchHandle::new(&installation, branch)?;
                     ChannelLayout::Clean {
-                        valve: locate(&branch.valve.endpoint, branch.valve.unit)?,
-                        meter: branch
-                            .flowmeter
-                            .map(|meter| locate(&meter.endpoint, meter.unit))
-                            .transpose()?,
+                        valve: branch.valve(),
+                        meter: branch.meter(),
+                        resends: Resends::default(),
                     }
                 }
             };
-            outlets.push(layout);
+            outlets.push(OutletLayout {
+                id: outlet.id.clone(),
+                channels: layout,
+            });
         }
         Ok(Self {
             installation,
@@ -418,78 +442,108 @@ impl ModbusAdapter {
         self.installation.simulator()
     }
 
-    pub async fn read_all(&mut self) -> Vec<OutletSample> {
+    pub async fn read_all(&mut self) -> Vec<Result<OutletSample, ReadError>> {
         let Self {
             installation,
             outlets,
         } = self;
         let mut samples = Vec::with_capacity(outlets.len());
-        for layout in outlets {
-            let result: Result<OutletReading> = async {
-                match layout {
+        for outlet in outlets {
+            let result: Result<(
+                OutletReading,
+                ValveFeedback,
+                MeterFeedback,
+                Option<sbwr::Snapshot>,
+            )> = async {
+                match &outlet.channels {
                     ChannelLayout::Mixing {
+                        hot_valve,
+                        cold_valve,
                         hot_meter,
                         cold_meter,
                         probe,
                         ..
                     } => {
+                        let hot_status = hot_valve.read_valve(installation).await?;
+                        let cold_status = cold_valve.read_valve(installation).await?;
                         let hot_meter = hot_meter
                             .as_ref()
                             .context("hot branch has no configured flowmeter")?;
                         let cold_meter = cold_meter
                             .as_ref()
                             .context("cold branch has no configured flowmeter")?;
-                        let hot = installation
-                            .bus_mut(hot_meter.bus)?
-                            .read_flowmeter(hot_meter.unit)
-                            .await?;
-                        let cold = installation
-                            .bus_mut(cold_meter.bus)?
-                            .read_flowmeter(cold_meter.unit)
-                            .await?;
-                        let temperature = installation
-                            .bus_mut(probe.bus)?
-                            .read_probe_temperature(probe.unit)
-                            .await?;
-                        Ok(OutletReading {
-                            hot_flow_lpm: hot.flow_lpm,
-                            cold_flow_lpm: cold.flow_lpm,
-                            mixed_temperature_c: Some(temperature),
-                            clean_flow_lpm: None,
-                            hot_measured_liters: Some(hot.measured_liters),
-                            cold_measured_liters: Some(cold.measured_liters),
-                        })
+                        let (hot, hot_received_at) = hot_meter.read_meter(installation).await?;
+                        let (cold, cold_received_at) = cold_meter.read_meter(installation).await?;
+                        let probe = probe.read(installation).await?;
+                        Ok((
+                            OutletReading {
+                                hot_flow_lpm: hot.flow_lpm,
+                                cold_flow_lpm: cold.flow_lpm,
+                                mixed_temperature_c: Some(probe.temperature_c),
+                                clean_flow_lpm: None,
+                                hot_measured_liters: Some(hot.measured_liters),
+                                cold_measured_liters: Some(cold.measured_liters),
+                            },
+                            ValveFeedback::Mixing {
+                                hot: hot_status,
+                                cold: cold_status,
+                            },
+                            MeterFeedback::Mixing {
+                                hot: TimedMeterReading {
+                                    snapshot: hot,
+                                    received_at: hot_received_at,
+                                },
+                                cold: TimedMeterReading {
+                                    snapshot: cold,
+                                    received_at: cold_received_at,
+                                },
+                            },
+                            Some(probe),
+                        ))
                     }
-                    ChannelLayout::Clean { meter, .. } => {
+                    ChannelLayout::Clean { valve, meter, .. } => {
+                        let valve_status = valve.read_valve(installation).await?;
                         let meter = meter
                             .as_ref()
                             .context("branch has no configured flowmeter")?;
-                        let meter = installation
-                            .bus_mut(meter.bus)?
-                            .read_flowmeter(meter.unit)
-                            .await?;
-                        Ok(OutletReading {
-                            hot_flow_lpm: 0.0,
-                            cold_flow_lpm: 0.0,
-                            mixed_temperature_c: None,
-                            clean_flow_lpm: Some(meter.flow_lpm),
-                            hot_measured_liters: None,
-                            cold_measured_liters: None,
-                        })
+                        let (meter, received_at) = meter.read_meter(installation).await?;
+                        Ok((
+                            OutletReading {
+                                hot_flow_lpm: 0.0,
+                                cold_flow_lpm: 0.0,
+                                mixed_temperature_c: None,
+                                clean_flow_lpm: Some(meter.flow_lpm),
+                                hot_measured_liters: None,
+                                cold_measured_liters: None,
+                            },
+                            ValveFeedback::Clean {
+                                valve: valve_status,
+                            },
+                            MeterFeedback::Clean {
+                                meter: TimedMeterReading {
+                                    snapshot: meter,
+                                    received_at,
+                                },
+                            },
+                            None,
+                        ))
                     }
                 }
             }
             .await;
-            samples.push(match result {
-                Ok(reading) => OutletSample {
-                    reading: Some(reading),
-                    error: None,
-                },
-                Err(error) => OutletSample {
-                    reading: None,
-                    error: Some(format!("{error:#}")),
-                },
-            });
+            samples.push(
+                result
+                    .map(|(reading, valves, meters, probe)| OutletSample {
+                        reading,
+                        valves,
+                        meters,
+                        probe,
+                    })
+                    .map_err(|source| ReadError {
+                        outlet: outlet.id.clone(),
+                        source,
+                    }),
+            );
         }
         samples
     }
@@ -499,14 +553,11 @@ impl ModbusAdapter {
             .outlets
             .get(index)
             .context("outlet index is out of range")?;
-        match layout {
+        match &layout.channels {
             ChannelLayout::Clean { valve, .. } => {
                 let position = a20::encode_per_mille(demand.clean_per_mille)
                     .context("clean-water valve demand exceeds 1000 per mille")?;
-                self.installation
-                    .bus_mut(valve.bus)?
-                    .set_valve_target(valve.unit, position)
-                    .await
+                valve.set_target(&mut self.installation, position).await
             }
             ChannelLayout::Mixing {
                 hot_valve,
@@ -517,20 +568,12 @@ impl ModbusAdapter {
                     .context("hot valve demand exceeds 1000 per mille")?;
                 let cold = a20::encode_per_mille(demand.cold_per_mille)
                     .context("cold valve demand exceeds 1000 per mille")?;
-                let hot_result = self
-                    .installation
-                    .bus_mut(hot_valve.bus)?
-                    .set_valve_target(hot_valve.unit, hot)
-                    .await;
+                let hot_result = hot_valve.set_target(&mut self.installation, hot).await;
                 if hot_result.is_err() && (hot != 0 || cold != 0) {
                     return hot_result;
                 }
                 // A close request should reach the cold valve even if the hot valve didn't respond.
-                let cold_result = self
-                    .installation
-                    .bus_mut(cold_valve.bus)?
-                    .set_valve_target(cold_valve.unit, cold)
-                    .await;
+                let cold_result = cold_valve.set_target(&mut self.installation, cold).await;
                 match (hot_result, cold_result) {
                     (Err(hot), Err(cold)) => {
                         Err(hot.context(format!("both valve writes failed; cold: {cold:#}")))
@@ -538,6 +581,79 @@ impl ModbusAdapter {
                     (hot, cold) => hot.and(cold),
                 }
             }
+        }
+    }
+
+    pub async fn apply_valves(
+        &mut self,
+        index: usize,
+        demand: ValveDemand,
+        sample: Option<&OutletSample>,
+    ) -> Result<Vec<TargetOutcome>> {
+        let channels = &self
+            .outlets
+            .get(index)
+            .context("outlet index is out of range")?
+            .channels;
+        let (is_close, count) = match channels {
+            ChannelLayout::Clean { .. } => (demand.clean_per_mille == 0, 1),
+            ChannelLayout::Mixing { .. } => {
+                (demand.hot_per_mille == 0 && demand.cold_per_mille == 0, 2)
+            }
+        };
+        let Some(sample) = sample.filter(|_| !is_close) else {
+            self.write_valves(index, demand).await?;
+            return Ok(vec![TargetOutcome::Written; count]);
+        };
+
+        let Self {
+            installation,
+            outlets,
+        } = self;
+        let layout = outlets
+            .get_mut(index)
+            .context("outlet index is out of range")?;
+        match (&mut layout.channels, sample.valves) {
+            (
+                ChannelLayout::Clean { valve, resends, .. },
+                ValveFeedback::Clean { valve: status },
+            ) => {
+                let target = a20::encode_per_mille(demand.clean_per_mille)
+                    .context("clean-water valve demand exceeds 1000 per mille")?;
+                Ok(vec![
+                    valve
+                        .reconcile_target(installation, status, target, resends)
+                        .await?,
+                ])
+            }
+            (
+                ChannelLayout::Mixing {
+                    hot_valve,
+                    cold_valve,
+                    hot_resends,
+                    cold_resends,
+                    ..
+                },
+                ValveFeedback::Mixing {
+                    hot: hot_status,
+                    cold: cold_status,
+                },
+            ) => {
+                let hot = a20::encode_per_mille(demand.hot_per_mille)
+                    .context("hot valve demand exceeds 1000 per mille")?;
+                let cold = a20::encode_per_mille(demand.cold_per_mille)
+                    .context("cold valve demand exceeds 1000 per mille")?;
+                let hot = hot_valve
+                    .reconcile_target(installation, hot_status, hot, hot_resends)
+                    .await
+                    .context("reconcile hot valve target")?;
+                let cold = cold_valve
+                    .reconcile_target(installation, cold_status, cold, cold_resends)
+                    .await
+                    .context("reconcile cold valve target")?;
+                Ok(vec![hot, cold])
+            }
+            _ => bail!("outlet sample valve layout does not match the configured outlet"),
         }
     }
 }
@@ -660,8 +776,9 @@ mod tests {
         .unwrap();
         let readings = adapter.read_all().await;
         assert_eq!(readings.len(), 1);
-        assert!(readings[0].error.is_none());
-        let reading = readings[0].reading.unwrap();
+        let sample = readings[0].as_ref().unwrap();
+        assert!(matches!(sample.valves, ValveFeedback::Mixing { .. }));
+        let reading = sample.reading;
         assert_eq!(reading.mixed_temperature_c, Some(22.9));
         assert_eq!(reading.total_flow_lpm(), 0.0);
         adapter
@@ -685,7 +802,7 @@ mod tests {
         assert!(valve_bus.read_valve(70).await.unwrap().feedback > 0);
         assert!(valve_bus.read_valve(71).await.unwrap().feedback > 0);
         let flows = adapter.read_all().await;
-        let flows = flows[0].reading.unwrap();
+        let flows = flows[0].as_ref().unwrap().reading;
         assert!(flows.hot_flow_lpm > 0.0, "{flows:?}");
         assert!(flows.cold_flow_lpm > 0.0, "{flows:?}");
         let mut bus = Bus::new_simulated(
@@ -694,6 +811,72 @@ mod tests {
         );
         assert_eq!(bus.read_valve(70).await.unwrap().target, 5000);
         assert_eq!(bus.read_valve(71).await.unwrap().target, 2500);
+    }
+
+    #[tokio::test]
+    async fn apply_uses_sampled_targets_and_forces_zero_from_an_unset_target() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
+        let config = ServiceConfig::load(&path).unwrap();
+        let simulator = Simulator::start(config.simulated_installation().unwrap())
+            .await
+            .unwrap();
+        let mut adapter = ModbusAdapter::new(
+            Installation::with_simulator(config, simulator, IO_TIMEOUT)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let demand = ValveDemand {
+            hot_per_mille: 500,
+            cold_per_mille: 250,
+            ..ValveDemand::default()
+        };
+        let initial = adapter.read_all().await;
+        let initial = initial[0].as_ref().unwrap();
+        assert!(matches!(
+            initial.valves,
+            ValveFeedback::Mixing {
+                hot: a20::Status {
+                    target: a20::UNSET_TARGET,
+                    ..
+                },
+                cold: a20::Status {
+                    target: a20::UNSET_TARGET,
+                    ..
+                }
+            }
+        ));
+        assert_eq!(
+            adapter
+                .apply_valves(0, ValveDemand::default(), Some(initial))
+                .await
+                .unwrap(),
+            [TargetOutcome::Written, TargetOutcome::Written]
+        );
+
+        let closed = adapter.read_all().await;
+        assert!(matches!(
+            closed[0].as_ref().unwrap().valves,
+            ValveFeedback::Mixing {
+                hot: a20::Status { target: 0, .. },
+                cold: a20::Status { target: 0, .. }
+            }
+        ));
+        assert_eq!(
+            adapter
+                .apply_valves(0, demand, closed[0].as_ref().ok())
+                .await
+                .unwrap(),
+            [TargetOutcome::Written, TargetOutcome::Written]
+        );
+        let set = adapter.read_all().await;
+        assert_eq!(
+            adapter
+                .apply_valves(0, demand, set[0].as_ref().ok())
+                .await
+                .unwrap(),
+            [TargetOutcome::Unchanged, TargetOutcome::Unchanged]
+        );
     }
 
     #[tokio::test]
@@ -748,10 +931,8 @@ mod tests {
         )
         .unwrap();
         let samples = adapter.read_all().await;
-        assert!(samples[0].reading.is_none());
-        assert!(samples[0].error.is_some());
-        assert!(samples[1].error.is_none());
-        assert!(samples[1].reading.is_some());
+        assert!(samples[0].is_err());
+        assert!(samples[1].is_ok());
     }
 
     #[tokio::test]

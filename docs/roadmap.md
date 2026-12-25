@@ -31,7 +31,8 @@ matters and what it is waiting for.
   the [meterless mixing experiment](mixing/README.md#meterless-mixing-experiment)
   shows why the probe trip cannot replace cold-flow proof. Keep the future
   instant water heater out of control until its plumbing and protections are
-  defined.
+  defined. Valve feedback and target status are now sampled and exposed in
+  Home Assistant, and the service re-sends targets after a detected restart.
 - **Inlet sensor inventory.** Identify the hot and cold inlet pressure and
   temperature probes. Confirm their models, interfaces and measurement scales
   before replacing the `[supply]` values in the
@@ -57,5 +58,6 @@ matters and what it is waiting for.
   again and allow for measured meter settling, but these checks are not
   validated safety thresholds for physical operation. The valve ignores
   corrections of about 1.1 % or less and restarts at many reversals; the
-  control loop does not read targets back or detect a restart. Keep physical
-  control blocked pending the hardware-specific safety design.
+  service still lacks verified closure when meter reliability is unknown and
+  its control thresholds have not been validated on live hardware. Keep
+  physical control blocked pending the hardware-specific safety design.

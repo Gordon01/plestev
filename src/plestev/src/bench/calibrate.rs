@@ -18,11 +18,12 @@ use anyhow::{Context, Result, anyhow, ensure};
 use plestev_devices::{a20, k24};
 use plestev_sim::Simulator;
 use thiserror::Error;
-use tokio::time::{self, Instant};
+use tokio::time::{self, Instant, timeout_at};
 
 use super::{Buses, MoveOptions, Settlement, load_config, ticker};
 use crate::config::{CALIBRATION_STEP as STEP, MIN_CALIBRATION_FLOW_LPM as MIN_FLOW_LPM};
 use crate::{
+    device_io::{BranchHandle, PREFLIGHT_IDLE_WAIT},
     installation::{Installation, Mode},
     modbus::{IO_TIMEOUT, NoReply, Resends, Unanswered},
 };
@@ -88,8 +89,20 @@ async fn open(
     } else {
         Mode::Live
     };
-    let installation =
+    let mut installation =
         Installation::open_with_timeout(load_config(config_path)?, mode, IO_TIMEOUT).await?;
+    let branch = BranchHandle::new(&installation, &endpoints.branch)?;
+    let preflight = branch
+        .preflight(&mut installation, PREFLIGHT_IDLE_WAIT)
+        .await
+        .with_context(|| format!("preflight branch {}", endpoints.branch))?;
+    tracing::info!(
+        branch = %endpoints.branch,
+        valve_feedback = preflight.valve.feedback,
+        meter_flow_lpm = preflight.meter.flow_lpm,
+        meter_timestamp = preflight.meter.timestamp,
+        "read-only preflight passed; idle flow does not prove that the meter detects flow"
+    );
     let valve_endpoint = installation.gateway_endpoint(&endpoints.valve_gateway)?;
     let meter_endpoint = installation.gateway_endpoint(&endpoints.flowmeter_gateway)?;
     let buses = installation.into_bus_pair(&valve_endpoint, &meter_endpoint)?;
@@ -137,19 +150,48 @@ async fn run_in(args: Args, config: Option<&Path>, root: &Path, out: &mut dyn Wr
         ),
     );
     let started = Instant::now();
-    let mut rig = match open(&endpoints, settings.simulated, config).await {
+    let deadline = started + Duration::from_secs(settings.max_seconds.into());
+    progress(
+        out,
+        "Preflight: checking that the valve is closed and flow is stopped, without sending valve commands.",
+    );
+    let open_result = match timeout_at(deadline, open(&endpoints, settings.simulated, config)).await
+    {
+        Err(_) => Err(Stop::Deadline.into()),
+        Ok(result) => result,
+    };
+    let mut rig = match open_result {
         Ok(rig) => rig,
         Err(error) => {
             writeln!(file, "{CSV_HEADER}")?;
-            event_on_failure(&mut file, settings, started, "connect_failed", &error);
+            if let Err(trace_error) = event(
+                &mut file,
+                settings,
+                started,
+                None,
+                "settings",
+                &format!("{settings:?}"),
+            ) {
+                tracing::error!(
+                    error = format_args!("{trace_error:#}"),
+                    "could not record calibration settings before preflight abort"
+                );
+            }
+            event_on_failure(&mut file, settings, started, "aborted", &error);
             return Err(error);
         }
     };
-    let points = acquire(
+    progress(
+        out,
+        "Read-only preflight passed. Idle checks do not prove the meter can detect flow.",
+    );
+    let points = acquire_until(
         &mut rig.0,
         settings,
         &mut file,
         out,
+        started,
+        deadline,
         tokio::signal::ctrl_c(),
     )
     .await?;
@@ -303,11 +345,26 @@ fn event_on_failure(
     }
 }
 
+#[cfg(test)]
 async fn acquire(
     buses: &mut Buses,
     settings: Settings,
     csv: &mut dyn Write,
     out: &mut dyn Write,
+    interrupt: impl Future<Output = std::io::Result<()>>,
+) -> Result<Vec<Point>> {
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(settings.max_seconds.into());
+    acquire_until(buses, settings, csv, out, started, deadline, interrupt).await
+}
+
+async fn acquire_until(
+    buses: &mut Buses,
+    settings: Settings,
+    csv: &mut dyn Write,
+    out: &mut dyn Write,
+    started: Instant,
+    deadline: Instant,
     interrupt: impl Future<Output = std::io::Result<()>>,
 ) -> Result<Vec<Point>> {
     writeln!(csv, "{CSV_HEADER}")?;
@@ -316,7 +373,7 @@ async fn acquire(
         settings,
         csv,
         out,
-        started: Instant::now(),
+        started,
         armed: false,
         previous: None,
         last_tick: Instant::now(),
@@ -329,7 +386,7 @@ async fn acquire(
             Ok(()) => Err(Stop::Interrupted.into()),
             Err(error) => Err(anyhow::Error::new(error).context("listen for Ctrl+C")),
         },
-        _ = time::sleep(Duration::from_secs(settings.max_seconds.into())) => Err(Stop::Deadline.into()),
+        _ = time::sleep_until(deadline) => Err(Stop::Deadline.into()),
         result = sweep.collect() => result,
     };
     if let Err(error) = &result {
@@ -412,10 +469,6 @@ impl Sweep<'_> {
     }
 
     async fn collect(&mut self) -> Result<Vec<Point>> {
-        progress(
-            self.out,
-            "Preflight: checking that the valve is closed and flow is stopped, without sending valve commands.",
-        );
         let mut points = vec![self.step(0, Direction::Opening, SHORT_WINDOW).await?];
         let cap = self.settings.max_percent;
         let flow_by = self.settings.flow_by_percent;

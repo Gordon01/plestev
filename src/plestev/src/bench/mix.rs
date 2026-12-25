@@ -19,6 +19,7 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 use super::{Buses, load_config};
 use crate::{
     config::{OutletKind, ServiceConfig},
+    device_io::PREFLIGHT_IDLE_WAIT,
     installation::{Installation, Mode},
     meter_progress::{FLOW_BY_PERCENT, MeterProgress, MeterReset, MeterStopped},
     modbus::{Bus, IO_TIMEOUT, NoReply, Resends, TargetOutcome, Unanswered},
@@ -633,7 +634,7 @@ async fn preflight(
         first.hot_meter.flow_lpm <= CLOSED_FLOW_LPM && first.cold_meter.flow_lpm <= CLOSED_FLOW_LPM,
         "live preflight blocked: a meter reports flow"
     );
-    sleep(Duration::from_millis(1100)).await;
+    sleep(PREFLIGHT_IDLE_WAIT).await;
     let second = read_cycle(buses, setup, started, false).await?;
     for (unit, before, after) in [
         (setup.hot_meter.unit, first.hot_meter, second.hot_meter),

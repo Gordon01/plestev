@@ -173,10 +173,11 @@ fn live_takes_the_branch_limits_and_each_device_gateway() {
     );
     assert_eq!(
         (
+            endpoints.branch.as_str(),
             endpoints.valve_gateway.as_str(),
             endpoints.flowmeter_gateway.as_str()
         ),
-        ("valves", "meters")
+        ("bench-branch", "valves", "meters")
     );
     let mut tightened = flags.to_vec();
     tightened.extend(["--max-flow-lpm", "6", "--flow-by", "10"]);
@@ -294,6 +295,43 @@ async fn minimal_configured_live_command_reaches_read_only_preflight() {
     let trace = fs::read_to_string(trace).unwrap();
     assert!(
         trace.contains("max_percent: 50, flow_by_percent: 20, max_flow_lpm: 8.0, max_seconds: 60")
+    );
+}
+
+#[tokio::test]
+async fn run_deadline_includes_read_only_preflight_without_writing() {
+    let (
+        simulator,
+        Buses {
+            valve: mut observer,
+            ..
+        },
+        _,
+    ) = bench().await;
+    let endpoint = simulator.address("sim").unwrap().to_string();
+    let dir = TestDir::new("preflight-deadline");
+    let config = dir.0.join("bench.toml");
+    fs::write(
+        &config,
+        configured_pair(
+            (&endpoint, &endpoint),
+            129,
+            3,
+            "max_percent = 10\nmax_flow_lpm = 8.0\nmax_seconds = 1\n",
+        ),
+    )
+    .unwrap();
+    let args = parse(&["--live", "--branch", "bench-branch"]).unwrap();
+    let root = dir.0.join("docs/a20/calibrations");
+
+    let error = run_in(args, Some(&config), &root, &mut sink())
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error.downcast_ref::<Stop>(), Some(Stop::Deadline)));
+    assert_eq!(
+        observer.read_valve(129).await.unwrap().target,
+        a20::UNSET_TARGET
     );
 }
 

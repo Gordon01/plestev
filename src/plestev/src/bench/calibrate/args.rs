@@ -44,6 +44,7 @@ pub struct Args {
 /// Where a live run reaches its valve and flowmeter.
 #[derive(Clone, Debug)]
 pub(super) struct Endpoints {
+    pub branch: String,
     pub valve_gateway: String,
     pub flowmeter_gateway: String,
 }
@@ -129,6 +130,7 @@ impl Args {
             },
         };
         let endpoints = Endpoints {
+            branch: branch_id.to_owned(),
             valve_gateway: valve_inventory.gateway.clone(),
             flowmeter_gateway: meter_inventory.gateway.clone(),
         };

@@ -2,7 +2,7 @@ use std::{collections::HashMap, net::SocketAddr, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use thiserror::Error;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use tokio_modbus::{
     ExceptionCode,
     client::{Context as ModbusContext, tcp},
@@ -170,17 +170,29 @@ impl Bus {
     }
 
     pub async fn read_flowmeter(&mut self, unit: u8) -> Result<k24::Snapshot> {
+        Ok(self.read_flowmeter_timed(unit).await?.0)
+    }
+
+    /// Timestamp the reply carrying the measured volume, not the later flow read.
+    pub(crate) async fn read_flowmeter_timed(
+        &mut self,
+        unit: u8,
+    ) -> Result<(k24::Snapshot, Instant)> {
         let info = self.read_range(unit, k24::INFO_RANGE).await?;
+        let received = Instant::now();
         let flow = self.read_range(unit, INSTANTANEOUS_FLOW_RANGE).await?;
-        k24::Snapshot::decode(&info, &flow)
-            .with_context(|| format!("decode the registers of K24 unit {unit}"))
+        let snapshot = k24::Snapshot::decode(&info, &flow)
+            .with_context(|| format!("decode the registers of K24 unit {unit}"))?;
+        Ok((snapshot, received))
     }
 
     pub async fn read_probe_temperature(&mut self, unit: u8) -> Result<f64> {
+        Ok(self.read_probe_snapshot(unit).await?.temperature_c)
+    }
+
+    pub async fn read_probe_snapshot(&mut self, unit: u8) -> Result<sbwr::Snapshot> {
         let registers = self.read_range(unit, sbwr::REGISTERS).await?;
-        let snapshot = sbwr::Snapshot::decode(&registers)
-            .with_context(|| format!("decode SBWR probe unit {unit}"))?;
-        Ok(snapshot.temperature_c)
+        sbwr::Snapshot::decode(&registers).with_context(|| format!("decode SBWR probe unit {unit}"))
     }
 
     pub async fn read_valve(&mut self, unit: u8) -> Result<a20::Status> {

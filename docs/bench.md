@@ -339,3 +339,32 @@ plestev --config ./config.toml calibrate --live --branch shower-cold \
 
 With the volume windows and the finer closing pass, the eighth run took
 483 s and the ninth 443 s, against the sixth's 332 s.
+
+## Mixing experiments
+
+`mix` runs a scripted plan on both valves of a configured mixing outlet and
+records valve feedback, both K24 meters, and the mixed-water probe on one
+timeline. Rehearse the same plan in simulation first:
+
+```sh
+plestev --config ./config.toml mix --outlet shower \
+    --plan docs/mixing/plans/streams.toml --simulate
+```
+
+Read [the mixing protocol](mixing/README.md) before a live run. Hot water can
+reach about 60 °C. Use an attended, safe drain, stay by the independent
+upstream shutoff, and keep people clear of hot discharge. Check both branches
+read-only immediately before each run. The command has a no-write preflight
+and closes both valves on interruption or an abort, but it cannot guarantee
+closure after a communication or process failure. If closure is unverified,
+isolate the supply manually. Live runs need explicit operator approval each
+time.
+
+The first plan is
+[`streams.toml`](mixing/plans/streams.toml). It estimates the effective inlet
+temperatures at the probe and the first transport and thermal response. Only
+then adjust and run [`grid.toml`](mixing/plans/grid.toml),
+[`dynamics.toml`](mixing/plans/dynamics.toml) and
+[`fronts.toml`](mixing/plans/fronts.toml). Traces go to
+`docs/mixing/runs/` and are kept local. The simulator still uses an ideal mix
+and fixed lag; update it only from analyzed bench data.

@@ -5,10 +5,10 @@ matters and what it is waiting for.
 
 ## Bench and calibration
 
-- **Mixing experiments and probe model.** Prepare and run scripted hot/cold
-  valve experiments to measure mixing, transport delay and probe response.
-  Update the [SBWR probe model](sbwr/README.md) and simulator from the recorded
-  data. Runner and plans come first; live runs are pending supervised approval.
+- **Mixing experiments and probe model.** Run the [rehearsed mixing plans](mixing/README.md)
+  on the wet bench to measure mixing, transport delay and probe response.
+  Start with the supervised `streams` run after operator approval. Update
+  the [SBWR probe model](sbwr/README.md) and simulator from the recorded data.
 - **Wet calibration.** Check whether the [valve 71 flow bump](a20/README.md#valve-71-flow-bump)
   repeats with longer holds near 58–63 % in both directions, against a
   reference hold above 70 %. Valve 70 scattered in the same range while

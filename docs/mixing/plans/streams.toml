@@ -1,0 +1,29 @@
+[[step]]
+label = "standing rest"
+hot = 0
+cold = 0
+hold_s = 20
+
+[[step]]
+label = "cold stream"
+hot = 0
+cold = 25
+hold_s = 45
+
+[[step]]
+label = "hot warm-up"
+hot = 30
+cold = 0
+hold_s = 90
+
+[[step]]
+label = "cold repeat"
+hot = 0
+cold = 25
+hold_s = 45
+
+[[step]]
+label = "final standing rest"
+hot = 0
+cold = 0
+hold_s = 30

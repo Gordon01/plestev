@@ -21,6 +21,8 @@ calibration path is relative to the configuration file.
   behaviour.
 - [SBWR temperature probe](sbwr/README.md): its protocol sheet, the bench
   probe's actual register map, which differs from it, and Plestev's model.
+- [Mixing experiments](mixing/README.md): scripted two-valve runs and probe
+  response measurements for the shower outlet.
 - [Pressure transmitter protocol reference](pressure/Pressure-level-sensor.pdf):
   a protocol document only; a matching installed model has not been identified.
 

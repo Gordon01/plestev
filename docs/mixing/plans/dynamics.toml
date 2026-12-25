@@ -1,0 +1,59 @@
+[[step]]
+label = "low reference"
+hot = 24
+cold = 22
+hold_s = 25
+
+[[step]]
+label = "low hot-biased"
+hot = 27
+cold = 19
+hold_s = 25
+
+[[step]]
+label = "low cold-biased"
+hot = 22
+cold = 24
+hold_s = 25
+
+[[step]]
+label = "low reference repeat"
+hot = 24
+cold = 22
+hold_s = 25
+
+[[step]]
+label = "high reference"
+hot = 26
+cold = 25
+hold_s = 25
+
+[[step]]
+label = "high hot-biased"
+hot = 29
+cold = 22
+hold_s = 25
+
+[[step]]
+label = "high cold-biased"
+hot = 24
+cold = 27
+hold_s = 25
+
+[[step]]
+label = "high reference repeat"
+hot = 26
+cold = 25
+hold_s = 25
+
+[[step]]
+label = "proportional flow down"
+hot = 23
+cold = 20
+hold_s = 25
+
+[[step]]
+label = "proportional flow up"
+hot = 26
+cold = 25
+hold_s = 25

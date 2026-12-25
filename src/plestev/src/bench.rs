@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod calibrate;
+mod mix;
 
 /// Reads of one device in a row that may go unanswered. The bench valve left at most one at a
 /// time, as its controller restarted, and meter 50 left one. More point to a dead device or
@@ -88,6 +89,8 @@ pub enum Command {
     Valve(ValveCommand),
     /// Measure opening and closing curves for one valve and its branch meter.
     Calibrate(calibrate::Args),
+    /// Drive both valves of a mixing outlet through a recorded experiment plan.
+    Mix(mix::Args),
     /// Find, show and set up serial gateways through their management interfaces.
     #[command(subcommand)]
     Gateway(gateway::Command),
@@ -220,6 +223,10 @@ impl Buses {
 
     pub fn meter(&mut self) -> &mut Bus {
         self.meter.as_mut().unwrap_or(&mut self.valve)
+    }
+
+    fn separate(&mut self) -> Option<(&mut Bus, &mut Bus)> {
+        self.meter.as_mut().map(|meter| (&mut self.valve, meter))
     }
 
     /// Drops every connection, so that the next request on each bus reconnects.
@@ -885,6 +892,7 @@ pub async fn run(command: Command, config: Option<&Path>) -> Result<()> {
             .await
         }
         Command::Calibrate(args) => calibrate::run(args, config).await,
+        Command::Mix(args) => mix::run(args, config).await,
         Command::Gateway(command) => gateway::run(command).await,
     }
 }

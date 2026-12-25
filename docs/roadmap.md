@@ -5,10 +5,6 @@ matters and what it is waiting for.
 
 ## Bench and calibration
 
-- **Mixing experiments and probe model.** Run the [rehearsed mixing plans](mixing/README.md)
-  on the wet bench to measure mixing, transport delay and probe response.
-  Start with the supervised `streams` run after operator approval. Update
-  the [SBWR probe model](sbwr/README.md) and simulator from the recorded data.
 - **Wet calibration.** Check whether the [valve 71 flow bump](a20/README.md#valve-71-flow-bump)
   repeats with longer holds near 58–63 % in both directions, against a
   reference hold above 70 %. Valve 70 scattered in the same range while
@@ -16,7 +12,8 @@ matters and what it is waiting for.
   volume before treating the bump as a valve characteristic.
 - **Valve restarts.** Both valves' controllers
   [restart](a20/README.md#restarts) at most double reversals while plumbed,
-  and neither did off the plumbing. Isolating the meters behind the
+  and neither did off the plumbing. With water flowing, they also restarted
+  at a third of moves that did not reverse. Isolating the meters behind the
   [isolated hub](e810/README.md) did not help. Find the path through the
   pipework, for example by isolating a valve's body from the pipes or
   measuring between the pipes and the valves' supply ground.
@@ -29,8 +26,11 @@ matters and what it is waiting for.
 
 - **Inlet sensor inventory.** Identify the hot and cold inlet pressure and
   temperature probes. Confirm their models, interfaces and measurement scales
-  before replacing the nominal `[supply]` values in the
-  [installation config](../config.toml) with sensor references.
+  before replacing the `[supply]` values in the
+  [installation config](../config.toml) with sensor references. Those values
+  were [measured at the mixed-water probe](mixing/README.md#results), but the
+  hot supply varied between 50.5 and 53.3 °C from run to run and crept up
+  during a hold, which a fixed value cannot follow.
 - **Bus timing.** Use an oscilloscope or bus sniffer to find why the
   [DR134 in simple mode](dr134/README.md#dry-bench-multi-unit-timing)
   lost replies when switching from probe 30 to meter 50 or 51 (multi-host

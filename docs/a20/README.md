@@ -209,6 +209,16 @@ unanswered. Isolating the meters did not help, and valve 70, clean in 106
 dry moves before it was plumbed, now restarts like valve 71. The plumbing
 itself, rather than the meters' bus, is now the suspect.
 
+On 25 December 2026, the four [mixing runs](../mixing/README.md#results)
+moved both valves with water flowing through them. The controllers restarted
+at 27 of 58 moves: 18 of 31 that reversed the last commanded move and 9 of
+27 that continued it. Earlier, with the water shut, moves that continued
+restarted almost never. These counts follow commanded directions only, since
+a restart can leave the controller and drive disagreeing. Each restart showed
+1.5–3.3 s after the step began, with reads about 1.4 s apart. Valve 70 always
+took its target at the first re-send. Valve 71 lost it again at 8 moves and
+needed two or three re-sends.
+
 ### Valve 70
 
 Unit 70 is a new DN20 valve for the hot branch with meter 50. These tests

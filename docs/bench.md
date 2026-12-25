@@ -360,11 +360,11 @@ closure after a communication or process failure. If closure is unverified,
 isolate the supply manually. Live runs need explicit operator approval each
 time.
 
-The first plan is
-[`streams.toml`](mixing/plans/streams.toml). It estimates the effective inlet
-temperatures at the probe and the first transport and thermal response. Only
-then adjust and run [`grid.toml`](mixing/plans/grid.toml),
+The plans are [`streams.toml`](mixing/plans/streams.toml) for the supply
+temperatures at the probe and the transport and probe response, then
+[`grid.toml`](mixing/plans/grid.toml),
 [`dynamics.toml`](mixing/plans/dynamics.toml) and
 [`fronts.toml`](mixing/plans/fronts.toml). Traces go to
-`docs/mixing/runs/` and are kept local. The simulator still uses an ideal mix
-and fixed lag; update it only from analyzed bench data.
+`docs/mixing/runs/` and are kept local. The simulator's mixing and probe
+response follow the [measured results](mixing/README.md#results); refit them
+only from analysed bench data.

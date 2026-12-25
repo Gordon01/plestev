@@ -2,76 +2,76 @@
 label = "low cold"
 hot = 0
 cold = 20
-hold_s = 20
+hold_s = 45
 
 [[step]]
 label = "low mix rising"
 hot = 20
 cold = 20
-hold_s = 25
+hold_s = 45
 
 [[step]]
 label = "mid cold"
 hot = 0
 cold = 22
-hold_s = 20
+hold_s = 45
 
 [[step]]
 label = "mid mix rising"
 hot = 24
 cold = 22
-hold_s = 25
+hold_s = 45
 
 [[step]]
 label = "high mix rising"
 hot = 27
 cold = 24
-hold_s = 25
+hold_s = 45
 
 [[step]]
 label = "upper turnaround"
 hot = 29
 cold = 26
-hold_s = 20
+hold_s = 45
 
 [[step]]
 label = "high mix falling"
 hot = 27
 cold = 24
-hold_s = 25
+hold_s = 45
 
 [[step]]
 label = "mid mix falling"
 hot = 24
 cold = 22
-hold_s = 25
+hold_s = 45
 
 [[step]]
 label = "low mix falling"
 hot = 20
 cold = 20
-hold_s = 25
+hold_s = 45
 
 [[step]]
 label = "mid mix rising repeat"
 hot = 24
 cold = 22
-hold_s = 25
+hold_s = 45
 
 [[step]]
 label = "mid hot alone"
 hot = 24
 cold = 0
-hold_s = 25
+hold_s = 45
 
 [[step]]
 label = "high hot alone"
 hot = 27
 cold = 0
-hold_s = 25
+hold_s = 45
 
 [[step]]
 label = "high cold alone"
 hot = 0
 cold = 24
-hold_s = 25
+hold_s = 45

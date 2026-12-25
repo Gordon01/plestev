@@ -7,11 +7,11 @@ characterize the installation, not to calibrate or control the physical
 system.
 
 Run the plans in order. `streams` estimates the supply temperatures at the
-probe and the transport/thermal response. Use those estimates to choose hold
-times for `grid`, `dynamics` and `fronts`; a later step should hold for at
-least three fitted probe time constants plus the estimated pipe-volume delay.
-The checked-in durations are starting points, not experimentally validated
-settling times.
+probe and the transport and probe response. A step should hold for the
+valve's travel, the pipe-volume delay and at least three probe time
+constants. The checked-in plans hold flowing steps for 45 s, which covers
+about 6 s of travel, under 3 s of delay and three of the measured 11 s probe
+time constants.
 
 ```sh
 plestev --config ./config.toml mix --outlet shower \
@@ -87,24 +87,42 @@ compare repeated steps. Mark target re-sends when fitting transients.
 - [`fronts.toml`](plans/fronts.toml): hot/cold starts after long and short
   rests to expose pipe water and standing-water drift.
 
-The simulator currently provides an ideal flow-weighted mix with a fixed
-probe lag. It is not a prediction of the physical response. Replace that
-model only after analyzing measured runs; keep raw traces and document the
-fitted parameters with their provenance.
+## Results
 
-## Analysis after the first live run
+On 25 December 2026 the four plans ran live on the shower, one after
+another, and each closed with stopped flow verified. They gave 1,224
+probe samples. With the meters and probe on one bus and the valves on the
+other, a sample took about 1.4 s rather than the planned 500 ms.
 
-- Use the single-stream plateaus to estimate the effective hot and cold
-  temperatures. Note any hot tap warm-up before using its plateau as a
-  reference for a mixed step.
-- Compare mixed plateaus against the flow-weighted prediction. For valve
-  coupling, compare each branch's measured flow at similar feedback with
-  and without the other stream running.
-- Use starts after a rest to estimate the volume delivered before the first
-  sustained temperature change, then fit the response after arrival.
-  Compare starts at different flows and rest durations before attributing
-  the response to pipe transport or to the probe itself.
-- Compare the two changing raw registers with the Pt1000 hypothesis. The
-  dry observations suggest truncated resistance in `0x0007` and resistance
-  multiplied by 4.923 and rounded in `0x0009`; wet measurements are needed
-  to test that across the operating range.
+- **Mixing.** Settled temperatures follow the flow-weighted mix of the two
+  measured flows within about 1 °C. The rest comes from steps that had not
+  settled. At the probe, cold water was 19.0–19.6 °C and hot water
+  50.5–53.3 °C, varying from run to run. During the 90 s hot hold in
+  `streams`, the hot supply was still creeping up by about 1 °C per minute.
+- **Transport.** The mixed water reaches the probe after about 0.12 L has
+  passed the meters, 1–3 s at the bench's flows.
+- **Probe response.** The probe follows the water as a first-order lag with
+  a time constant of about 11 s. Steps of 19 °C or more gave 10–14 s at
+  2.7–7.5 L/min, and mixed steps gave 9–12 s at up to 12 L/min. The lag does
+  not depend on flow, so it belongs to the probe, not the pipe.
+- **Standing water.** Once flow stops, the water at the probe drifts
+  towards room temperature, 22.9 °C after an idle night, with a time
+  constant of 600–720 s.
+- **Model fit.** Mixing, the dead volume and the probe lag together
+  reproduce each run within 0.3–1.1 °C RMS, given that run's supply
+  temperatures.
+- **Valve hysteresis.** The same opening passes more water after closing to
+  it than after opening to it. Hot at 24 % gave 2.6 L/min rising and
+  3.5 L/min falling; cold at 22 % gave 5.3 and 6.3 L/min.
+- **Probe registers.** `0x0007` and `0x0009` are the Pt1000 element's
+  resistance; see the [SBWR notes](../sbwr/README.md#registers).
+- **Restarts.** The valve controllers restarted at about half of all moves,
+  including moves that did not reverse; see the
+  [A20 notes](../a20/README.md#restarts).
+
+The simulator's mixing outlets follow this model: the flow-weighted mix
+travels as a plug through 0.12 L, cools towards 22.9 °C with a 660 s time
+constant while it stands, and the probe lags it by 11 s. The supply
+temperatures come from the installation config's `[supply]`, which now holds
+the measured 52 °C and 19.5 °C at the probe until inlet sensors are fitted.
+The fit does not capture the slow drift of the supplies themselves.

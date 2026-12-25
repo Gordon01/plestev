@@ -2,13 +2,13 @@
 label = "long cold rest"
 hot = 0
 cold = 0
-hold_s = 45
+hold_s = 120
 
 [[step]]
 label = "cold after long rest"
 hot = 0
 cold = 25
-hold_s = 35
+hold_s = 45
 
 [[step]]
 label = "short warm rest"
@@ -20,19 +20,19 @@ hold_s = 15
 label = "hot after short rest"
 hot = 25
 cold = 0
-hold_s = 35
+hold_s = 45
 
 [[step]]
 label = "long warm rest"
 hot = 0
 cold = 0
-hold_s = 45
+hold_s = 120
 
 [[step]]
 label = "hot after long rest"
 hot = 25
 cold = 0
-hold_s = 35
+hold_s = 45
 
 [[step]]
 label = "short cold rest"
@@ -44,4 +44,4 @@ hold_s = 15
 label = "cold after short rest"
 hot = 0
 cold = 25
-hold_s = 35
+hold_s = 45

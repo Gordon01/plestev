@@ -54,6 +54,12 @@ branch and expose flow controls without temperature controls. With shared
 capacity constrained, outlets continue at reduced flow while Plestev
 prioritizes temperature and reports flow shortfall.
 
+**Best effort, within verified limits.** Prefer a small deviation from the
+requested temperature or flow to needless interruption. Report what is
+unverified when a sensor fails, and preserve the protections needed to keep
+serving water. The [meterless mixing experiment](docs/mixing/README.md#meterless-mixing-experiment)
+shows why a working temperature probe alone does not replace cold-flow proof.
+
 The sample settings are **simulation design choices, not certified safety
 limits**. The hand-faucet flow cap uses the basin-tap efficiency value from the
 [original EU Ecolabel criteria](https://www.legislation.gov.uk/eudn/2013/250/annex/adopted).

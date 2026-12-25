@@ -126,3 +126,23 @@ constant while it stands, and the probe lags it by 11 s. The supply
 temperatures come from the installation config's `[supply]`, which now holds
 the measured 52 °C and 19.5 °C at the probe until inlet sensors are fitted.
 The fit does not capture the slow drift of the supplies themselves.
+
+## Meterless mixing experiment
+
+This simulation test uses the configured valve curves to estimate flow and
+reads only the mixed-water probe for feedback. It first settles near the
+38 °C target, then forces the simulated cold valve closed without informing
+the feedback calculation. The test separately observes the model water
+temperature at the probe, after transport through the pipe but before the
+probe response lag. That temperature is diagnostic only.
+
+```sh
+nix develop -c cargo test -p plestev --lib \
+    simulation::meterless_mixing_experiment_exposes_probe_lag_after_cold_loss -- --exact --nocapture
+```
+
+In the configured shower simulation, the water crossed the 42 °C trip
+threshold about 2.7 s after cold closure was commanded. The probe crossed
+about 3.6 s later, by which time the modeled water had reached 52 °C.
+These are simulation results, not physical timing guarantees. The experiment
+does not change the service's cold-flow checks or enable meterless operation.

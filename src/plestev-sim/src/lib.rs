@@ -602,6 +602,22 @@ impl Simulator {
         &self.addresses
     }
 
+    /// Model water temperature at a probe, before the probe's response lag.
+    ///
+    /// This is simulation diagnostics, not a sensor reading.
+    pub fn modeled_water_at_probe_c(&self, gateway: &str, unit: u8) -> Result<f64> {
+        let plant = self.state.lock().expect("simulated plant mutex poisoned");
+        let probe = plant
+            .gateways
+            .iter()
+            .find(|item| item.id == gateway)
+            .and_then(|item| item.devices.get(&unit));
+        let Some(&DeviceRef::Probe(index)) = probe else {
+            bail!("the simulator has no probe {gateway}:{unit}");
+        };
+        Ok(plant.probes[index].water.water_temperature_c())
+    }
+
     pub fn restart_valve_on_reversals(&self, gateway: &str, unit: u8, reversals: u8) -> Result<()> {
         self.state
             .lock()

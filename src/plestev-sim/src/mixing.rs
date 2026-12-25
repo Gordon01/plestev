@@ -44,6 +44,10 @@ impl MixedWater {
         }
     }
 
+    pub(crate) fn water_temperature_c(&self) -> f64 {
+        self.water_c
+    }
+
     /// Advances by `seconds` of the given hot and cold flows and returns the probe reading.
     pub(crate) fn step(
         &mut self,

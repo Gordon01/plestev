@@ -13,7 +13,7 @@ const HEADER: &str = concat!(
     "cold_flow_lpm,cold_total_l,cold_measured_l,cold_clock,cold_meter_s,",
     "probe_temperature_c,probe_r7,probe_r9,probe_s,probe_changed_registers,detail,",
     "outlet,clean_target,clean_feedback,clean_error,clean_flow_lpm,clean_total_l,",
-    "clean_measured_l,clean_clock,clean_meter_s"
+    "clean_measured_l,clean_clock,clean_meter_s,command_received_s"
 );
 
 pub struct Trace<W = File> {
@@ -27,7 +27,10 @@ pub enum Event {
     PreflightPassed,
     PreflightFailed,
     StepStart,
+    CommandReceived,
     Command,
+    CommandRejected,
+    CommandSuperseded,
     TargetWritten,
     TargetResent,
     ProbeRegisterChange,
@@ -55,7 +58,10 @@ impl Event {
             Self::PreflightPassed => "preflight_passed",
             Self::PreflightFailed => "preflight_failed",
             Self::StepStart => "step_start",
+            Self::CommandReceived => "command_received",
             Self::Command => "command",
+            Self::CommandRejected => "command_rejected",
+            Self::CommandSuperseded => "command_superseded",
             Self::TargetWritten => "target_written",
             Self::TargetResent => "target_resent",
             Self::ProbeRegisterChange => "probe_register_change",
@@ -102,6 +108,19 @@ impl<W: Write> Trace<W> {
         let mut row = self.row(outlet, step);
         row[1] = event.name().to_owned();
         row[26] = detail.to_owned();
+        self.write(row)
+    }
+
+    pub fn command_received(
+        &mut self,
+        outlet: &str,
+        command: &str,
+        received_at: Instant,
+    ) -> Result<()> {
+        let mut row = self.row(outlet, "");
+        row[1] = Event::CommandReceived.name().to_owned();
+        row[26] = command.to_owned();
+        row[36] = self.elapsed(received_at);
         self.write(row)
     }
 
@@ -159,7 +178,7 @@ impl<W: Write> Trace<W> {
         )
     }
 
-    fn row(&self, outlet: &str, step: &str) -> [String; 36] {
+    fn row(&self, outlet: &str, step: &str) -> [String; 37] {
         let mut row = std::array::from_fn(|_| String::new());
         row[0] = self.elapsed(Instant::now());
         row[2] = step.to_owned();
@@ -167,7 +186,7 @@ impl<W: Write> Trace<W> {
         row
     }
 
-    fn write(&mut self, row: [String; 36]) -> Result<()> {
+    fn write(&mut self, row: [String; 37]) -> Result<()> {
         for (index, field) in row.iter().enumerate() {
             if index > 0 {
                 self.writer.write_all(b",")?;
@@ -194,4 +213,29 @@ fn meter(fields: &mut [String], snapshot: k24::Snapshot) {
     fields[1] = format!("{:.3}", snapshot.total_liters);
     fields[2] = format!("{:.3}", snapshot.measured_liters);
     fields[3] = snapshot.timestamp.to_string();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_mqtt_arrival_separately_from_trace_processing_time() {
+        let mut output = Vec::new();
+        {
+            let mut trace = Trace::new(&mut output).unwrap();
+            trace
+                .command_received("shower", "SetFlow(0)", Instant::now())
+                .unwrap();
+        }
+
+        let output = String::from_utf8(output).unwrap();
+        let mut lines = output.lines();
+        let header = lines.next().unwrap().split(',').collect::<Vec<_>>();
+        let command = lines.next().unwrap().split(',').collect::<Vec<_>>();
+        assert_eq!(header.len(), 37);
+        assert_eq!(header[36], "command_received_s");
+        assert_eq!(command[1], "command_received");
+        assert!(command[36].parse::<f64>().unwrap() >= 0.0);
+    }
 }

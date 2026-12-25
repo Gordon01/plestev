@@ -43,6 +43,45 @@ impl MqttCommand {
             | Self::Reset(index) => index,
         }
     }
+
+    fn setpoint_key(&self) -> Option<(usize, Setpoint)> {
+        match *self {
+            Self::SetTemperature(index, _) => Some((index, Setpoint::Temperature)),
+            Self::SetFlow(index, _) => Some((index, Setpoint::Flow)),
+            Self::Start(_) | Self::Stop(_) | Self::Reset(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum Setpoint {
+    Temperature,
+    Flow,
+}
+
+pub fn coalesce_setpoints(
+    commands: Vec<MqttCommand>,
+) -> (Vec<MqttCommand>, Vec<(MqttCommand, MqttCommand)>) {
+    let latest = commands
+        .iter()
+        .enumerate()
+        .filter_map(|(index, command)| command.setpoint_key().map(|key| (key, index)))
+        .collect::<HashMap<_, _>>();
+    let replacements = latest
+        .iter()
+        .map(|(&key, &index)| (key, commands[index].clone()))
+        .collect::<HashMap<_, _>>();
+    let mut kept = Vec::with_capacity(commands.len());
+    let mut superseded = Vec::new();
+    for (index, command) in commands.into_iter().enumerate() {
+        match command.setpoint_key() {
+            Some(key) if latest[&key] != index => {
+                superseded.push((command, replacements[&key].clone()));
+            }
+            _ => kept.push(command),
+        }
+    }
+    (kept, superseded)
 }
 
 #[derive(Clone, Copy)]
@@ -55,7 +94,7 @@ enum Route {
 
 pub struct MqttBridge {
     client: AsyncClient,
-    events: mpsc::Receiver<Result<Event, ConnectionError>>,
+    events: mpsc::Receiver<ReceivedEvent>,
     subscriptions: Vec<String>,
     routes: HashMap<String, Route>,
     base_topic: String,
@@ -64,6 +103,11 @@ pub struct MqttBridge {
     allow_retained_presence: bool,
     connected: bool,
     ha_online: bool,
+}
+
+pub struct ReceivedEvent {
+    pub received_at: time::Instant,
+    pub event: Result<Event, ConnectionError>,
 }
 
 impl MqttBridge {
@@ -134,8 +178,12 @@ impl MqttBridge {
         }
     }
 
-    pub async fn recv(&mut self) -> Option<Result<Event, ConnectionError>> {
-        self.events.recv().await
+    pub async fn recv_batch(&mut self) -> Option<Vec<ReceivedEvent>> {
+        let mut batch = vec![self.events.recv().await?];
+        while let Ok(event) = self.events.try_recv() {
+            batch.push(event);
+        }
+        Some(batch)
     }
 
     pub fn is_ha_online(&self) -> bool {
@@ -658,12 +706,10 @@ fn home_assistant_state(state: &OutletState) -> &'static str {
     }
 }
 
-async fn run_event_loop(
-    mut eventloop: EventLoop,
-    sender: mpsc::Sender<Result<Event, ConnectionError>>,
-) {
+async fn run_event_loop(mut eventloop: EventLoop, sender: mpsc::Sender<ReceivedEvent>) {
     loop {
         let event = eventloop.poll().await;
+        let received_at = time::Instant::now();
         let failed = event.is_err();
         // Outgoing packets and acks are not acted on; forwarding them lets a slow control
         // cycle fill this channel, which stalls the event loop and the publish queue.
@@ -673,7 +719,11 @@ async fn run_event_loop(
         ) {
             continue;
         }
-        if sender.send(event).await.is_err() {
+        if sender
+            .send(ReceivedEvent { received_at, event })
+            .await
+            .is_err()
+        {
             break;
         }
         if failed {
@@ -884,6 +934,46 @@ mod tests {
                     false
                 ))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn coalesces_only_older_setpoints_and_preserves_command_order() {
+        let commands = [
+            MqttCommand::SetFlow(0, 5.0),
+            MqttCommand::Start(0),
+            MqttCommand::SetTemperature(0, 37.0),
+            MqttCommand::SetFlow(0, 4.0),
+            MqttCommand::Stop(0),
+            MqttCommand::SetTemperature(0, 36.0),
+            MqttCommand::SetFlow(1, 3.0),
+            MqttCommand::SetFlow(0, 3.0),
+        ]
+        .into_iter()
+        .collect();
+
+        let (kept, superseded) = coalesce_setpoints(commands);
+
+        assert_eq!(
+            kept.into_iter().collect::<Vec<_>>(),
+            [
+                MqttCommand::Start(0),
+                MqttCommand::Stop(0),
+                MqttCommand::SetTemperature(0, 36.0),
+                MqttCommand::SetFlow(1, 3.0),
+                MqttCommand::SetFlow(0, 3.0),
+            ]
+        );
+        assert_eq!(
+            superseded.into_iter().collect::<Vec<_>>(),
+            [
+                (MqttCommand::SetFlow(0, 5.0), MqttCommand::SetFlow(0, 3.0)),
+                (
+                    MqttCommand::SetTemperature(0, 37.0),
+                    MqttCommand::SetTemperature(0, 36.0)
+                ),
+                (MqttCommand::SetFlow(0, 4.0), MqttCommand::SetFlow(0, 3.0)),
+            ]
         );
     }
 

@@ -14,7 +14,7 @@ use plestev::{
     controller::{OutletController, OutletState, validate_fault_store},
     installation::Mode,
     modbus::ModbusAdapter,
-    mqtt::{MqttBridge, MqttCommand},
+    mqtt::{MqttBridge, MqttCommand, ReceivedEvent, coalesce_setpoints},
     runner::OutletRunner,
     trace::{Event as TraceEvent, Trace},
 };
@@ -151,74 +151,20 @@ async fn run(
                     warn!(error = format_args!("{error:#}"), "could not queue Home Assistant telemetry; local control continues");
                 }
             }
-            event = mqtt.recv() => {
-                let Some(event) = event else {
+            events = mqtt.recv_batch() => {
+                let Some(events) = events else {
                     bail!("MQTT event loop stopped");
                 };
-                match event {
-                    Err(error) => {
-                        mqtt.on_disconnected();
-                        warn!(%error, "MQTT connection unavailable; local control continues");
-                    }
-                    Ok(Event::Incoming(Packet::ConnAck(_))) => {
-                        if let Err(error) = mqtt.on_connected(&config) {
-                            warn!(error = format_args!("{error:#}"), "MQTT connection setup incomplete");
-                        } else {
-                            info!("connected to MQTT broker and published discovery");
-                            if let Err(error) = mqtt.publish_state(
-                                runner.controllers(),
-                                Some(runner.samples()),
-                            ) {
-                                warn!(error = format_args!("{error:#}"), "could not publish initial Home Assistant state");
-                            }
-                        }
-                    }
-                    Ok(Event::Incoming(Packet::Publish(publish))) => {
-                        let topic = String::from_utf8_lossy(&publish.topic);
-                        let was_online = mqtt.is_ha_online();
-                        match mqtt.handle_publish(&publish) {
-                            Ok(Some(command)) => {
-                                if let Err(error) = apply_command(
-                                    &command,
-                                    mqtt.is_ha_online(),
-                                    &mut runner,
-                                ) {
-                                    warn!(error = format_args!("{error:#}"), "Home Assistant command rejected");
-                                } else {
-                                    let index = command.outlet();
-                                    let controller = &runner.controllers()[index];
-                                    let accepted_state = controller.state_name();
-                                    publish_control_state(&mqtt, controller);
-                                    if let Some(trace) = &mut trace {
-                                        trace.event(&controller.config().id, "", TraceEvent::Command, &format!("{command:?}"))?;
-                                    }
-                                    runner.react(index, trace.as_mut()).await?;
-                                    let controller = &runner.controllers()[index];
-                                    if controller.state_name() != accepted_state {
-                                        publish_control_state(&mqtt, controller);
-                                    }
-                                    persist_faults_if_changed(
-                                        &state_path,
-                                            runner.controllers(),
-                                            &mut persisted_faults,
-                                    )?;
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(error) => warn!(error = format_args!("{error:#}"), topic = %topic, "invalid MQTT command"),
-                        }
-                        if was_online != mqtt.is_ha_online() {
-                            info!(online = mqtt.is_ha_online(), "Home Assistant MQTT presence changed");
-                            if let Err(error) = mqtt.publish_state(
-                                runner.controllers(),
-                                Some(runner.samples()),
-                            ) {
-                                warn!(error = format_args!("{error:#}"), "could not publish MQTT presence update");
-                            }
-                        }
-                    }
-                    Ok(_) => {}
-                }
+                handle_mqtt_events(
+                    events,
+                    &config,
+                    &mut mqtt,
+                    &mut runner,
+                    &mut trace,
+                    &state_path,
+                    &mut persisted_faults,
+                )
+                .await?;
             }
         }
     }
@@ -233,6 +179,140 @@ async fn run(
         }
         (result, saved) => result.and(saved),
     }
+}
+
+async fn handle_mqtt_events(
+    events: Vec<ReceivedEvent>,
+    config: &ServiceConfig,
+    mqtt: &mut MqttBridge,
+    runner: &mut OutletRunner,
+    trace: &mut Option<Trace>,
+    state_path: &Path,
+    persisted_faults: &mut HashMap<String, String>,
+) -> Result<()> {
+    let mut commands = Vec::new();
+    for received in events {
+        match received.event {
+            Err(error) => {
+                mqtt.on_disconnected();
+                warn!(%error, "MQTT connection unavailable; local control continues");
+            }
+            Ok(Event::Incoming(Packet::ConnAck(_))) => {
+                if let Err(error) = mqtt.on_connected(config) {
+                    warn!(
+                        error = format_args!("{error:#}"),
+                        "MQTT connection setup incomplete"
+                    );
+                } else {
+                    info!("connected to MQTT broker and published discovery");
+                    if let Err(error) =
+                        mqtt.publish_state(runner.controllers(), Some(runner.samples()))
+                    {
+                        warn!(
+                            error = format_args!("{error:#}"),
+                            "could not publish initial Home Assistant state"
+                        );
+                    }
+                }
+            }
+            Ok(Event::Incoming(Packet::Publish(publish))) => {
+                let topic = String::from_utf8_lossy(&publish.topic);
+                let was_online = mqtt.is_ha_online();
+                match mqtt.handle_publish(&publish) {
+                    Ok(Some(command)) => {
+                        let index = command.outlet();
+                        if let Some(trace) = trace {
+                            trace.command_received(
+                                &runner.controllers()[index].config().id,
+                                &format!("{command:?}"),
+                                received.received_at,
+                            )?;
+                        }
+                        commands.push(command);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        warn!(error = format_args!("{error:#}"), topic = %topic, "invalid MQTT command")
+                    }
+                }
+                if was_online != mqtt.is_ha_online() {
+                    info!(
+                        online = mqtt.is_ha_online(),
+                        "Home Assistant MQTT presence changed"
+                    );
+                    if let Err(error) =
+                        mqtt.publish_state(runner.controllers(), Some(runner.samples()))
+                    {
+                        warn!(
+                            error = format_args!("{error:#}"),
+                            "could not publish MQTT presence update"
+                        );
+                    }
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+
+    let (commands, superseded) = coalesce_setpoints(commands);
+    for (old, replacement) in superseded {
+        if let Some(trace) = trace {
+            let outlet = &runner.controllers()[old.outlet()].config().id;
+            trace.event(
+                outlet,
+                "",
+                TraceEvent::CommandSuperseded,
+                &format!("{old:?}; replaced_by={replacement:?}"),
+            )?;
+        }
+    }
+
+    let mut changed_outlets = Vec::new();
+    for command in commands {
+        let index = command.outlet();
+        match apply_command(&command, mqtt.is_ha_online(), runner) {
+            Ok(()) => {
+                if !changed_outlets.contains(&index) {
+                    changed_outlets.push(index);
+                }
+                if let Some(trace) = trace {
+                    trace.event(
+                        &runner.controllers()[index].config().id,
+                        "",
+                        TraceEvent::Command,
+                        &format!("{command:?}"),
+                    )?;
+                }
+            }
+            Err(error) => {
+                warn!(
+                    error = format_args!("{error:#}"),
+                    "Home Assistant command rejected"
+                );
+                if let Some(trace) = trace {
+                    trace.event(
+                        &runner.controllers()[index].config().id,
+                        "",
+                        TraceEvent::CommandRejected,
+                        &format!("{command:?}; error={error:#}"),
+                    )?;
+                }
+            }
+        }
+    }
+
+    for index in changed_outlets {
+        let controller = &runner.controllers()[index];
+        let accepted_state = controller.state_name();
+        publish_control_state(mqtt, controller);
+        runner.react(index, trace.as_mut()).await?;
+        let controller = &runner.controllers()[index];
+        if controller.state_name() != accepted_state {
+            publish_control_state(mqtt, controller);
+        }
+    }
+    persist_faults_if_changed(state_path, runner.controllers(), persisted_faults)?;
+    Ok(())
 }
 
 fn publish_control_state(mqtt: &MqttBridge, controller: &OutletController) {

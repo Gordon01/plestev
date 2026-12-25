@@ -159,9 +159,13 @@ nix develop -c cargo run --locked -p plestev -- \
 ```
 
 Pass `--trace <new-file.csv>` to collect timed outlet samples, command and retry
-events, trips, and shutdown results in the same CSV format as `mix`. If a trace
-write fails, the runner stops and sends emergency zero targets. Drop
-`--simulate` to control the bench hardware.
+events, trips, and shutdown results in the same CSV format as `mix`.
+`command_received_s` records when the MQTT event loop received a decoded command;
+`elapsed_s` on that row records when the service handled it. `command_superseded`
+marks a pending setpoint replaced by a newer setpoint of the same type for the
+same outlet. A Modbus transaction already in flight is not cancelled. If a trace
+write fails, the runner stops and sends emergency zero targets. Drop `--simulate`
+to control the bench hardware.
 
 Or in VS Code, install CodeLLDB, open the workspace with Cargo from
 `nix develop` on `PATH` (for example, run `code .` from that shell), and

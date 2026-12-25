@@ -267,6 +267,38 @@ the trace. The trace does not measure click-to-MQTT or MQTT-to-render latency,
 so it cannot apportion the UI delay. The existing cold-flow proof remains
 unchanged. At shutdown the trace recorded `closed_verified`.
 
+### Setpoint responsiveness from the live trace
+
+The second local trace, `target/shower-live-20261225-230249.csv` (not retained
+in the repository), ran for 433 s and recorded 87 commands. Successful sample
+rows were 0.694 s apart at the median (p90 0.807 s, maximum 4.022 s), with 11
+failed reads. Among commands that caused target writes, Start reached its first
+write acknowledgement in 32 ms; temperature/flow changes took a median 0.28 s
+(p90 0.48 s, maximum 0.50 s). These are service-side timings, not dashboard
+click-to-broker timings or direct physical-motion timings.
+
+The trace exposed redundant work during rapid slider changes. In one example,
+`SetFlow(6.5)` was handled at 68.287 s and its valve writes were acknowledged
+at 68.573 s; `SetFlow(6.0)` was handled 1 ms later, and its writes completed at
+69.037 s. Across the trace, 47 setpoint commands formed 21 back-to-back bursts;
+in the largest burst, reacting to each intermediate value delayed the final
+write by about 0.98 s compared with one reaction to the final value. The
+service now batches commands already waiting in its MQTT queue, applies them
+in order, then reacts once per outlet. Within a batch, the newest temperature
+setpoint replaces older temperature setpoints, and likewise for flow; Stop,
+Start and Reset are retained in order. A command cannot retract a Modbus write
+already in flight, and the required 200 ms quiet time between valve writes is
+unchanged.
+
+Future traces record both `command_received_s` (when the MQTT event loop
+received the publish) and the service-handling `elapsed_s`, followed by the
+decoded command and target-write events. This separates event-queue delay from
+controller and Modbus time. Valve feedback, meter flow and probe temperature
+remain distinct later observations: the probe has about 11 s of lag, and meter
+reporting is not a direct observation of water at the drain. The historical
+trace did not capture MQTT receipt time, so it cannot quantify how much command
+delay came from waiting for an in-progress sensor cycle.
+
 ### Earlier live commissioning
 
 On 25 December 2026 the service drove the bench valves from Home Assistant

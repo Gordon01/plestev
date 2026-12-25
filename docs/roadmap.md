@@ -24,6 +24,10 @@ matters and what it is waiting for.
 
 ## Hardware and control
 
+- **Paired-stop validation.** The simulator predicts a 2.2 mL hot-only transient
+  when both valves are commanded closed together, below one K24 volume pulse.
+  Measure the branch flow and valve readback on the bench at the fastest
+  reliable cadence; add a closing guard only if a hot-only tail is confirmed.
 - **Dashboard response.** Measure click-to-confirmed-state latency on a live
   run, separately from valve motion and probe response. The service now
   coalesces pending same-type setpoints per outlet and records MQTT receipt

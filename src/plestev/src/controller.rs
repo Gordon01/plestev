@@ -16,8 +16,8 @@ const MAX_MISSED_SAMPLES: u8 = 3;
 const MAX_VALVE_STEP_PER_CYCLE: u16 = 100;
 const SHORTFALL_THRESHOLD_LPM: f64 = 0.3;
 const SHORTFALL_DELAY: Duration = Duration::from_secs(1);
-/// An A20-485 full stroke takes about 9 s.
-const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Leave time for valve 70's measured 10.8 to 11.4 s full stroke and feedback.
+const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 /// A20-485: up to about 0.3 s before the drive reverses, then about 0.55 s to open 2 %.
 const COLD_PROOF_TIMEOUT: Duration = Duration::from_secs(8);
 const COLD_PROOF_VOLUME_L: f64 = 2.0 * PULSE_LITERS;
@@ -66,15 +66,7 @@ pub struct OutletReading {
     pub clean_flow_lpm: Option<f64>,
     pub hot_measured_liters: Option<f64>,
     pub cold_measured_liters: Option<f64>,
-    pub valve_closure: ValveClosure,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ValveClosure {
-    #[default]
-    NotConfirmed,
-    HotClosed,
-    AllClosed,
+    pub valves_closed: bool,
 }
 
 impl OutletReading {
@@ -349,6 +341,7 @@ impl OutletController {
             self.state_since = now;
             if self.config.temperature_limits().is_some() {
                 self.demand.hot_per_mille = 0;
+                self.demand.cold_per_mille = 0;
             } else {
                 self.demand.clean_per_mille = 0;
             }
@@ -538,17 +531,11 @@ impl OutletController {
         if matches!(self.state, OutletState::Stopping) {
             if self.target_temperature_c.is_some() {
                 self.demand.hot_per_mille = 0;
-                if reading.valve_closure != ValveClosure::NotConfirmed
-                    && reading.hot_flow_lpm <= MIN_STOPPED_FLOW_LPM
-                {
-                    self.demand.cold_per_mille = 0;
-                }
+                self.demand.cold_per_mille = 0;
             } else {
                 self.demand.clean_per_mille = 0;
             }
-            if reading.valve_closure == ValveClosure::AllClosed
-                && reading.total_flow_lpm() <= MIN_STOPPED_FLOW_LPM
-            {
+            if reading.valves_closed && reading.total_flow_lpm() <= MIN_STOPPED_FLOW_LPM {
                 self.state = OutletState::Off;
                 self.stopped_flow_verified = true;
                 self.state_since = now;
@@ -727,7 +714,7 @@ mod tests {
             clean_flow_lpm: None,
             hot_measured_liters: Some(cold_measured_liters),
             cold_measured_liters: Some(cold_measured_liters),
-            valve_closure: ValveClosure::NotConfirmed,
+            valves_closed: false,
         }
     }
 
@@ -891,7 +878,7 @@ mod tests {
                 clean_flow_lpm: None,
                 hot_measured_liters: Some(1.01),
                 cold_measured_liters: Some(1.02),
-                valve_closure: ValveClosure::NotConfirmed,
+                valves_closed: false,
             }),
         );
         assert!(!controller.has_fault());
@@ -906,7 +893,7 @@ mod tests {
                 clean_flow_lpm: None,
                 hot_measured_liters: Some(1.01),
                 cold_measured_liters: Some(1.02),
-                valve_closure: ValveClosure::NotConfirmed,
+                valves_closed: false,
             }),
         );
         assert!(controller.has_fault());
@@ -1043,7 +1030,7 @@ mod tests {
     }
 
     #[test]
-    fn normal_stop_waits_for_hot_valve_readback_even_if_both_meters_read_zero() {
+    fn normal_stop_requests_both_valves_closed_and_waits_for_feedback() {
         let now = Instant::now();
         let mut controller = OutletController::new(config(), now, None);
         controller
@@ -1063,7 +1050,8 @@ mod tests {
         let cold_demand = controller.demand().cold_per_mille;
         controller.stop(now + Duration::from_millis(200));
         assert_eq!(controller.demand().hot_per_mille, 0);
-        assert_eq!(controller.demand().cold_per_mille, cold_demand);
+        assert_eq!(controller.demand().cold_per_mille, 0);
+        assert!(cold_demand > 0);
 
         controller.step(
             now + Duration::from_millis(300),
@@ -1078,7 +1066,7 @@ mod tests {
             }),
         );
         assert_eq!(controller.state_name(), "stopping");
-        assert_eq!(controller.demand().cold_per_mille, cold_demand);
+        assert_eq!(controller.demand(), ValveDemand::closed());
 
         controller.step(
             now + Duration::from_millis(400),
@@ -1086,7 +1074,7 @@ mod tests {
             Some(mixing_reading(0.0, 0.0, 30.0, 0.02)),
         );
         assert_eq!(controller.state_name(), "stopping");
-        assert_eq!(controller.demand().cold_per_mille, cold_demand);
+        assert_eq!(controller.demand(), ValveDemand::closed());
 
         controller.step(
             now + Duration::from_millis(500),
@@ -1096,7 +1084,7 @@ mod tests {
                 mixed_temperature_c: Some(12.0),
                 hot_measured_liters: Some(0.02),
                 cold_measured_liters: Some(0.03),
-                valve_closure: ValveClosure::HotClosed,
+                valves_closed: false,
                 ..Default::default()
             }),
         );
@@ -1104,21 +1092,42 @@ mod tests {
         controller.step(
             now + Duration::from_millis(600),
             Some(supply()),
-            Some(OutletReading {
-                valve_closure: ValveClosure::HotClosed,
-                ..mixing_reading(0.0, 0.0, 12.0, 0.03)
-            }),
+            Some(mixing_reading(0.0, 0.0, 12.0, 0.03)),
         );
         assert_eq!(controller.state_name(), "stopping");
         controller.step(
             now + Duration::from_millis(700),
             Some(supply()),
             Some(OutletReading {
-                valve_closure: ValveClosure::AllClosed,
+                valves_closed: true,
                 ..mixing_reading(0.0, 0.0, 12.0, 0.03)
             }),
         );
         assert_eq!(controller.state_name(), "off");
+    }
+
+    #[test]
+    fn stop_timeout_allows_the_hot_valves_full_stroke_with_margin() {
+        let now = Instant::now();
+        let mut controller = OutletController::new(config(), now, None);
+        controller
+            .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 0.0))
+            .unwrap();
+        controller.stop(now);
+
+        controller.step(
+            now + Duration::from_millis(11_400),
+            Some(supply()),
+            Some(mixing_reading(1.0, 1.0, 20.0, 0.01)),
+        );
+        assert_eq!(controller.state_name(), "stopping");
+
+        controller.step(
+            now + STOP_TIMEOUT,
+            Some(supply()),
+            Some(mixing_reading(1.0, 1.0, 20.0, 0.02)),
+        );
+        assert!(controller.has_fault());
     }
 
     #[test]

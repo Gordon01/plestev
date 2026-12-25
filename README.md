@@ -179,9 +179,10 @@ but blocks starts. Press Ctrl-C to request closure and wait for meter-reported
 stopped flow. Faults are stored atomically in `faults.json`; a service restart
 starts with configured targets and all outlets off. A latched fault requires
 healthy readings, meter-reported stopped flow, an explicit reset and a
-separate new start. Normal stops close the hot valve first, then close cold
-after the hot meter reports stopped flow. A fault commands both valves closed
-immediately; sensor readings do not prove physical closure.
+separate new start. Normal stops request both valves to close in one reaction,
+writing hot first and cold second on the serial bus; the service waits for
+closed feedback and meter-reported stopped flow. A fault commands both valves
+closed immediately; sensor readings do not prove physical closure.
 
 ## NixOS service
 

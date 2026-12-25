@@ -3,8 +3,9 @@ use std::{path::Path, time::Duration};
 use crate::{
     config::{OutletKind, ServiceConfig},
     controller::{OutletController, SupplyReading, ValveDemand},
+    device_io::valve_reports_closed,
     installation::Mode,
-    modbus::ModbusAdapter,
+    modbus::{ModbusAdapter, ValveFeedback},
     runner::OutletRunner,
 };
 use tokio::time::Instant;
@@ -74,6 +75,144 @@ async fn configured_shower_reaches_its_temperature_and_flow_targets() {
         "{reading:?}"
     );
     assert!((reading.total_flow_lpm() - 7.0).abs() <= 0.5, "{reading:?}");
+}
+
+#[tokio::test]
+async fn paired_stop_hot_only_exposure_is_bounded_against_sequential_close() {
+    let (sequential_liters, sequential_fraction) = simulated_hot_only_volume(true).await;
+    let (paired_liters, paired_fraction) = simulated_hot_only_volume(false).await;
+
+    assert!(paired_liters > sequential_liters);
+    assert!(paired_fraction > sequential_fraction);
+    assert!(
+        paired_liters <= plestev_devices::k24::PULSE_LITERS,
+        "paired stop passed {paired_liters:.3} L of hot-only water; \
+         sequential close passed {sequential_liters:.3} L"
+    );
+}
+
+async fn simulated_hot_only_volume(sequential: bool) -> (f64, f64) {
+    const STEP: Duration = Duration::from_millis(50);
+    const FLOW_STOPPED_LPM: f64 = 0.1;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
+    let config = ServiceConfig::load(&path).unwrap();
+    let OutletKind::Mixing { hot, cold, .. } = &config.outlets[0].kind else {
+        panic!("expected a mixing outlet");
+    };
+    let hot = config
+        .branches
+        .iter()
+        .find(|branch| &branch.id == hot)
+        .unwrap();
+    let cold = config
+        .branches
+        .iter()
+        .find(|branch| &branch.id == cold)
+        .unwrap();
+    let hot_valve = config
+        .valves
+        .iter()
+        .find(|valve| valve.id == hot.valve)
+        .unwrap();
+    let cold_valve = config
+        .valves
+        .iter()
+        .find(|valve| valve.id == cold.valve)
+        .unwrap();
+    let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+        .await
+        .unwrap();
+    let simulator = adapter.simulator().unwrap();
+    let outlet = &config.outlets[0];
+    let open = ValveDemand {
+        hot_per_mille: outlet.flow_models[0].target_per_mille(3.8, true),
+        cold_per_mille: outlet.flow_models[1].target_per_mille(3.2, true),
+        ..ValveDemand::default()
+    };
+    adapter.write_valves(0, open).await.unwrap();
+
+    let mut flowing = false;
+    for _ in 0..300 {
+        crate::advance_test_time(STEP).await;
+        let hot_flow = simulator
+            .modeled_branch_flow_lpm(&hot_valve.gateway, hot_valve.unit)
+            .unwrap();
+        let cold_flow = simulator
+            .modeled_branch_flow_lpm(&cold_valve.gateway, cold_valve.unit)
+            .unwrap();
+        if hot_flow > 1.0 && cold_flow > 1.0 {
+            flowing = true;
+            break;
+        }
+    }
+    assert!(flowing, "simulated valves did not both reach flow");
+    for _ in 0..200 {
+        crate::advance_test_time(STEP).await;
+    }
+
+    let mut cold_close_sent = !sequential;
+    adapter
+        .write_valves(
+            0,
+            if sequential {
+                ValveDemand {
+                    cold_per_mille: open.cold_per_mille,
+                    ..ValveDemand::default()
+                }
+            } else {
+                ValveDemand::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut hot_only_liters = 0.0;
+    let mut max_hot_fraction: f64 = 0.0;
+    let mut both_stopped = false;
+    for _ in 0..400 {
+        crate::advance_test_time(STEP).await;
+        let samples = adapter.read_all().await;
+        let sample = samples[0].as_ref().unwrap();
+        let ValveFeedback::Mixing { hot, .. } = sample.valves else {
+            panic!("expected mixing-valve feedback");
+        };
+        if sequential
+            && !cold_close_sent
+            && valve_reports_closed(hot)
+            && sample.reading.hot_flow_lpm <= FLOW_STOPPED_LPM
+        {
+            adapter
+                .write_valves(0, ValveDemand::default())
+                .await
+                .unwrap();
+            cold_close_sent = true;
+        }
+
+        let hot_flow = simulator
+            .modeled_branch_flow_lpm(&hot_valve.gateway, hot_valve.unit)
+            .unwrap();
+        let cold_flow = simulator
+            .modeled_branch_flow_lpm(&cold_valve.gateway, cold_valve.unit)
+            .unwrap();
+        let total_flow = hot_flow + cold_flow;
+        if total_flow > FLOW_STOPPED_LPM {
+            max_hot_fraction = max_hot_fraction.max(hot_flow / total_flow);
+        }
+        if cold_flow <= FLOW_STOPPED_LPM && hot_flow > FLOW_STOPPED_LPM {
+            hot_only_liters += hot_flow * STEP.as_secs_f64() / 60.0;
+        }
+        if hot_flow <= FLOW_STOPPED_LPM && cold_flow <= FLOW_STOPPED_LPM {
+            both_stopped = true;
+            break;
+        }
+    }
+    assert!(
+        cold_close_sent,
+        "sequential close did not confirm the hot valve"
+    );
+    assert!(both_stopped, "simulated branches did not both stop flowing");
+    (hot_only_liters, max_hot_fraction)
 }
 
 #[tokio::test]

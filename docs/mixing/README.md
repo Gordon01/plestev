@@ -308,6 +308,25 @@ unbiased selection; prioritizing commands estimated mean 0.33 s, median
 measurements. The loop still cannot interrupt a sensor cycle or a command's
 serial writes; the sampler/control split is the planned durable fix.
 
+### Paired valve closure
+
+Normal Stop now commands both valves to zero in the same controller reaction;
+the hot-valve write is first, and the required bus quiet time still serializes
+the writes. The controller remains Stopping until both valve readbacks are
+closed and both meters report stopped flow. Its timeout is 15 s, allowing for
+valve 70's measured 10.8 to 11.4 s full stroke plus feedback.
+
+The simulator compares this paired close with the former hot-first strategy
+(close cold after hot closed feedback and stopped hot flow) at representative
+7 L/min demand. Paired close briefly reaches a modeled 100% hot fraction and
+passes 2.2 mL of hot-only water, versus no hot-only volume in the staged
+simulation. The modeled volume is below one K24 measured-volume pulse
+(3.1 mL); this is a model result, not bench evidence. The existing mixed-water
+probe has dead volume and about 11 s lag, so it cannot resolve such a short
+tail. Measure branch flow and valve feedback on the bench before adding a
+closing guard; the installation still requires independent anti-scald
+protection.
+
 ### Earlier live commissioning
 
 On 25 December 2026 the service drove the bench valves from Home Assistant

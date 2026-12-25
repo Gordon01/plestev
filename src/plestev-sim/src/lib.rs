@@ -645,6 +645,20 @@ impl Simulator {
         Ok(plant.probes[index].water.water_temperature_c())
     }
 
+    /// Model flow through a valve, before meter reporting. This is simulation diagnostics.
+    pub fn modeled_branch_flow_lpm(&self, gateway: &str, unit: u8) -> Result<f64> {
+        let plant = self.state.lock().expect("simulated plant mutex poisoned");
+        let valve = plant
+            .gateways
+            .iter()
+            .find(|item| item.id == gateway)
+            .and_then(|item| item.devices.get(&unit));
+        let Some(&DeviceRef::Valve(index)) = valve else {
+            bail!("the simulator has no valve {gateway}:{unit}");
+        };
+        Ok(plant.valves[index].flow_lpm)
+    }
+
     /// Interrupts the water supply upstream of a simulated valve without changing its feedback.
     pub fn cut_branch_supply(&self, gateway: &str, unit: u8) -> Result<()> {
         let mut plant = self.state.lock().expect("simulated plant mutex poisoned");

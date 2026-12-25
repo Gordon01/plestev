@@ -11,7 +11,7 @@ use tokio_modbus::{
 };
 
 use crate::config::{OutletKind, ServiceConfig};
-use crate::controller::{OutletReading, ValveClosure, ValveDemand};
+use crate::controller::{OutletReading, ValveDemand};
 use crate::device_io::{
     BranchHandle, CloseBranch, DeviceHandle, MixingHandle, MixingSample, close_and_verify,
     valve_reports_closed,
@@ -387,7 +387,7 @@ impl From<MixingSample> for OutletSample {
                 clean_flow_lpm: None,
                 hot_measured_liters: Some(hot.measured_liters),
                 cold_measured_liters: Some(cold.measured_liters),
-                valve_closure: valves.closure(),
+                valves_closed: valves.all_closed(),
             },
             valves,
             meters: MeterFeedback::Mixing {
@@ -418,14 +418,8 @@ pub enum ValveFeedback {
 }
 
 impl ValveFeedback {
-    fn closure(self) -> ValveClosure {
-        if self.statuses().all(valve_reports_closed) {
-            ValveClosure::AllClosed
-        } else if matches!(self, Self::Mixing { hot, .. } if valve_reports_closed(hot)) {
-            ValveClosure::HotClosed
-        } else {
-            ValveClosure::NotConfirmed
-        }
+    fn all_closed(self) -> bool {
+        self.statuses().all(valve_reports_closed)
     }
 
     pub(crate) fn statuses(self) -> impl Iterator<Item = a20::Status> {
@@ -528,7 +522,7 @@ impl ModbusAdapter {
                                 clean_flow_lpm: Some(meter.flow_lpm),
                                 hot_measured_liters: None,
                                 cold_measured_liters: None,
-                                valve_closure: valves.closure(),
+                                valves_closed: valves.all_closed(),
                             },
                             valves,
                             meters: MeterFeedback::Clean {
@@ -915,7 +909,7 @@ mod tests {
         );
         let cold_only = adapter.read_all().await;
         let cold_only = cold_only[0].as_ref().unwrap();
-        assert_eq!(cold_only.reading.valve_closure, ValveClosure::HotClosed);
+        assert!(!cold_only.reading.valves_closed);
         assert_eq!(
             adapter
                 .apply_valves(0, ValveDemand::default(), Some(cold_only))
@@ -925,6 +919,7 @@ mod tests {
         );
 
         let closed = adapter.read_all().await;
+        assert!(closed[0].as_ref().unwrap().reading.valves_closed);
         assert!(matches!(
             closed[0].as_ref().unwrap().valves,
             ValveFeedback::Mixing {

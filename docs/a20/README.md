@@ -233,13 +233,23 @@ restarted, lost its target or left a read unanswered.
   moves, a reading sometimes jumps back by up to about 270 counts and the
   next one is back on course. 17 of the 26 moves showed one.
 
-Its flow has not been measured. A dry `calibrate` rehearsal with the hot
+A dry `calibrate` rehearsal with the hot
 branch's limits from [config.toml](../../config.toml) passed preflight and settled at 5–20 %,
 including 14.25 % for 15 %. It then stopped at the 20 % proof point for lack of
 flow and verified the close. It had no restart or unanswered read.
 
 Once plumbed into the hot branch, on the Waveshare bus, it
 [restarts](#restarts) at most double reversals, as valve 71 does.
+
+On 25 December 2026 it was calibrated wet, with meter 50
+([`valve-70.toml`](calibrations/valve-70.toml)). Opening, flow starts
+between 14.9 % and 20.0 %; closing, it stops between 14.2 % and 17.1 %.
+From 20 % to 41 % the closing curve runs 0.7–1.2 L/min above the opening
+one, which is the same flow about 2 % further closed. Valve 71 shifts about
+1 %. The flow levels at about 12.95 L/min from 50 % to 55 % in both
+directions, rises to about 13.7 L/min by 65 %, and stays there to 100 %.
+Closing through 53–62 %, the timed volume scattered by ±0.45 L/min, as
+valve 71's did near 60 % (see [below](#valve-71-flow-bump)).
 
 ### Flow
 

@@ -164,6 +164,21 @@ away from 58–65 % scattered with a standard deviation of 0.03 L/min, against
 commands 6797 counts, about 68 %. Its largest hysteresis, 0.66 L/min, again
 sits at 23 %.
 
+Valve 70 on the hot branch was calibrated on 25 December 2026. The first
+run went with the upstream shutoff only partly open: its flow levelled at
+about 4.65 L/min, jumped to 12.9 L/min when the shutoff was opened during
+the closing pass, and the run was interrupted at 87 % and closed cleanly.
+The second completed in 379 s with 55 L to the drain, 50 accepted points,
+no skipped step or remeasure, one unanswered meter read and a verified
+close, and wrote [`valve-70.toml`](a20/calibrations/valve-70.toml). The
+controller restarted only at the two double reversals, the first opening
+and the turn, which took two and three re-sends. Both passes found a
+plateau: full scale is 13.66 L/min, and 100 % demand commands 6612
+counts, about 66 %. Its largest hysteresis, 1.17 L/min, comes from the
+valve's [2 % direction shift](a20/README.md#valve-70). Meter 50's total
+and measured value agreed over the run, but they share a counter, so this
+does not check its accuracy.
+
 Calibration requires a `--branch` from the installation
 [configuration](../config.toml). The branch's valve and meter are reached
 through their own gateways. Use exactly one of `--live` and `--simulate`;

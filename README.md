@@ -9,10 +9,9 @@ before that boundary changes. Separate [bench subcommands](docs/bench.md) can
 inspect and move real devices by hand, outside the control loop.
 
 [config.toml](config.toml) is the single-installation configuration and
-physical inventory. It records the two A20-485 / K24 branches and the
-shower's SBWR mixed-water temperature probe, and declares three loopback
-simulation outlets. The physical devices are inventory-only: the shower
-simulation uses its own mixed-water temperature reading.
+physical inventory. Outlets point to their real branches and probes. The
+service's explicit `--simulate` mode creates loopback stand-ins for those
+configured gateways and devices; it does not use a separate simulated profile.
 A clean-water outlet has one valve and flowmeter and no temperature controls.
 
 ## Documentation
@@ -32,32 +31,27 @@ A clean-water outlet has one valve and flowmeter and no temperature controls.
   devices and [measuring valve flow curves](docs/bench.md#valve-calibration)
 - [Roadmap](docs/roadmap.md): open work
 
-## Simulated bus
+## Configured installation simulation
 
-The shared bus supports up to 63 outlets. Mixing outlets use hot and cold
-meters in channel order and two valves starting at 128; a clean-water outlet
-uses only the hot-branch slot for its one meter and valve. Its unused cold
-meter, valve and mixed-temperature register are not polled or addressable. An
-unassigned unit returns a gateway-target exception, and writes to a meter
-return Illegal Function.
+The simulator starts one loopback Modbus TCP endpoint per configured gateway.
+It serves each valve, flowmeter and SBWR probe at the unit ID in
+`config.toml`; a unit not configured behind that gateway is not addressable.
+Branches connect their valve and meter even when those devices use different
+gateways. Mixing outlets read their configured probe and use nominal inlet
+temperatures and pressure from `[supply]`. Valve curves are loaded from the
+physical inventory and used by the simulator and controller alike.
 
-The shared supply and temperature map is simulation-specific: unit ID 1;
-input registers 0-3 contain hot/cold inlet temperatures and pressures (signed
-0.1 C and unsigned kPa), and input register `100 + 10 * channel_index` contains
-mixed temperature (signed 0.1 C). Channels use zero-based indexes. The
-adapter skips shared supply and probe reads when there are no mixing outlets.
-The simulator binds to `127.0.0.1` on an automatically assigned port; the
-control loop has no option to connect to another Modbus endpoint.
+The simulator binds endpoints on `127.0.0.1` with automatically assigned
+ports. No synthetic unit-ID plan or separate simulation outlet profile is
+needed. Physical operation remains disabled.
 
-## Simulation profiles
+## Outlets
 
-`config.toml` defines the known physical gateways, valves, flowmeters and
-branches, plus a shower and two generic simulated mixers. The shower uses the
-explicitly selected measured valve-71 curve; no curve is inferred for valve 70.
-Each mixer has independent start/stop, target temperature and total-flow
-controls. Clean-water outlets are also supported and expose flow controls
-without temperature controls. When shared capacity is limited but pressures
-and sensors remain healthy, all outlets continue at reduced flow while Plestev
+`config.toml` currently configures the shower using its two installed
+branches and mixed-water temperature probe. Each outlet has its own start/stop,
+flow target and, for mixing, temperature target. Clean-water outlets use one
+branch and expose flow controls without temperature controls. With shared
+capacity constrained, outlets continue at reduced flow while Plestev
 prioritizes temperature and reports flow shortfall.
 
 The sample settings are **simulation design choices, not certified safety
@@ -68,8 +62,8 @@ That document is an efficiency benchmark, not a plumbing safety code.
 ## Home Assistant
 
 Set up the Home Assistant MQTT integration and a private local broker. Plestev
-publishes MQTT Discovery devices for the shared supply and each simulated
-outlet. Mixing outlets expose temperature targets and branch-flow sensors;
+publishes MQTT Discovery devices for each configured outlet. Mixing outlets
+expose temperature targets and branch-flow sensors;
 clean-water outlets expose only their single valve and total flow, with no
 temperature entities. Common controls include start/stop, flow target and fault
 reset. Entities follow the service's availability.
@@ -99,19 +93,28 @@ is routed through Tailscale. Keep credentials out of TOML and the Nix store:
 configure `username_env` and `password_env` to environment variable **names**,
 then supply their values with a protected systemd environment file.
 
-## Run locally
+## Run on Mac with Home Assistant on WSL
 
-Use `config.toml` for the single installation, changing the MQTT broker and
-presence options as needed. At start the service brings the Waveshare and the
-DR134 to the settings in their gateway records, in the background; gateway
-management is opted in per gateway with `manage = true`. The control loop
-always uses its loopback simulator. Curve paths are resolved relative to the
-selected configuration file. Run:
+The checked-in [config.toml](config.toml) is the working configuration for
+the Mac simulator. It connects to the WSL broker at `wsl:1883`. Connect the
+Mac to the same Tailscale tailnet as WSL, and serve the WSL loopback broker
+over that tailnet. Home Assistant connects to the broker locally on WSL.
+The development broker accepts anonymous MQTT clients; Tailscale encrypts
+the connection, so no SSH tunnel or MQTT credentials are needed.
+
+From the repository root:
 
 ```sh
-nix develop
-cargo run -p plestev -- --config ./config.toml --state-dir /tmp/plestev-state
+nix develop -c cargo run --locked -p plestev -- \
+  --config ./config.toml --simulate --state-dir target/plestev-mac-debug-state
 ```
+
+Or in VS Code, install CodeLLDB, open the workspace with Cargo from
+`nix develop` on `PATH` (for example, run `code .` from that shell), and
+select **Plestev simulator (Mac, WSL MQTT)**. Run only one copy at a time:
+both use the same MQTT client ID and state directory. The first fresh
+Home Assistant command also proves presence, so no MQTT integration reload
+is needed after Plestev starts.
 
 Without a broker, the service keeps the local simulator/control loop running
 but blocks starts. Press Ctrl-C to request closure and wait for zero-flow
@@ -120,43 +123,6 @@ starts with configured targets and all outlets off. A latched fault requires
 healthy readings, verified stopped flow, an explicit reset and a separate new
 start. Normal stops close the hot valve first, then close cold after hot flow
 is verified stopped. A fault commands both valves closed immediately.
-
-### Debug on Mac with Home Assistant on WSL
-
-Connect the Mac to the same tailnet as WSL. WSL must be serving the loopback
-broker over Tailscale at `wsl:1883`, with Home Assistant connected to the
-broker locally.
-
-Copy `config.toml` to `config.mac-debug.toml` in the repository root so its
-relative calibration paths still resolve. Set the top-level
-`installation_id = "mac-dev"` and replace `[mqtt]` with:
-
-```toml
-[mqtt]
-host = "wsl"
-port = 1883
-client_id = "plestev-mac-dev"
-tls = false
-allow_plaintext_remote = true
-ha_status_topic = "homeassistant/status"
-allow_retained_presence = false
-```
-
-The WSL development broker accepts anonymous MQTT clients. Omit `username_env`
-and `password_env`; no environment file is needed. Tailscale encrypts the
-connection; no SSH tunnel is needed. In VS Code, install CodeLLDB, open the
-workspace with Cargo from `nix develop` available on `PATH` (for example, run
-`code .` from that shell), and select **Plestev simulator (Mac, WSL MQTT)**.
-Or run from the terminal:
-
-```sh
-nix develop -c env RUST_LOG=plestev=debug cargo run --locked -p plestev -- \
-  --config config.mac-debug.toml --state-dir target/plestev-mac-debug-state
-```
-
-Run only one copy of the debug profile at a time. Its first command from Home
-Assistant also proves Home Assistant is online, so no MQTT integration reload
-is needed after the service starts.
 
 ## NixOS service
 
@@ -177,7 +143,10 @@ module:
 
 `environmentFile` is optional and should be root-owned with mode `0600`. The
 systemd service runs unprivileged, uses `/var/lib/plestev` for persistent fault
-latches and logs to the journal. Install a broker and configuration separately.
+latches and logs to the journal. Set `[mqtt]` for the deployment's broker
+(for example, `host = "127.0.0.1"` if it runs on the same host). If both
+instances use the same broker, give the deployed service its own
+`installation_id` and MQTT `client_id`.
 The selected valve-71 curve path in `config.toml` is relative to that file.
 When installing it as `/etc/plestev/config.toml`, also install the curve at
 `/etc/plestev/docs/a20/calibrations/valve-71.toml`, or update the configured

@@ -81,7 +81,7 @@
             Type = "simple";
             User = "plestev";
             Group = "plestev";
-            ExecStart = ''${cfg.package}/bin/plestev --config "${cfg.configFile}" --state-dir /var/lib/plestev'';
+            ExecStart = ''${cfg.package}/bin/plestev --config "${cfg.configFile}" --simulate --state-dir /var/lib/plestev'';
             StateDirectory = "plestev";
             StateDirectoryMode = "0700";
             Restart = "on-failure";

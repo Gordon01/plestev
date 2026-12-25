@@ -1,21 +1,24 @@
-# Installation inventory and loopback simulation profiles. The control loop never
-# connects to physical field devices; only the gateways' settings are managed.
-installation_id = "home"
+# Installation inventory. `plestev --simulate` runs this configuration against
+# loopback gateway stand-ins; the service refuses to run without the explicit flag.
+installation_id = "mac-dev"
 
 [mqtt]
-host = "127.0.0.1"
+host = "wsl"
 port = 1883
-client_id = "plestev-sim"
+client_id = "plestev-mac-dev"
 tls = false
+# This broker is reached through the Tailscale tailnet.
+allow_plaintext_remote = true
 ha_status_topic = "homeassistant/status"
-# Enable only when Home Assistant publishes retained online AND offline status.
-allow_retained_presence = true
+allow_retained_presence = false
 # For an authenticated broker, use environment variable names, not secret values:
 # username_env = "PL_ESTEV_MQTT_USERNAME"
 # password_env = "PL_ESTEV_MQTT_PASSWORD"
 
-[simulator]
-capacity_lpm = 16.0
+[supply]
+hot_temperature_c = 60.0
+cold_temperature_c = 12.0
+pressure_kpa = 300.0
 
 [[outlets]]
 id = "shower"
@@ -27,60 +30,17 @@ type = "mixing"
 default_temperature_c = 38.0
 max_temperature_c = 40.0
 trip_temperature_c = 42.0
-probe = "simulated"
-hot = { model = "inventory", valve = "valve-70" }
-cold = { model = "inventory", valve = "valve-71" }
+probe = "shower-mixed-temperature"
+hot = "shower-hot"
+cold = "shower-cold"
 
-# The service brings each managed gateway to these settings in the background when it starts.
-# It writes only when a setting differs, and carries on if a gateway cannot be set up.
-# Omitted settings are left alone.
-
-# Valve reads alone would work with a 20 ms bus idle time, but a valve ignores requests for up
-# to ~200 ms after the other valve's write. See docs/gateway/README.md.
 [[gateways]]
 id = "waveshare"
 modbus_endpoint = "192.168.1.200:502"
-manage = true
-
-[gateways.management]
-model = "waveshare"
-host = "192.168.1.200"
-device_id = "28-82-C7-34-23-DE"
-
-[gateways.management.settings]
-modbus_port = 502
-baud = 9600
-parity = "none"
-data_bits = 8
-stop_bits = 1
-protocol = "modbus-tcp"
-mode = "multi-host"
-multi_host_wait_ms = 512
-bus_idle_ms = 200
-packet_interval_ms = 3
 
 [[gateways]]
 id = "dr134"
 modbus_endpoint = "192.168.1.112:502"
-manage = true
-
-# See docs/dr134/README.md. The meters accept no rate above 9600 baud, and need at least
-# 25 ms after the probe's reply, so 50 ms leaves a margin.
-[gateways.management]
-model = "dr134"
-host = "192.168.1.112"
-mac = "d4-ad-20-e2-f8-71"
-
-[gateways.management.settings]
-modbus_port = 502
-baud = 9600
-parity = "none"
-data_bits = 8
-stop_bits = 1
-mode = "multi-host"
-poll_timeout_ms = 200
-poll_interval_ms = 50
-abnormal_response = false
 
 # The valves have the Waveshare bus to themselves. The meters and the SBWR probe are on the
 # DR134 behind an isolated hub; see docs/e810/README.md.
@@ -134,31 +94,3 @@ flowmeter = "flowmeter-51"
 max_percent = 100
 max_flow_lpm = 15.0
 max_seconds = 900
-
-[[outlets]]
-id = "bathroom-hand-faucet"
-name = "Bathroom hand faucet"
-default_flow_lpm = 4.0
-max_flow_lpm = 6.0
-max_run_seconds = 180
-type = "mixing"
-default_temperature_c = 35.0
-max_temperature_c = 38.0
-trip_temperature_c = 40.0
-probe = "simulated"
-hot = { model = "linear" }
-cold = { model = "linear" }
-
-[[outlets]]
-id = "kitchen"
-name = "Kitchen faucet"
-default_flow_lpm = 5.0
-max_flow_lpm = 6.0
-max_run_seconds = 180
-type = "mixing"
-default_temperature_c = 35.0
-max_temperature_c = 42.0
-trip_temperature_c = 44.0
-probe = "simulated"
-hot = { model = "linear" }
-cold = { model = "linear" }

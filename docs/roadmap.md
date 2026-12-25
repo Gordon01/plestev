@@ -28,8 +28,8 @@ matters and what it is waiting for.
 
 - **Inlet sensor inventory.** Identify the hot and cold inlet pressure and
   temperature probes. Confirm their models, interfaces and measurement scales
-  before adding them to the
-  [installation inventory](../config.toml).
+  before replacing the nominal `[supply]` values in the
+  [installation config](../config.toml) with sensor references.
 - **Bus timing.** Use an oscilloscope or bus sniffer to find why the
   [DR134 in simple mode](dr134/README.md#dry-bench-multi-unit-timing)
   lost replies when switching from probe 30 to meter 50 or 51 (multi-host
@@ -39,7 +39,8 @@ matters and what it is waiting for.
   in the earlier valve-and-meter setup.
   Check RS-485 termination; Waveshare's FAQ recommends removing 120 Ω
   resistors on short buses.
-- **Hardware control.** The service remains simulation-only. Physical
+- **Hardware control.** The service remains simulation-only and requires the
+  explicit `--simulate` flag. Physical
   operation needs accurate register maps, independent hardware protections
   and a separate safety review. Its 400 ms Modbus timeout suits the simulator
   only; through the bench gateway a request can take 450 ms, or about 700 ms

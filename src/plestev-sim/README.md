@@ -1,16 +1,15 @@
 # plestev-sim
 
-The simulator crate builds on
-[`plestev-devices`](../plestev-devices/README.md) to model a shared supply,
-K24 flowmeters, and A20-485 valves for multiple outlets. It serves the
-[simulated bus](../../README.md#simulated-bus) over loopback Modbus TCP
-and also provides loopback stand-ins for the
-[Waveshare gateway](../../docs/gateway/README.md)'s management port and the
-[USR-DR134](../../docs/dr134/README.md)'s web interface.
+The simulator builds on
+[`plestev-devices`](../plestev-devices/README.md) and serves a configured
+installation over loopback Modbus TCP. Each configured gateway gets its own
+endpoint; only devices configured behind that gateway answer, at their
+configured unit IDs. Branches join the configured A20-485 valves and K24
+flowmeters, and mixing outlets update their configured SBWR temperature
+probe.
 
-Mixing channels model two directional valve curves, two meters, shared supply
-pressure and temperature, and a mixed-water probe. Clean-water channels model
-one valve and meter; they do not depend on simulated supply sensors and do not
-expose a cold branch or mixed-temperature register. The service resolves only
-explicitly selected calibration curves relative to its configuration file;
-the physical inventory itself never enables field-device control.
+One shared plant models valve curves, flowmeter lag, mixed-water temperature,
+nominal supply pressure and shared capacity. The service and bench commands
+build this installation from the same real-system configuration. This crate
+also provides loopback stand-ins for the Waveshare gateway's management port
+and the USR-DR134 web interface.

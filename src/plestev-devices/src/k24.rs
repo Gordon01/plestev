@@ -19,9 +19,7 @@ use std::cell::Cell;
 use thiserror::Error;
 
 use crate::{
-    Device, Exception, RegisterRange,
-    bus::FlowmeterId,
-    read_range,
+    Device, Exception, RegisterRange, read_range,
     words::{read_u32, scaled_u32, write_u32},
 };
 
@@ -188,9 +186,9 @@ pub struct K24Meter {
 }
 
 impl K24Meter {
-    pub fn new(id: FlowmeterId) -> Self {
+    pub fn new(unit_id: u8) -> Self {
         Self {
-            unit_id: id.unit_id(),
+            unit_id,
             flow_lpm: 0.0,
             average_flow_lpm: 0.0,
             volume_liters: 0.0,
@@ -272,10 +270,9 @@ impl Device for K24Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bus::Branch;
 
     fn meter() -> K24Meter {
-        K24Meter::new(FlowmeterId::new(1, Branch::Cold).unwrap())
+        K24Meter::new(5)
     }
 
     fn read(meter: &K24Meter, address: usize, quantity: u16) -> Vec<u16> {

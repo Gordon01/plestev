@@ -132,36 +132,14 @@ count: 13 bytes for four valve registers, 11 for three meter registers. A
 request that leaves the serial count unchanged got no reply at all, not a
 garbled one. Management searches are not counted.
 
-### At service start
+### Applying settings
 
-```toml
-[[gateways]]
-id = "waveshare"
-modbus_endpoint = "192.168.1.200:502"
-manage = true
-
-[gateways.management]
-model = "waveshare"
-host = "192.168.1.200"
-device_id = "28-82-C7-34-23-DE"
-
-[gateways.management.settings]
-protocol = "modbus-tcp"
-mode = "multi-host"
-multi_host_wait_ms = 512
-bus_idle_ms = 200
-```
-
-Gateway inventory is recorded under `[[gateways]]` in the installation
-configuration. Each gateway is unmanaged by default. Setting `manage = true`
-requires its own `[gateways.management]` details and opts that gateway into
-background setup at service start; other gateways remain untouched. The model
-may be `waveshare` or `dr134` for the [USR-DR134](../dr134/README.md). Setup
-uses the same read/plan/write/read-back flow as `set`. If one gateway cannot
-be set up, the service logs its error and continues. This does not change the
-service's loopback-only simulation bus. Configuration rejects invalid values
-and combinations no gateway accepts; state-dependent changes are checked
-against a fresh gateway read.
+Gateway inventory in `config.toml` identifies the Modbus endpoint used by
+bench commands and by its loopback stand-in in simulation. It does not apply
+management settings at service start. Configure a gateway explicitly with
+`plestev gateway waveshare set`; the command uses the same read/plan/write/
+read-back flow described here and checks state-dependent changes against a
+fresh gateway read.
 
 ## Observed behaviour
 

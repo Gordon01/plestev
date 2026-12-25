@@ -22,7 +22,7 @@ use crate::{
     meter_progress::MeterProgress,
     modbus::{
         MeterFeedback, ModbusAdapter, ModbusReader, OutletSample, ReadError, SampleUpdate,
-        ValveFeedback,
+        TimedMeterReading, ValveFeedback,
     },
     trace::{Event, Trace},
 };
@@ -32,8 +32,18 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_BACKOFF: Duration = Duration::from_millis(250);
 const MAX_READ_BACKOFF: Duration = Duration::from_secs(1);
 const SAMPLE_PERIOD: Duration = Duration::from_millis(100);
+const EDGE_NO_GROWTH_WINDOW: Duration = Duration::from_secs(5);
 
 pub type OutletSamples = Vec<Result<OutletSample, ReadError>>;
+
+#[derive(Default)]
+struct ClosingEdge {
+    last_position: Option<i16>,
+    closing: bool,
+    lowest_flowing: Option<i16>,
+    highest_no_growth: Option<i16>,
+    no_growth_since: Option<TokioInstant>,
+}
 
 pub struct SamplePoller {
     samples: mpsc::Receiver<SampleUpdate>,
@@ -91,6 +101,7 @@ pub struct OutletRunner {
     supply: Option<SupplyReading>,
     samples: Vec<Result<OutletSample, ReadError>>,
     progress: Vec<[MeterProgress; 2]>,
+    closing_edges: Vec<[ClosingEdge; 2]>,
     missed_reads: u32,
     next_read: Option<TokioInstant>,
     last_write_at: Vec<[Option<TokioInstant>; 2]>,
@@ -119,6 +130,9 @@ impl OutletRunner {
             supply: config.supply.map(SupplyReading::from),
             samples: Vec::new(),
             progress: (0..config.outlets.len())
+                .map(|_| Default::default())
+                .collect(),
+            closing_edges: (0..config.outlets.len())
                 .map(|_| Default::default())
                 .collect(),
             missed_reads: 0,
@@ -335,7 +349,22 @@ impl OutletRunner {
                 );
             } else if let Ok(sample) = sample {
                 let feedback_fresh = sample.valve_feedback_fresh(self.last_write_at[index]);
-                observe_meters(progress, sample, feedback_fresh);
+                update_closing_positions(
+                    &mut self.closing_edges[index],
+                    sample.valves,
+                    feedback_fresh,
+                );
+                let meter_growth = observe_meters(progress, sample, feedback_fresh);
+                record_closing_edges(
+                    &mut self.closing_edges[index],
+                    progress,
+                    sample,
+                    meter_growth,
+                    feedback_fresh,
+                    &controller.config().id,
+                    step,
+                    trace.as_deref_mut(),
+                )?;
                 trip_on_valve_error(controller, sample.valves, feedback_fresh, now);
             }
             let reading = sample.as_ref().ok().map(|sample| sample.reading);
@@ -429,6 +458,7 @@ impl OutletRunner {
             .with_context(|| format!("unknown outlet index {index}"))?;
         let was_faulted = controller.has_fault();
         let feedback_fresh = feedback.feedback_fresh(self.last_write_at[index]);
+        update_closing_positions(&mut self.closing_edges[index], feedback, feedback_fresh);
         if let Some(Ok(sample)) = self.samples.get_mut(index) {
             sample.valves = sample.valves.merge_fresh(feedback, feedback_fresh);
             sample.reading.valves_closed =
@@ -616,9 +646,10 @@ fn observe_meters(
     progress: &mut [MeterProgress; 2],
     sample: &OutletSample,
     feedback_fresh: [bool; 2],
-) {
+) -> [Option<bool>; 2] {
     use plestev_devices::a20::{DEAD_BAND, FULL_SCALE};
 
+    let mut growth = [None; 2];
     let mut observe = |index: usize,
                        valve: plestev_devices::a20::Status,
                        meter: crate::modbus::TimedMeterReading| {
@@ -627,14 +658,14 @@ fn observe_meters(
         }
         let commanded_open = (DEAD_BAND + 1..=FULL_SCALE).contains(&valve.target)
             && valve.feedback > DEAD_BAND as i16;
-        if progress[index]
-            .observe(meter.snapshot, commanded_open)
-            .is_err()
-        {
-            warn!(
-                unit = meter.snapshot.address,
-                "meter clock or volume moved backwards; stopped flow cannot be verified"
-            );
+        match progress[index].observe(meter.snapshot, commanded_open) {
+            Ok(grew) => growth[index] = Some(grew),
+            Err(()) => {
+                warn!(
+                    unit = meter.snapshot.address,
+                    "meter clock or volume moved backwards; stopped flow cannot be verified"
+                );
+            }
         }
     };
     match (sample.valves, sample.meters) {
@@ -653,11 +684,142 @@ fn observe_meters(
         }
         _ => unreachable!("outlet sample valve and meter layouts match"),
     }
+    growth
+}
+
+fn update_closing_positions(
+    edges: &mut [ClosingEdge; 2],
+    feedback: ValveFeedback,
+    feedback_fresh: [bool; 2],
+) {
+    for (index, status) in feedback.statuses().enumerate() {
+        if !feedback_fresh[index] {
+            continue;
+        }
+        let edge = &mut edges[index];
+        if !valid_valve_position(status) {
+            edge.last_position = None;
+            edge.closing = false;
+            edge.no_growth_since = None;
+            continue;
+        }
+        if status.target == 0 {
+            if edge
+                .last_position
+                .is_some_and(|previous| status.feedback < previous)
+            {
+                edge.closing = true;
+                edge.no_growth_since = None;
+            }
+        } else {
+            edge.closing = false;
+            edge.no_growth_since = None;
+        }
+        edge.last_position = Some(status.feedback);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_closing_edges<W: Write>(
+    edges: &mut [ClosingEdge; 2],
+    progress: &[MeterProgress; 2],
+    sample: &OutletSample,
+    growth: [Option<bool>; 2],
+    feedback_fresh: [bool; 2],
+    outlet: &str,
+    step: &str,
+    mut trace: Option<&mut Trace<W>>,
+) -> Result<()> {
+    let mut record = |index: usize,
+                      valve: plestev_devices::a20::Status,
+                      meter: TimedMeterReading|
+     -> Result<()> {
+        let edge = &mut edges[index];
+        if !edge.closing || !feedback_fresh[index] || !valid_valve_position(valve) {
+            return Ok(());
+        }
+        match growth[index] {
+            Some(true) => {
+                edge.no_growth_since = None;
+                if edge
+                    .lowest_flowing
+                    .is_none_or(|previous| valve.feedback < previous)
+                {
+                    edge.lowest_flowing = Some(valve.feedback);
+                    if let Some(trace) = trace.as_deref_mut() {
+                        trace.event(
+                            outlet,
+                            step,
+                            Event::ClosingEdgeFlowing,
+                            &format!(
+                                "channel={index}; feedback={}; lowest_flowing={:?}; highest_no_growth={:?}; measured_liters={}",
+                                valve.feedback,
+                                edge.lowest_flowing,
+                                edge.highest_no_growth,
+                                meter.snapshot.measured_liters
+                            ),
+                        )?;
+                    }
+                }
+            }
+            Some(false) if progress[index].can_verify_stopped_flow() => {
+                let since = *edge.no_growth_since.get_or_insert(meter.received_at);
+                if meter.received_at.saturating_duration_since(since) >= EDGE_NO_GROWTH_WINDOW
+                    && edge
+                        .highest_no_growth
+                        .is_none_or(|previous| valve.feedback > previous)
+                {
+                    edge.highest_no_growth = Some(valve.feedback);
+                    if let Some(trace) = trace.as_deref_mut() {
+                        trace.event(
+                            outlet,
+                            step,
+                            Event::ClosingEdgeNoGrowth,
+                            &format!(
+                                "channel={index}; feedback={}; lowest_flowing={:?}; highest_no_growth={:?}; measured_liters={}",
+                                valve.feedback,
+                                edge.lowest_flowing,
+                                edge.highest_no_growth,
+                                meter.snapshot.measured_liters
+                            ),
+                        )?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    };
+    match (sample.valves, sample.meters) {
+        (
+            ValveFeedback::Mixing { hot, cold, .. },
+            MeterFeedback::Mixing {
+                hot: hot_meter,
+                cold: cold_meter,
+            },
+        ) => {
+            record(0, hot, hot_meter)?;
+            record(1, cold, cold_meter)?;
+        }
+        (ValveFeedback::Clean { valve, .. }, MeterFeedback::Clean { meter }) => {
+            record(0, valve, meter)?;
+        }
+        _ => unreachable!("outlet sample valve and meter layouts match"),
+    }
+    Ok(())
+}
+
+fn valid_valve_position(status: plestev_devices::a20::Status) -> bool {
+    status.error == 0
+        && (0..=i32::from(plestev_devices::a20::FULL_SCALE)).contains(&i32::from(status.feedback))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{
+        path::Path,
+        sync::{Arc, Mutex},
+    };
 
     use plestev_devices::a20;
 
@@ -679,6 +841,72 @@ mod tests {
             .unwrap();
     }
 
+    #[derive(Clone)]
+    struct TraceBuffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for TraceBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn meter_snapshot(measured_liters: f64, timestamp: u32) -> plestev_devices::k24::Snapshot {
+        plestev_devices::k24::Snapshot {
+            address: 50,
+            baud_rate: 9_600,
+            product_info: 0,
+            hardware_info: 0,
+            software_info: 0,
+            measured_liters,
+            shift_total: 0,
+            total_liters: measured_liters,
+            average_flow: 0,
+            unit: 3,
+            coefficient: 0,
+            correction_pulse: 0,
+            timestamp,
+            flow_lpm: 0.0,
+        }
+    }
+
+    fn clean_sample(
+        position: i16,
+        measured_liters: f64,
+        received_at: TokioInstant,
+    ) -> OutletSample {
+        OutletSample {
+            reading: OutletReading::default(),
+            valves: ValveFeedback::Clean {
+                valve: a20::Status {
+                    address: 70,
+                    target: 0,
+                    error: 0,
+                    feedback: position,
+                },
+                received_at,
+            },
+            meters: MeterFeedback::Clean {
+                meter: TimedMeterReading {
+                    snapshot: meter_snapshot(measured_liters, 1),
+                    received_at,
+                },
+            },
+            probe: None,
+        }
+    }
+
+    fn proven_meter_progress() -> MeterProgress {
+        let mut progress = MeterProgress::default();
+        progress.observe(meter_snapshot(1.0, 1), true).unwrap();
+        progress.observe(meter_snapshot(1.01, 2), true).unwrap();
+        progress
+    }
+
     #[tokio::test]
     async fn sample_poller_delivers_samples_and_joins_on_shutdown() {
         let config = config();
@@ -696,6 +924,116 @@ mod tests {
         assert_eq!(samples.len(), config.outlets.len());
         assert!(samples.iter().all(Result::is_ok));
         poller.stop().await.unwrap();
+    }
+
+    #[test]
+    fn closing_edge_requires_sustained_no_growth_from_a_reliable_meter() {
+        let now = TokioInstant::now();
+        let mut edges: [ClosingEdge; 2] = Default::default();
+        let mut progress = [proven_meter_progress(), MeterProgress::default()];
+        update_closing_positions(&mut edges, clean_sample(300, 1.01, now).valves, [true; 2]);
+        update_closing_positions(&mut edges, clean_sample(290, 1.01, now).valves, [true; 2]);
+        assert!(edges[0].closing);
+
+        record_closing_edges(
+            &mut edges,
+            &progress,
+            &clean_sample(280, 1.01, now),
+            [Some(false), None],
+            [true; 2],
+            "clean",
+            "",
+            None::<&mut Trace<Vec<u8>>>,
+        )
+        .unwrap();
+        assert_eq!(edges[0].highest_no_growth, None);
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let mut trace = Trace::new(TraceBuffer(output.clone())).unwrap();
+        record_closing_edges(
+            &mut edges,
+            &progress,
+            &clean_sample(
+                270,
+                1.01,
+                now + EDGE_NO_GROWTH_WINDOW - Duration::from_millis(1),
+            ),
+            [Some(false), None],
+            [true; 2],
+            "clean",
+            "",
+            None::<&mut Trace<Vec<u8>>>,
+        )
+        .unwrap();
+        assert_eq!(edges[0].highest_no_growth, None);
+
+        record_closing_edges(
+            &mut edges,
+            &progress,
+            &clean_sample(260, 1.01, now + EDGE_NO_GROWTH_WINDOW),
+            [Some(false), None],
+            [true; 2],
+            "clean",
+            "",
+            Some(&mut trace),
+        )
+        .unwrap();
+        assert_eq!(edges[0].highest_no_growth, Some(260));
+        assert!(
+            String::from_utf8(output.lock().unwrap().clone())
+                .unwrap()
+                .contains("closing_edge_no_growth")
+        );
+
+        progress[0] = MeterProgress::default();
+        edges[0].highest_no_growth = None;
+        edges[0].no_growth_since = None;
+        record_closing_edges(
+            &mut edges,
+            &progress,
+            &clean_sample(250, 1.01, now),
+            [Some(false), None],
+            [true; 2],
+            "clean",
+            "",
+            None::<&mut Trace<Vec<u8>>>,
+        )
+        .unwrap();
+        assert_eq!(edges[0].highest_no_growth, None);
+    }
+
+    #[test]
+    fn closing_edge_records_flowing_bound_without_changing_valve_feedback() {
+        let now = TokioInstant::now();
+        let mut edges: [ClosingEdge; 2] = Default::default();
+        update_closing_positions(&mut edges, clean_sample(300, 1.0, now).valves, [true; 2]);
+        update_closing_positions(&mut edges, clean_sample(290, 1.0, now).valves, [true; 2]);
+
+        let sample = clean_sample(280, 1.01, now);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let mut trace = Trace::new(TraceBuffer(output.clone())).unwrap();
+        record_closing_edges(
+            &mut edges,
+            &[MeterProgress::default(), MeterProgress::default()],
+            &sample,
+            [Some(true), None],
+            [true; 2],
+            "clean",
+            "",
+            Some(&mut trace),
+        )
+        .unwrap();
+
+        assert_eq!(edges[0].lowest_flowing, Some(280));
+        assert!(
+            String::from_utf8(output.lock().unwrap().clone())
+                .unwrap()
+                .contains("closing_edge_flowing")
+        );
+        let ValveFeedback::Clean { valve, .. } = sample.valves else {
+            panic!("expected clean valve feedback");
+        };
+        assert_eq!(valve.feedback, 280);
     }
 
     #[tokio::test]

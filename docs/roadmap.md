@@ -28,6 +28,13 @@ matters and what it is waiting for.
   when both valves are commanded closed together, below one K24 volume pulse.
   Measure the branch flow and valve readback on the bench at the fastest
   reliable cadence; add a closing guard only if a hot-only tail is confirmed.
+- **Learned no-flow parking.** The service now traces closing-edge candidates:
+  the lowest observed flowing position and the highest sampled position after
+  five seconds without measured-volume growth. These are evidence only, not a
+  no-flow guarantee: K24 measured volume advances in 3.1 mL pulses, and a
+  stalled meter can stop counting while water still flows. Review repeated
+  closures against reliable branch-flow observations on the bench before
+  persisting a position or using one to control a valve.
 - **Dashboard response.** Measure click-to-confirmed-state latency on a live
   run, separately from valve motion and probe response. The service now
   coalesces pending same-type setpoints per outlet and records MQTT receipt

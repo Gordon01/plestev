@@ -102,7 +102,7 @@ impl Resends {
     }
 
     /// Returns whether a write was needed. Feedback within the dead band of an unset
-    /// target is sufficient for regulation, but not for a verified close.
+    /// target is sufficient for regulation; a close always needs an explicit zero target.
     pub(crate) async fn reconcile(
         &mut self,
         bus: &mut Bus,
@@ -114,8 +114,9 @@ impl Resends {
             return Ok(TargetOutcome::Unchanged);
         }
         if status.target == a20::UNSET_TARGET {
-            if (i32::from(status.feedback) - i32::from(target)).unsigned_abs()
-                <= u32::from(a20::DEAD_BAND)
+            if target != 0
+                && (i32::from(status.feedback) - i32::from(target)).unsigned_abs()
+                    <= u32::from(a20::DEAD_BAND)
             {
                 return Ok(TargetOutcome::Unchanged);
             }
@@ -644,14 +645,12 @@ impl ModbusAdapter {
             .get(index)
             .context("outlet index is out of range")?
             .channels;
-        let (is_close, count) = match channels {
-            ChannelLayout::Clean { .. } => (demand.clean_per_mille == 0, 1),
-            ChannelLayout::Mixing { .. } => {
-                (demand.hot_per_mille == 0 && demand.cold_per_mille == 0, 2)
-            }
-        };
-        let Some(sample) = sample.filter(|_| !is_close) else {
+        let Some(sample) = sample else {
             self.write_valves(index, demand).await?;
+            let count = match channels {
+                ChannelLayout::Clean { .. } => 1,
+                ChannelLayout::Mixing { .. } => 2,
+            };
             return Ok(vec![TargetOutcome::Written; count]);
         };
 
@@ -692,19 +691,12 @@ impl ModbusAdapter {
                     .context("hot valve demand exceeds 1000 per mille")?;
                 let cold = a20::encode_per_mille(demand.cold_per_mille)
                     .context("cold valve demand exceeds 1000 per mille")?;
-                let hot_valve = outlet.hot.valve();
-                let hot = if hot == 0 && hot_status.target == a20::UNSET_TARGET {
-                    hot_valve
-                        .resend(installation, hot, hot_resends)
-                        .await
-                        .context("re-send zero target to hot valve")?;
-                    TargetOutcome::ResentAfterRestart
-                } else {
-                    hot_valve
-                        .reconcile_target(installation, hot_status, hot, hot_resends)
-                        .await
-                        .context("reconcile hot valve target")?
-                };
+                let hot = outlet
+                    .hot
+                    .valve()
+                    .reconcile_target(installation, hot_status, hot, hot_resends)
+                    .await
+                    .context("reconcile hot valve target")?;
                 let cold = outlet
                     .cold
                     .valve()
@@ -929,7 +921,7 @@ mod tests {
                 .apply_valves(0, ValveDemand::default(), Some(cold_only))
                 .await
                 .unwrap(),
-            [TargetOutcome::Written, TargetOutcome::Written]
+            [TargetOutcome::Unchanged, TargetOutcome::Written]
         );
 
         let closed = adapter.read_all().await;
@@ -941,6 +933,13 @@ mod tests {
                 ..
             }
         ));
+        assert_eq!(
+            adapter
+                .apply_valves(0, ValveDemand::default(), closed[0].as_ref().ok())
+                .await
+                .unwrap(),
+            [TargetOutcome::Unchanged, TargetOutcome::Unchanged]
+        );
         assert_eq!(
             adapter
                 .apply_valves(0, demand, closed[0].as_ref().ok())

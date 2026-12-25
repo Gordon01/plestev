@@ -905,7 +905,14 @@ max_run_seconds = 60
                 .as_deref(),
             Some(Path::new("docs/a20/calibrations/valve-71.toml"))
         );
-        assert!(config.gateways.iter().all(|gateway| !gateway.manage));
+        assert_eq!(
+            config
+                .gateways
+                .iter()
+                .map(|gateway| (gateway.id.as_str(), gateway.manage))
+                .collect::<Vec<_>>(),
+            [("waveshare", false), ("dr134", true)]
+        );
     }
 
     #[test]

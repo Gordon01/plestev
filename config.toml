@@ -1,5 +1,5 @@
-# Installation inventory and loopback simulation profiles. The service never
-# connects to physical field devices.
+# Installation inventory and loopback simulation profiles. The control loop never
+# connects to physical field devices; only the DR134 gateway's settings are managed.
 installation_id = "home"
 
 [mqtt]
@@ -41,22 +41,7 @@ capacity_lpm = 16.0
 # multi_host_wait_ms = 512
 # bus_idle_ms = 200
 #
-# A PUSR USR-DR134 is set up over its web interface instead; see docs/dr134/README.md.
-# [[gateways]]
-# id = "dr134"
-# modbus_endpoint = "192.168.1.112:502"
-# manage = true
-# [gateways.management]
-# model = "dr134"
-# host = "192.168.1.112"
-# mac = "d4-ad-20-e2-f8-71"
-# user = "admin"
-# password = "admin"
-#
-# [gateways.management.settings]
-# mode = "multi-host"
-# poll_timeout_ms = 200
-# poll_interval_ms = 50
+# The DR134 below is managed over its web interface; see docs/dr134/README.md.
 
 [[outlets]]
 id = "shower"
@@ -80,7 +65,25 @@ manage = false
 [[gateways]]
 id = "dr134"
 modbus_endpoint = "192.168.1.112:502"
-manage = false
+manage = true
+
+# Enforced at service start; see docs/dr134/README.md. The meters accept no rate above 9600
+# baud, and need at least 25 ms after the probe's reply, so 50 ms leaves a margin.
+[gateways.management]
+model = "dr134"
+host = "192.168.1.112"
+mac = "d4-ad-20-e2-f8-71"
+
+[gateways.management.settings]
+modbus_port = 502
+baud = 9600
+parity = "none"
+data_bits = 8
+stop_bits = 1
+mode = "multi-host"
+poll_timeout_ms = 200
+poll_interval_ms = 50
+abnormal_response = false
 
 # The valves have the Waveshare bus to themselves. The meters and the SBWR probe are on the
 # DR134 behind an isolated hub; see docs/e810/README.md.

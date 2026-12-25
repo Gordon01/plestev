@@ -9,6 +9,10 @@ matters and what it is waiting for.
   check meter 50 against a bucket at about 30 % before calibrating the valve.
   The [jammed gears](k24/README.md#bench-behaviour) were cleared, but
   accuracy under flow has not been checked since.
+- **Hot-branch calibration.** After meter 50 passes the wet bucket check,
+  calibrate valve 70 on `shower-hot`. Its rehearsal was dry; neither its flow
+  curve nor meter accuracy since the gear repair is established. Follow the
+  [live calibration safeguards](bench.md#before-a-live-run).
 - **Wet calibration.** Check whether the [valve 71 flow bump](a20/README.md#valve-71-flow-bump)
   repeats with longer holds near 58–63 % in both directions, against a
   reference hold above 70 %. Compare both meter estimates with independently

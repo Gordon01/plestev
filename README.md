@@ -83,11 +83,14 @@ That document is an efficiency benchmark, not a plumbing safety code.
 ## Home Assistant
 
 Set up the Home Assistant MQTT integration and a private local broker. Plestev
-publishes MQTT Discovery devices for each configured outlet. Mixing outlets
-expose temperature targets, branch-flow sensors and valve command/feedback;
-clean-water outlets expose valve command/feedback and total flow, with no
-temperature entities. Common controls include start/stop, flow target and fault
-reset. Entities follow the service's availability.
+publishes an MQTT Discovery device named after each configured outlet. Its
+controls are **Run**, **Set flow** and, for mixing outlets, **Set temperature**;
+**Reset fault** sits under configuration. The main sensors are **Flow**,
+**Status**, **Fault** and, for mixing outlets, **Temperature**. Branch flows,
+valve targets and positions (in percent), the flow shortfall, sensor and stop
+checks, and the latched fault are diagnostic entities. Home Assistant sorts each
+group by name, so the names keep hot and cold entities together. Entities
+follow the service's availability.
 
 The service subscribes to `homeassistant/status` by default. It blocks new
 starts, targets and resets until Home Assistant is known to be online, but

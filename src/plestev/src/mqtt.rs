@@ -5,7 +5,7 @@ use plestev_devices::a20;
 use rumqttc::{
     Transport,
     v5::{
-        AsyncClient, ConnectionError, Event, EventLoop, MqttOptions,
+        AsyncClient, ConnectionError, Event, EventLoop, Incoming, MqttOptions,
         mqttbytes::{
             QoS,
             v5::{Filter, LastWill, Publish, RetainForwardRule},
@@ -357,20 +357,20 @@ impl MqttBridge {
             if controller.config().temperature_limits().is_some() {
                 self.publish(
                     format!("{root}/valve_hot"),
-                    demand.hot_per_mille.to_string(),
+                    per_mille_as_percent(demand.hot_per_mille),
                     QoS::AtLeastOnce,
                     true,
                 )?;
                 self.publish(
                     format!("{root}/valve_cold"),
-                    demand.cold_per_mille.to_string(),
+                    per_mille_as_percent(demand.cold_per_mille),
                     QoS::AtLeastOnce,
                     true,
                 )?;
             } else {
                 self.publish(
                     format!("{root}/valve"),
-                    demand.clean_per_mille.to_string(),
+                    per_mille_as_percent(demand.clean_per_mille),
                     QoS::AtLeastOnce,
                     true,
                 )?;
@@ -409,7 +409,7 @@ impl MqttBridge {
         let switch = merge(
             common.clone(),
             json!({
-                "name": format!("{} start", outlet.name),
+                "name": "Run",
                 "unique_id": format!("plestev_{}_{}_start", config.installation_id, outlet.id),
                 "state_topic": format!("{root}/start/state"),
                 "command_topic": format!("{root}/start/set"),
@@ -426,7 +426,7 @@ impl MqttBridge {
             let temp_number = merge(
                 common.clone(),
                 json!({
-                    "name": format!("{} target temperature", outlet.name),
+                    "name": "Set temperature",
                     "unique_id": format!("plestev_{}_{}_target_temperature", config.installation_id, outlet.id),
                     "state_topic": format!("{root}/target_temperature/state"),
                     "command_topic": format!("{root}/target_temperature/set"),
@@ -448,7 +448,7 @@ impl MqttBridge {
         let flow_number = merge(
             common.clone(),
             json!({
-                "name": format!("{} target flow", outlet.name),
+                "name": "Set flow",
                 "unique_id": format!("plestev_{}_{}_target_flow", config.installation_id, outlet.id),
                 "state_topic": format!("{root}/target_flow/state"),
                 "command_topic": format!("{root}/target_flow/set"),
@@ -464,99 +464,58 @@ impl MqttBridge {
         let reset = merge(
             common.clone(),
             json!({
-                "name": format!("{} reset fault", outlet.name),
+                "name": "Reset fault",
                 "unique_id": format!("plestev_{}_{}_reset", config.installation_id, outlet.id),
+                "entity_category": "config",
                 "command_topic": format!("{root}/reset/set"),
                 "payload_press": "RESET"
             }),
         );
         self.publish_discovery_payload("button", &format!("{object_id}_reset"), reset)?;
 
-        let mut sensors = vec![(
-            "flow_total",
-            "Total measured flow",
-            "flow_total",
-            "L/min",
-            None,
-        )];
+        // Home Assistant sorts each entity group by name; the names keep related entities
+        // together and leave only the main readings outside the diagnostic group.
+        let mut sensors = vec![
+            Sensor::main("flow_total", "Flow", "L/min"),
+            Sensor::main("state", "Status", ""),
+            Sensor::main("fault", "Fault", ""),
+            Sensor::diagnostic("flow_shortfall", "Flow below target", "L/min"),
+            Sensor::diagnostic("sensor_status", "Sensor readings", ""),
+            Sensor::diagnostic("closure", "Stop check", ""),
+        ];
         match &outlet.kind {
             OutletKind::Mixing { .. } => sensors.extend([
-                (
-                    "temperature",
-                    "Mixed temperature",
-                    "temperature",
-                    "°C",
-                    Some("temperature"),
-                ),
-                ("flow_hot", "Hot branch flow", "flow_hot", "L/min", None),
-                ("flow_cold", "Cold branch flow", "flow_cold", "L/min", None),
-                ("valve_hot", "Hot valve command", "valve_hot", "‰", None),
-                ("valve_cold", "Cold valve command", "valve_cold", "‰", None),
-                (
-                    "valve_hot_feedback",
-                    "Hot valve feedback",
-                    "valve_hot_feedback",
-                    "%",
-                    None,
-                ),
-                (
-                    "valve_cold_feedback",
-                    "Cold valve feedback",
-                    "valve_cold_feedback",
-                    "%",
-                    None,
-                ),
+                Sensor {
+                    device_class: Some("temperature"),
+                    ..Sensor::main("temperature", "Temperature", "°C")
+                },
+                Sensor::diagnostic("flow_hot", "Hot flow", "L/min"),
+                Sensor::diagnostic("flow_cold", "Cold flow", "L/min"),
+                Sensor::diagnostic("valve_hot", "Hot valve target", "%"),
+                Sensor::diagnostic("valve_cold", "Cold valve target", "%"),
+                Sensor::diagnostic("valve_hot_feedback", "Hot valve position", "%"),
+                Sensor::diagnostic("valve_cold_feedback", "Cold valve position", "%"),
             ]),
             OutletKind::Clean { .. } => sensors.extend([
-                ("valve", "Valve command", "valve", "‰", None),
-                (
-                    "valve_feedback",
-                    "Valve feedback",
-                    "valve_feedback",
-                    "%",
-                    None,
-                ),
+                Sensor::diagnostic("valve", "Valve target", "%"),
+                Sensor::diagnostic("valve_feedback", "Valve position", "%"),
             ]),
         }
-        sensors.extend([(
-            "flow_shortfall",
-            "Flow shortfall",
-            "flow_shortfall",
-            "L/min",
-            None,
-        )]);
-        for (object, name, topic, unit, device_class) in sensors {
-            let payload = self.sensor_discovery(
-                object,
-                &format!("{} {name}", outlet.name),
-                &format!("{root}/{topic}"),
-                unit,
-                device_class,
-                &device,
-            );
-            self.publish_discovery_payload("sensor", &format!("{object_id}_{object}"), payload)?;
-        }
-        for (object, name, topic) in [
-            ("state", "Operating state", "state"),
-            ("sensor_status", "Sensor status", "sensor_status"),
-            ("fault", "Fault", "fault"),
-            ("closure", "Flowmeter stopped status", "closure"),
-        ] {
-            let payload = self.sensor_discovery(
-                object,
-                &format!("{} {name}", outlet.name),
-                &format!("{root}/{topic}"),
-                "",
-                None,
-                &device,
-            );
-            self.publish_discovery_payload("sensor", &format!("{object_id}_{object}"), payload)?;
+        for sensor in sensors {
+            let payload =
+                self.sensor_discovery(&sensor, &format!("{root}/{}", sensor.object), &device);
+            self.publish_discovery_payload(
+                "sensor",
+                &format!("{object_id}_{}", sensor.object),
+                payload,
+            )?;
         }
         let fault_binary = merge(
             common,
             json!({
-                "name": format!("{} fault latched", outlet.name),
+                "name": "Fault latched",
                 "unique_id": format!("plestev_{}_{}_fault_latched", config.installation_id, outlet.id),
+                "entity_category": "diagnostic",
                 "state_topic": format!("{root}/fault_latched"),
                 "payload_on": "ON",
                 "payload_off": "OFF"
@@ -577,27 +536,22 @@ impl MqttBridge {
         self.publish(topic, payload.to_string(), QoS::AtLeastOnce, true)
     }
 
-    fn sensor_discovery(
-        &self,
-        object: &str,
-        name: &str,
-        state_topic: &str,
-        unit: &str,
-        device_class: Option<&str>,
-        device: &Value,
-    ) -> Value {
+    fn sensor_discovery(&self, sensor: &Sensor, state_topic: &str, device: &Value) -> Value {
         let mut payload = json!({
-            "name": name,
-            "unique_id": format!("plestev_{object}_{}", state_topic.replace('/', "_")),
+            "name": sensor.name,
+            "unique_id": format!("plestev_{}_{}", sensor.object, state_topic.replace('/', "_")),
             "state_topic": state_topic,
             "availability_topic": self.availability_topic,
             "device": device
         });
-        if !unit.is_empty() {
-            payload["unit_of_measurement"] = json!(unit);
+        if !sensor.unit.is_empty() {
+            payload["unit_of_measurement"] = json!(sensor.unit);
         }
-        if let Some(device_class) = device_class {
+        if let Some(device_class) = sensor.device_class {
             payload["device_class"] = json!(device_class);
+        }
+        if sensor.diagnostic {
+            payload["entity_category"] = json!("diagnostic");
         }
         payload
     }
@@ -620,6 +574,37 @@ impl MqttBridge {
     }
 }
 
+struct Sensor {
+    object: &'static str,
+    name: &'static str,
+    unit: &'static str,
+    device_class: Option<&'static str>,
+    diagnostic: bool,
+}
+
+impl Sensor {
+    fn main(object: &'static str, name: &'static str, unit: &'static str) -> Self {
+        Self {
+            object,
+            name,
+            unit,
+            device_class: None,
+            diagnostic: false,
+        }
+    }
+
+    fn diagnostic(object: &'static str, name: &'static str, unit: &'static str) -> Self {
+        Self {
+            diagnostic: true,
+            ..Self::main(object, name, unit)
+        }
+    }
+}
+
+fn per_mille_as_percent(per_mille: u16) -> String {
+    format!("{:.1}", f64::from(per_mille) / 10.0)
+}
+
 async fn run_event_loop(
     mut eventloop: EventLoop,
     sender: mpsc::Sender<Result<Event, ConnectionError>>,
@@ -627,6 +612,14 @@ async fn run_event_loop(
     loop {
         let event = eventloop.poll().await;
         let failed = event.is_err();
+        // Outgoing packets and acks are not acted on; forwarding them lets a slow control
+        // cycle fill this channel, which stalls the event loop and the publish queue.
+        if !matches!(
+            event,
+            Err(_) | Ok(Event::Incoming(Incoming::ConnAck(_) | Incoming::Publish(_)))
+        ) {
+            continue;
+        }
         if sender.send(event).await.is_err() {
             break;
         }

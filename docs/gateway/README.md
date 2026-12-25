@@ -315,7 +315,7 @@ close write got the killed client's read reply (transaction 9 or 10 instead
 of 0) as its acknowledgement, and the command stopped on the mismatch. The
 write still landed: the valve was closing when the next move started.
 This may explain the mismatched reply to an emergency close in the
-[fourth wet run](../bench.md#before-a-live-run).
+[fourth wet run](../a20/README.md#calibration-runs).
 
 ### Rules for bench use
 

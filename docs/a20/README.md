@@ -311,7 +311,7 @@ shift is the valve's own, probably slack in its gears. A run earlier that
 day agreed with it within 0.1 L/min at 15 %, 20 % and 90–100 %, and within
 0.35 L/min elsewhere.
 
-The [eighth run](../bench.md#before-a-live-run), the next morning, timed
+The [eighth run](#calibration-runs), the next morning, timed
 the measured value. Opening, it agreed with the sixth run within 0.18 L/min
 from 15 % to 32 %, but read
 10.24 L/min at 35 % against 11.02, both from steady windows; the cause is
@@ -354,6 +354,45 @@ use Modbus reply times. The trace cannot tell whether the excess is a
 repeatable feature of the valve. On the wet bench, repeat longer holds near
 58–63 % in both directions and above 70 %, and compare with independently
 timed collected volume. The saved fit is unchanged.
+
+### Calibration runs
+
+Wet `calibrate` runs on the bench, cold mains through each valve and its
+K24 to an open drain. Restarts at double reversals and the K24's lagging
+instantaneous flow shaped the tool; see [Restarts](#restarts) and the
+[K24 notes](../k24/README.md#bench-behaviour).
+
+| Valve | Run | Date | Outcome |
+| --- | --- | --- | --- |
+| 71 | 1–3 | 23 Dec 2026 | Stopped on controller restarts: twice at the first 5 % step, once at the first closing step after a full opening. Each closed with no flow and no TOML. Their flow limits compared readings 60 times too low ([K24 scale](../k24/README.md#registers-used-by-plestev)). |
+| 71 | dry | 23 Dec 2026 | Water shut. Re-sent three lost targets, two in its emergency close, stopped at the 20 % proof point for lack of flow and verified the close. |
+| 71 | 4 | 23 Dec 2026 | Recovered a lost target at 5 %, then timed out at 20 % closing: flow held at 4.05–4.10 L/min, but every window's feedback spread (17–25 counts) exceeded the then 16-count limit. Its emergency zero write got meter 51's read reply (transaction 1107, `[0, 410, 1]`) as its acknowledgement; the close was not verified. |
+| 71 | 5 | 23 Dec 2026 | Stopped at the 20 % proof point. The measured value rose a steady 3.2 L/min while the instantaneous flow crept from 2.17 to 3.30 L/min over 19 s and never settled. |
+| 71 | 6 | 23 Dec 2026 | First complete sweep: 332 s, 43 L, 47 points. Averaging the lagging instantaneous flow put 0.98 L/min of hysteresis at 43 %; its TOML was not kept. |
+| 71 | 7 | 24 Dec 2026 | Stopped in preflight without a write: target unset, feedback 70.5 %. |
+| 71 | 8 | 24 Dec 2026 | Timed the measured value with 3 % closing steps: 483 s, 70 L, 51 points ([archived TOML](https://github.com/Gordon01/plestev/blob/9a3c0f481e23906f171cffaf9523cf682863cf1e/docs/a20/calibrations/valve-71.toml)). Plateau points scattered by ±0.3 L/min, so no plateau was found. |
+| 71 | 9 | 24 Dec 2026 | Took the steady mean reading where the measured value confirmed it (25 of 51 points): 443 s, 62 L. Plateau at 12.26 L/min; 100 % demand commands 6797 counts. Largest hysteresis 0.66 L/min at 23 %. Kept as [`valve-71.toml`](calibrations/valve-71.toml). |
+| 70 | 1 | 25 Dec 2026 | Upstream shutoff partly open: flow levelled near 4.65 L/min, jumped to 12.9 when it was opened mid-run; interrupted at 87 % and closed cleanly. |
+| 70 | 2 | 25 Dec 2026 | 379 s, 55 L, 50 points, one unanswered meter read; restarts only at the two double reversals. Plateau at 13.66 L/min; 100 % demand commands 6612 counts. Largest hysteresis 1.17 L/min, from its [2 % direction shift](#valve-70). Kept as [`valve-70.toml`](calibrations/valve-70.toml). |
+
+### Shut position
+
+The wet sweeps found volume growth near 17 % hot and 14 % cold on the way
+down, and none at the next closing holds near 14 % hot and 11 % cold.
+
+On 26 December 2026, a supervised cold-only trial held valve 71 at a 5 %
+target, approached from 20 %, with hot at zero. Over a 45 s catch its
+feedback read 4.59–5.00 %, meter 51 read 0.00 L/min on all 82 samples with
+unchanged volume, and the operator's container stayed empty; its detection
+limit was not recorded. The meter counted 59 mL on the opening check before
+the hold and 43 mL on the reopening check after it. Every move of the
+retry (20 %, 5 %, 20 %, zero) lost its target once and needed a re-send;
+none was lost during the hold.
+
+Replaying three normal service Stops gave hot/cold closing-edge candidates
+of 13.8 % / 9.2 %, 9.2 % / 0 % and 6.3 % / 2.9 % after the 3 % margin. The
+service learns its parking positions from such candidates; see the
+[README](../../README.md#run-on-mac-with-home-assistant-on-wsl).
 
 ## Simulation
 

@@ -116,7 +116,12 @@ impl OutletRunner {
     }
 
     pub fn start_outlet(&mut self, index: usize, now: Instant, online: bool) -> Result<()> {
-        let reading = self.closed_valve_reading(index)?;
+        let resuming_stop = matches!(self.controller(index)?.state(), OutletState::Stopping);
+        let reading = if resuming_stop {
+            self.reading(index)?
+        } else {
+            self.closed_valve_reading(index)?
+        };
         let supply = self.supply.unwrap_or_default();
         self.controller(index)?
             .start(now, online, supply, reading)?;
@@ -558,6 +563,35 @@ mod tests {
             (hot.target, cold.target),
             (0, a20::encode_per_mille(demand.cold_per_mille).unwrap())
         );
+    }
+
+    #[tokio::test]
+    async fn start_during_stopping_resumes_before_closed_feedback() {
+        let config = config();
+        let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+            .await
+            .unwrap();
+        let mut runner = OutletRunner::start(&config, adapter, &HashMap::new()).await;
+        start(&mut runner, 0);
+        runner.react::<Vec<u8>>(0, None).await.unwrap();
+        crate::advance_test_time(Duration::from_secs(3)).await;
+        runner.cycle::<Vec<u8>>(None).await.unwrap();
+        runner
+            .controller(0)
+            .unwrap()
+            .stop(TokioInstant::now().into_std());
+        runner.react::<Vec<u8>>(0, None).await.unwrap();
+        crate::advance_test_time(Duration::from_millis(100)).await;
+        runner.cycle::<Vec<u8>>(None).await.unwrap();
+        assert_eq!(runner.controllers()[0].state_name(), "stopping");
+        assert!(!runner.samples()[0].as_ref().unwrap().reading.valves_closed);
+
+        runner
+            .start_outlet(0, TokioInstant::now().into_std(), true)
+            .unwrap();
+        assert_eq!(runner.controllers()[0].state_name(), "proving_cold_flow");
+        assert_eq!(runner.controllers()[0].demand().hot_per_mille, 0);
+        assert!(runner.controllers()[0].demand().cold_per_mille > 0);
     }
 
     #[tokio::test]

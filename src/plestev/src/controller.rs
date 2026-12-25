@@ -24,6 +24,7 @@ const COLD_PROOF_VOLUME_L: f64 = 2.0 * PULSE_LITERS;
 const MIN_COLD_FLOW_COMMAND: u16 = 150;
 const HOT_METER_STARTUP_GRACE: Duration = Duration::from_secs(8);
 const METER_PROGRESS_GRACE: Duration = Duration::from_secs(3);
+const METER_VOLUME_ROUNDING_TOLERANCE_L: f64 = 1e-9;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SupplyReading {
@@ -285,10 +286,13 @@ impl OutletController {
         if !ha_online {
             return Err(CommandError::HomeAssistantOffline);
         }
-        if !matches!(self.state, OutletState::Off) {
+        let resuming_stop = matches!(self.state, OutletState::Stopping);
+        if !matches!(self.state, OutletState::Off | OutletState::Stopping) {
             return Err(CommandError::OutletNotIdle);
         }
-        if !reading.is_valid(&self.config) || reading.total_flow_lpm() > MIN_STOPPED_FLOW_LPM {
+        if !reading.is_valid(&self.config)
+            || (!resuming_stop && reading.total_flow_lpm() > MIN_STOPPED_FLOW_LPM)
+        {
             return Err(CommandError::InvalidReadings);
         }
         let mixer = self.config.temperature_limits().is_some();
@@ -479,7 +483,9 @@ impl OutletController {
             let proof_volume = reading
                 .cold_measured_liters
                 .zip(self.cold_proof_start_liters)
-                .is_some_and(|(current, start)| current - start >= COLD_PROOF_VOLUME_L);
+                .is_some_and(|(current, start)| {
+                    current - start + METER_VOLUME_ROUNDING_TOLERANCE_L >= COLD_PROOF_VOLUME_L
+                });
             if proof_volume && reading.hot_flow_lpm <= MIN_STOPPED_FLOW_LPM {
                 self.state = OutletState::Regulating;
                 self.state_since = now;
@@ -732,6 +738,51 @@ mod tests {
         assert_eq!(controller.state_name(), "proving_cold_flow");
         assert_eq!(controller.demand().hot_per_mille, 0);
         assert!(controller.demand().cold_per_mille > 0);
+    }
+
+    #[test]
+    fn start_during_stopping_reopens_cold_and_restarts_cold_proof() {
+        let now = Instant::now();
+        let mut config = config();
+        config.max_run_seconds = 10;
+        let mut controller = OutletController::new(config, now, None);
+        controller
+            .start(now, true, supply(), mixing_reading(0.0, 0.0, 12.0, 10.0))
+            .unwrap();
+        let stop_at = now + Duration::from_millis(100);
+        controller.stop(stop_at);
+
+        let resumed_at = now + Duration::from_millis(200);
+        controller
+            .start(
+                resumed_at,
+                true,
+                supply(),
+                mixing_reading(0.5, 1.0, 20.0, 10.0),
+            )
+            .unwrap();
+        assert_eq!(controller.state_name(), "proving_cold_flow");
+        assert_eq!(
+            controller.deadline,
+            Some(resumed_at + Duration::from_secs(10))
+        );
+        assert_eq!(controller.demand().hot_per_mille, 0);
+        assert!(controller.demand().cold_per_mille > 0);
+
+        controller.step(
+            resumed_at + Duration::from_millis(100),
+            Some(supply()),
+            Some(mixing_reading(0.5, 1.0, 20.0, 10.0 + PULSE_LITERS)),
+        );
+        assert_eq!(controller.state_name(), "proving_cold_flow");
+        assert_eq!(controller.demand().hot_per_mille, 0);
+
+        controller.step(
+            resumed_at + Duration::from_millis(200),
+            Some(supply()),
+            Some(mixing_reading(0.0, 1.0, 20.0, 10.0 + COLD_PROOF_VOLUME_L)),
+        );
+        assert_eq!(controller.state_name(), "regulating");
     }
 
     #[test]

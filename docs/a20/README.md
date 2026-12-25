@@ -57,6 +57,9 @@ with its branch's meter.
   keep reading 0, even after writing 1,500 to `0x0011`. With a 5 s delay and a
   closing action written, a valve left silent for 12 s, and again for 15 s,
   held 30 %. There is no communication-loss fallback to rely on.
+- After one valve acknowledges a function 16 write, the other ignores
+  requests for up to about 200 ms, most of all after a write to `0x0010-0x0011`.
+  Reads need no such gap. See [valves alone](../gateway/README.md#valves-alone).
 
 ### Travel
 

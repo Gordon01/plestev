@@ -71,8 +71,9 @@ A device on the Waveshare bench bus ignores a request that arrives within
 about 150 ms of the other device's reply. Its multi-host mode with a 200 ms
 bus idle time lets clients alternate requests. Measurements, gateway modes
 tried and bench rules are in the [gateway notes](gateway/README.md#observed-behaviour).
-The two valves alone need no such gap, and the Waveshare now uses a
-[20 ms bus idle time](gateway/README.md#valves-alone).
+The two valves need no such gap between reads, but one ignores requests soon
+after the other's write, so the Waveshare keeps its
+[200 ms bus idle time](gateway/README.md#valves-alone).
 
 On the separate DR134 bus, meter 50 can miss a request immediately after
 valve 70's reply. Multi-host mode with a 200 ms poll interval resolved that

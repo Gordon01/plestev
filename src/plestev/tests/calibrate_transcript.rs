@@ -36,8 +36,8 @@ impl Bench {
                     id: "sim-cold".to_owned(),
                     valve_gateway: "sim".to_owned(),
                     valve_unit: 129,
-                    meter_gateway: "sim".to_owned(),
-                    meter_unit: 3,
+                    meter_gateway: Some("sim".to_owned()),
+                    meter_unit: Some(3),
                 }],
                 outlets: vec![Outlet::Clean {
                     branch: "sim-cold".to_owned(),

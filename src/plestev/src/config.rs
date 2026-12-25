@@ -167,7 +167,7 @@ pub struct ProbeInventory {
 pub struct PhysicalBranch {
     pub id: String,
     pub valve: String,
-    pub flowmeter: String,
+    pub flowmeter: Option<String>,
     #[serde(default)]
     pub(crate) calibration_limits: CalibrationLimits,
 }
@@ -265,19 +265,21 @@ impl ServiceConfig {
                         valve.id
                     )
                 })?;
-            let meter = self
-                .flowmeters
-                .iter()
-                .find(|meter| meter.id == branch.flowmeter)
-                .context("validated branch flowmeter disappeared")?;
-            ensure!(
-                document.settings.flowmeter == meter.unit,
-                "curve {} pairs valve {} with flowmeter {}, not configured flowmeter {}",
-                path.display(),
-                valve.unit,
-                document.settings.flowmeter,
-                meter.unit
-            );
+            if let Some(flowmeter) = &branch.flowmeter {
+                let meter = self
+                    .flowmeters
+                    .iter()
+                    .find(|meter| meter.id == *flowmeter)
+                    .context("validated branch flowmeter disappeared")?;
+                ensure!(
+                    document.settings.flowmeter == meter.unit,
+                    "curve {} pairs valve {} with flowmeter {}, not configured flowmeter {}",
+                    path.display(),
+                    valve.unit,
+                    document.settings.flowmeter,
+                    meter.unit
+                );
+            }
             let points = |curve: CalibrationFileCurve| {
                 curve
                     .points
@@ -389,14 +391,13 @@ impl ServiceConfig {
                     let meter = self
                         .flowmeters
                         .iter()
-                        .find(|meter| meter.id == branch.flowmeter)
-                        .context("validated branch meter disappeared")?;
+                        .find(|meter| branch.flowmeter.as_ref() == Some(&meter.id));
                     Ok(plestev_sim::Branch {
                         id: branch.id.clone(),
                         valve_gateway: valve.gateway.clone(),
                         valve_unit: valve.unit,
-                        meter_gateway: meter.gateway.clone(),
-                        meter_unit: meter.unit,
+                        meter_gateway: meter.map(|meter| meter.gateway.clone()),
+                        meter_unit: meter.map(|meter| meter.unit),
                     })
                 })
                 .collect::<Result<_>>()?,
@@ -597,17 +598,23 @@ impl ServiceConfig {
                 branch.valve
             );
             ensure!(
-                flowmeter_by_id.contains_key(branch.flowmeter.as_str()),
-                "branch {} references unknown flowmeter {}",
-                branch.id,
-                branch.flowmeter
-            );
-            ensure!(
-                assigned_devices.insert(branch.valve.as_str())
-                    && assigned_devices.insert(branch.flowmeter.as_str()),
-                "branch {} reuses an assigned device",
+                assigned_devices.insert(branch.valve.as_str()),
+                "branch {} reuses an assigned valve",
                 branch.id
             );
+            if let Some(flowmeter) = &branch.flowmeter {
+                ensure!(
+                    flowmeter_by_id.contains_key(flowmeter.as_str()),
+                    "branch {} references unknown flowmeter {}",
+                    branch.id,
+                    flowmeter
+                );
+                ensure!(
+                    assigned_devices.insert(flowmeter.as_str()),
+                    "branch {} reuses an assigned flowmeter",
+                    branch.id
+                );
+            }
             branch
                 .calibration_limits
                 .validate()
@@ -740,14 +747,15 @@ impl ServiceConfig {
             .iter()
             .find(|branch| branch.id == id)
             .with_context(|| format!("no branch {id} in the configuration"))?;
-        let meter = self
-            .flowmeters
-            .iter()
-            .find(|meter| meter.id == branch.flowmeter)
-            .context("validated branch flowmeter disappeared")?;
+        let meter = branch
+            .flowmeter
+            .as_ref()
+            .and_then(|id| self.flowmeters.iter().find(|meter| meter.id == *id));
         Ok(LocatedBranch {
             valve: self.locate_valve(&branch.valve)?,
-            flowmeter: self.locate(meter.unit, &meter.gateway)?,
+            flowmeter: meter
+                .map(|meter| self.locate(meter.unit, &meter.gateway))
+                .transpose()?,
             calibration_limits: branch.calibration_limits,
         })
     }
@@ -775,7 +783,7 @@ pub(crate) struct Located {
 #[derive(Clone, Debug)]
 pub(crate) struct LocatedBranch {
     pub valve: Located,
-    pub flowmeter: Located,
+    pub flowmeter: Option<Located>,
     pub calibration_limits: CalibrationLimits,
 }
 
@@ -921,6 +929,15 @@ mod tests {
         assert_eq!(config.valves.len(), 2);
         assert_eq!(config.flowmeters.len(), 2);
         assert_eq!(config.branches.len(), 2);
+        let simulation = config.simulated_installation().unwrap();
+        assert_eq!(
+            simulation
+                .branches
+                .iter()
+                .map(|branch| (branch.meter_gateway.as_deref(), branch.meter_unit))
+                .collect::<Vec<_>>(),
+            [(Some("dr134"), Some(50)), (Some("dr134"), Some(51))]
+        );
         assert_eq!(
             config
                 .probes
@@ -940,10 +957,10 @@ mod tests {
                         unit: valve,
                         endpoint: waveshare.clone()
                     },
-                    Located {
+                    Some(Located {
                         unit: meter,
                         endpoint: dr134.clone()
-                    }
+                    })
                 ),
                 "{branch}"
             );
@@ -977,6 +994,36 @@ mod tests {
     }
 
     #[test]
+    fn branch_flowmeters_are_optional_in_simulation_configuration() {
+        let contents = include_str!("../../../config.toml")
+            .replace("flowmeter = \"flowmeter-50\"\n", "")
+            .replace("flowmeter = \"flowmeter-51\"\n", "")
+            .replace(
+                "[[flowmeters]]\nid = \"flowmeter-50\"\ngateway = \"dr134\"\nunit = 50\n\n",
+                "",
+            )
+            .replace(
+                "[[flowmeters]]\nid = \"flowmeter-51\"\ngateway = \"dr134\"\nunit = 51\n\n",
+                "",
+            );
+        let config = ServiceConfig::from_toml(&contents).unwrap();
+        assert!(config.flowmeters.is_empty());
+        assert!(
+            config
+                .branches
+                .iter()
+                .all(|branch| branch.flowmeter.is_none())
+        );
+        let installation = config.simulated_installation().unwrap();
+        assert!(
+            installation
+                .branches
+                .iter()
+                .all(|branch| branch.meter_gateway.is_none() && branch.meter_unit.is_none())
+        );
+    }
+
+    #[test]
     fn service_load_resolves_the_selected_curve_relative_to_the_config() {
         let config_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
         let config = ServiceConfig::load(&config_path).unwrap();
@@ -995,7 +1042,7 @@ mod tests {
     #[test]
     fn inventory_rejects_dangling_references_and_duplicate_units() {
         let mut config = ServiceConfig::from_toml(include_str!("../../../config.toml")).unwrap();
-        config.branches[0].flowmeter = "missing".to_owned();
+        config.branches[0].flowmeter = Some("missing".to_owned());
         assert!(config.validate().is_err());
         let mut config = ServiceConfig::from_toml(include_str!("../../../config.toml")).unwrap();
         config.valves[1].unit = config.valves[0].unit;

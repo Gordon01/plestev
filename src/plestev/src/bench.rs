@@ -293,7 +293,7 @@ impl RigArgs {
         let (valve, flowmeter) = match (branch, valve) {
             (Some(id), _) => {
                 let branch = config.locate_branch(id)?;
-                (branch.valve, Some(branch.flowmeter))
+                (branch.valve, branch.flowmeter)
             }
             (None, Some(id)) => (config.locate_valve(id)?, None),
             (None, None) => bail!("pass --branch or --valve"),
@@ -981,8 +981,8 @@ mod tests {
                 id: "branch".to_owned(),
                 valve_gateway: "sim".to_owned(),
                 valve_unit: 70,
-                meter_gateway: "sim".to_owned(),
-                meter_unit: 50,
+                meter_gateway: Some("sim".to_owned()),
+                meter_unit: Some(50),
             }],
             outlets: vec![Outlet::Clean {
                 branch: "branch".to_owned(),
@@ -1201,9 +1201,12 @@ mod tests {
             let id = &branch.id;
             let branch = config.locate_branch(id)?;
             let valve_unit = branch.valve.unit;
-            let meter_unit = branch.flowmeter.unit;
+            let meter = branch
+                .flowmeter
+                .context("hardware branch read test requires a configured flowmeter")?;
+            let meter_unit = meter.unit;
             let valve_address = resolve(&branch.valve.endpoint).await?;
-            let meter_address = resolve(&branch.flowmeter.endpoint).await?;
+            let meter_address = resolve(&meter.endpoint).await?;
             let mut buses = Buses::new(valve_address, meter_address, Duration::from_millis(1500));
             let valve = buses
                 .valve

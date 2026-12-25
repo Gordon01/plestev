@@ -28,6 +28,9 @@ use tokio_modbus::{
 use tracing::{debug, warn};
 
 pub mod gateway;
+mod mixing;
+
+use mixing::MixedWater;
 
 const DEFAULT_CAPACITY_LPM: f64 = 16.0;
 const DEFAULT_HOT_C: f64 = 60.0;
@@ -138,7 +141,7 @@ struct MeterState {
 
 struct ProbeState {
     device: SbwrProbe,
-    temperature_c: f64,
+    water: MixedWater,
 }
 
 #[derive(Clone)]
@@ -240,10 +243,10 @@ impl Plant {
                 DeviceRef::Probe(probes.len()),
             )?;
             let mut device = SbwrProbe::new(address);
-            device.set_temperature_c(installation.cold_temperature_c);
+            device.set_temperature_c(mixing::ROOM_C);
             probes.push(ProbeState {
                 device,
-                temperature_c: installation.cold_temperature_c,
+                water: MixedWater::new(mixing::ROOM_C),
             });
         }
 
@@ -404,21 +407,19 @@ impl Plant {
                 .step(flow, elapsed_seconds, self.unix_time_s as u32);
         }
         for outlet in &self.outlets {
-            let hot_flow = self.valves[outlet.hot_valve].flow_lpm;
-            let cold_flow = self.valves[outlet.cold_valve].flow_lpm;
-            let total = hot_flow + cold_flow;
-            let target = if total > 0.05 {
-                (hot_flow * self.hot_temperature_c + cold_flow * self.cold_temperature_c) / total
-            } else {
-                self.cold_temperature_c
-            };
-            let alpha = (elapsed_seconds / 0.4).clamp(0.0, 1.0);
-            self.probes[outlet.probe].temperature_c +=
-                (target - self.probes[outlet.probe].temperature_c) * alpha;
-            let temperature = self.probes[outlet.probe].temperature_c;
-            self.probes[outlet.probe]
-                .device
-                .set_temperature_c(temperature);
+            let probe = &mut self.probes[outlet.probe];
+            let temperature = probe.water.step(
+                elapsed_seconds,
+                (
+                    self.valves[outlet.hot_valve].flow_lpm,
+                    self.hot_temperature_c,
+                ),
+                (
+                    self.valves[outlet.cold_valve].flow_lpm,
+                    self.cold_temperature_c,
+                ),
+            );
+            probe.device.set_temperature_c(temperature);
         }
     }
 

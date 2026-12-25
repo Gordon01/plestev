@@ -44,10 +44,6 @@ impl MixedWater {
         }
     }
 
-    pub(crate) fn probe_c(&self) -> f64 {
-        self.probe_c
-    }
-
     /// Advances by `seconds` of the given hot and cold flows and returns the probe reading.
     pub(crate) fn step(
         &mut self,
@@ -106,7 +102,7 @@ mod tests {
     use super::*;
 
     fn run(water: &mut MixedWater, seconds: f64, hot: (f64, f64), cold: (f64, f64)) -> f64 {
-        let mut reading = water.probe_c();
+        let mut reading = water.probe_c;
         for _ in 0..(seconds / 0.05).round() as usize {
             reading = water.step(0.05, hot, cold);
         }

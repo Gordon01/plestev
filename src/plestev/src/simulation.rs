@@ -31,14 +31,18 @@ async fn configured_shower_reaches_its_temperature_and_flow_targets() {
     let mut controller = OutletController::new(config.outlets[0].clone(), now, None);
     controller.start(now, true, supply, readings[0]).unwrap();
 
-    for _ in 0..600 {
+    // The probe lags the mix by about 11 s, as on the bench.
+    let mut hottest_c = f64::MIN;
+    for _ in 0..1800 {
         crate::advance_test_time(Duration::from_millis(50)).await;
         readings = adapter.read_all().await.unwrap();
+        hottest_c = hottest_c.max(readings[0].mixed_temperature_c.unwrap());
         let now = Instant::now().into_std();
         controller.step(now, Some(supply), Some(readings[0]));
         adapter.write_valves(0, controller.demand()).await.unwrap();
     }
 
+    assert!(hottest_c <= 38.5, "overshot to {hottest_c} °C");
     assert_eq!(
         controller.state_name(),
         "regulating",

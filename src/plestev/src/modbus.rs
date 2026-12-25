@@ -443,7 +443,7 @@ mod tests {
         let mut adapter = ModbusAdapter::connect(&config).await.unwrap();
         let readings = adapter.read_all().await.unwrap();
         assert_eq!(readings.len(), 1);
-        assert_eq!(readings[0].mixed_temperature_c, Some(12.0));
+        assert_eq!(readings[0].mixed_temperature_c, Some(22.9));
         assert_eq!(readings[0].total_flow_lpm(), 0.0);
         adapter
             .write_valves(

@@ -413,6 +413,17 @@ pub enum ValveFeedback {
     },
 }
 
+impl ValveFeedback {
+    pub(crate) fn statuses(self) -> impl Iterator<Item = a20::Status> {
+        match self {
+            Self::Clean { valve } => [Some(valve), None],
+            Self::Mixing { hot, cold, .. } => [Some(hot), Some(cold)],
+        }
+        .into_iter()
+        .flatten()
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct TimedMeterReading {
     pub snapshot: k24::Snapshot,

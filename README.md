@@ -64,8 +64,9 @@ Branch flowmeters may be omitted from the inventory, but that does not enable
 meterless operation: an outlet without a complete, fresh sensor sample cannot
 start, and a sensor failure faults only its active outlet. Other outlets keep
 running. A mixing outlet still proves cold flow before opening hot and
-monitors both branch meters while regulating. Sensor recovery makes the outlet
-eligible for an explicit fault reset; it never restarts the outlet
+monitors both branch meters while regulating. A valve error faults the
+outlet. Start and explicit fault reset require the valves to report zero
+targets, closed feedback, and no errors. Recovery never restarts the outlet
 automatically. The `sensor_status` and `closure` MQTT entities distinguish
 unavailable sensors and meter-reported stopped flow from verified physical
 closure.

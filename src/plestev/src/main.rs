@@ -244,9 +244,7 @@ fn apply_command(command: &MqttCommand, ha_online: bool, runner: &mut OutletRunn
             runner.controller(index)?.set_flow_target(flow)?;
         }
         MqttCommand::Reset(index) => {
-            let reading = runner.reading(index)?;
-            let supply = runner.supply().unwrap_or_default();
-            runner.controller(index)?.reset_fault(supply, reading)?;
+            runner.reset_outlet(index)?;
         }
     }
     Ok(())

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use plestev_devices::k24;
+use plestev_devices::{a20, k24};
 use thiserror::Error;
 use tokio::time::{Duration, sleep, timeout};
 
@@ -21,6 +21,12 @@ pub(crate) struct CloseBranch {
     pub valve: DeviceHandle,
     pub meter: Option<DeviceHandle>,
     pub last_proven: Option<k24::Snapshot>,
+}
+
+pub(crate) fn valve_reports_closed(status: a20::Status) -> bool {
+    status.target == 0
+        && status.error == 0
+        && status.feedback.unsigned_abs() <= CLOSED_FEEDBACK_TOLERANCE as u16
 }
 
 #[derive(Default)]
@@ -85,9 +91,8 @@ async fn close<const N: usize>(
                     send_zero(installation, branch.valve).await;
                 }
                 Ok(status) => {
-                    valves_closed &= status.address == u16::from(unit)
-                        && status.error == 0
-                        && status.feedback.unsigned_abs() <= CLOSED_FEEDBACK_TOLERANCE as u16;
+                    valves_closed &=
+                        status.address == u16::from(unit) && valve_reports_closed(status);
                 }
                 Err(error) => {
                     valves_closed = false;

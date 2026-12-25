@@ -8,7 +8,7 @@ use super::{
 use crate::{
     config::ServiceConfig,
     controller::{OutletController, OutletState},
-    modbus::{ModbusAdapter, OutletSample, ReadError, ValveFeedback},
+    modbus::{ModbusAdapter, OutletSample, ReadError},
     runner::OutletRunner,
     trace::{Event, Trace},
 };
@@ -99,13 +99,6 @@ fn check(
         sample.reading.total_flow_lpm() <= setup.max_flow_lpm,
         "combined flow exceeds the run limit {:.2} L/min",
         setup.max_flow_lpm
-    );
-    let ValveFeedback::Mixing { hot, cold, .. } = sample.valves else {
-        bail!("controller plan requires a mixing outlet");
-    };
-    ensure!(
-        hot.error == 0 && cold.error == 0,
-        "mixing valve reported an error"
     );
     let demand = controller.demand();
     ensure!(

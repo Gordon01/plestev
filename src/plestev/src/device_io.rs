@@ -15,7 +15,7 @@ pub(crate) const CLOSED_FEEDBACK_TOLERANCE: i16 = 150;
 pub(crate) const CLOSED_FLOW_LPM: f64 = 0.1;
 
 mod closure;
-pub(crate) use closure::{CloseBranch, CloseError, close_and_verify};
+pub(crate) use closure::{CloseBranch, CloseError, close_and_verify, valve_reports_closed};
 
 #[derive(Clone, Copy)]
 pub(crate) struct DeviceHandle {

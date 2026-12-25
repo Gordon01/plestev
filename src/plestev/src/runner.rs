@@ -10,8 +10,10 @@ use tracing::{error, warn};
 
 use crate::{
     config::ServiceConfig,
-    controller::{OutletController, OutletReading, OutletState, SupplyReading, ValveDemand},
-    device_io::CloseError,
+    controller::{
+        CommandError, OutletController, OutletReading, OutletState, SupplyReading, ValveDemand,
+    },
+    device_io::{CloseError, valve_reports_closed},
     meter_progress::MeterProgress,
     modbus::{MeterFeedback, ModbusAdapter, OutletSample, ReadError, ValveFeedback},
     trace::{Event, Trace},
@@ -78,6 +80,9 @@ impl OutletRunner {
                     "startup sensor read unavailable"
                 );
             }
+            if let Ok(sample) = sample {
+                trip_on_valve_error(controller, sample.valves, now);
+            }
             controller.step(
                 now,
                 runner.supply,
@@ -104,11 +109,18 @@ impl OutletRunner {
     }
 
     pub fn start_outlet(&mut self, index: usize, now: Instant, online: bool) -> Result<()> {
-        let reading = self.reading(index)?;
+        let reading = self.closed_valve_reading(index)?;
         let supply = self.supply.unwrap_or_default();
         self.controller(index)?
             .start(now, online, supply, reading)?;
         self.progress[index] = Default::default();
+        Ok(())
+    }
+
+    pub fn reset_outlet(&mut self, index: usize) -> Result<()> {
+        let reading = self.closed_valve_reading(index)?;
+        let supply = self.supply.unwrap_or_default();
+        self.controller(index)?.reset_fault(supply, reading)?;
         Ok(())
     }
 
@@ -117,11 +129,26 @@ impl OutletRunner {
     }
 
     pub fn reading(&self, index: usize) -> Result<OutletReading> {
+        Ok(self.sample(index)?.reading)
+    }
+
+    fn closed_valve_reading(&self, index: usize) -> Result<OutletReading> {
+        let sample = self.sample(index)?;
+        if let Some(valve) = sample
+            .valves
+            .statuses()
+            .find(|&status| !valve_reports_closed(status))
+        {
+            return Err(CommandError::ValveNotClosed(valve.address).into());
+        }
+        Ok(sample.reading)
+    }
+
+    fn sample(&self, index: usize) -> Result<&OutletSample> {
         self.samples
             .get(index)
             .with_context(|| format!("missing Modbus readings for outlet {index}"))?
             .as_ref()
-            .map(|sample| sample.reading)
             .map_err(|error| {
                 anyhow::anyhow!("outlet {index} has no fresh valid sensor sample: {error:#}")
             })
@@ -175,6 +202,7 @@ impl OutletRunner {
                 }
             } else if let Ok(sample) = sample {
                 observe_meters(progress, sample);
+                trip_on_valve_error(controller, sample.valves, now);
             }
             controller.step(
                 now,
@@ -314,6 +342,26 @@ impl OutletRunner {
     }
 }
 
+fn trip_on_valve_error(controller: &mut OutletController, valves: ValveFeedback, now: Instant) {
+    if !controller.has_fault()
+        && let Some(status) = valves.statuses().find(|status| status.error != 0)
+    {
+        warn!(
+            outlet = %controller.config().id,
+            unit = status.address,
+            status = status.error,
+            "outlet tripped on a valve error"
+        );
+        controller.trip(
+            now,
+            format!(
+                "valve {} reports error status {}",
+                status.address, status.error
+            ),
+        );
+    }
+}
+
 fn observe_meters(progress: &mut [MeterProgress; 2], sample: &OutletSample) {
     use plestev_devices::a20::{DEAD_BAND, FULL_SCALE};
 
@@ -354,11 +402,13 @@ fn observe_meters(progress: &mut [MeterProgress; 2], sample: &OutletSample) {
 mod tests {
     use std::path::Path;
 
+    use plestev_devices::a20;
+
     use super::*;
     use crate::{
         config::{OutletKind, PhysicalBranch},
         installation::Mode,
-        modbus::ValveFeedback,
+        modbus::{Bus, IO_TIMEOUT},
     };
 
     fn config() -> ServiceConfig {
@@ -424,6 +474,48 @@ mod tests {
             panic!("expected mixing feedback");
         };
         assert_eq!((hot.target, cold.target), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn valve_error_latches_a_fault_and_blocks_reset_until_closed_readback() {
+        let config = config();
+        let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+            .await
+            .unwrap();
+        let mut runner = OutletRunner::start(&config, adapter, &HashMap::new()).await;
+        let valve = &config
+            .valves
+            .iter()
+            .find(|valve| valve.id == "valve-71")
+            .unwrap();
+        let endpoint = runner.simulator().unwrap().address(&valve.gateway).unwrap();
+        let mut bus = Bus::new_simulated(endpoint, IO_TIMEOUT);
+        start(&mut runner, 0);
+        runner.cycle::<Vec<u8>>(None).await.unwrap();
+        bus.write_registers(valve.unit, a20::ERROR_STATUS, &[1])
+            .await
+            .unwrap();
+
+        runner.cycle::<Vec<u8>>(None).await.unwrap();
+        assert!(runner.controllers()[0].has_fault());
+        assert_eq!(runner.controllers()[0].demand(), ValveDemand::default());
+        assert_eq!(bus.read_valve(valve.unit).await.unwrap().target, 0);
+        let error = runner.reset_outlet(0).unwrap_err();
+        assert_eq!(
+            error.downcast_ref(),
+            Some(&CommandError::ValveNotClosed(u16::from(valve.unit)))
+        );
+
+        bus.write_registers(valve.unit, a20::ERROR_STATUS, &[0])
+            .await
+            .unwrap();
+        crate::advance_test_time(Duration::from_secs(2)).await;
+        runner.cycle::<Vec<u8>>(None).await.unwrap();
+        assert!(runner.controllers()[0].has_fault());
+        runner.reset_outlet(0).unwrap();
+        assert!(matches!(runner.controllers()[0].state(), OutletState::Off));
+        start(&mut runner, 0);
+        assert_eq!(runner.controllers()[0].demand().hot_per_mille, 0);
     }
 
     #[tokio::test]

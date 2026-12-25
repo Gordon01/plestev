@@ -63,6 +63,7 @@ v_port_angle_degrees = 30
 curve = "docs/a20/calibrations/valve-71.toml"
 # Cold passed a supervised container catch at 5%; hot parks only after its own check.
 parking = true
+installed = 2026-12-22
 
 [[flowmeters]]
 id = "flowmeter-50"

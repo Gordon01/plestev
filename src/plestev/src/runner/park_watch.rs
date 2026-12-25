@@ -11,6 +11,8 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// The bench buses drop an isolated reply about once a minute.
 const MAX_MISSED_SAMPLES: u8 = 3;
 const VOLUME_ROUNDING_L: f64 = 1e-9;
+/// Flat time is credited while parking lasts, so a service stop loses at most this much.
+const CREDIT_EVERY: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Verdict {
@@ -22,8 +24,12 @@ pub(super) enum Verdict {
     },
     /// The meter can no longer vouch for the parked valve.
     Unverified,
-    /// Parking ended after the meter stayed flat for `flat_for`.
-    Held { flat_for: Duration },
+    /// The meter stayed flat for `flat_for` since the last credit while the valve sat at
+    /// `parked_per_mille`.
+    Held {
+        parked_per_mille: u16,
+        flat_for: Duration,
+    },
 }
 
 /// Watches one channel's meter while its valve is parked above zero.
@@ -53,6 +59,7 @@ impl ParkWatch {
     ) -> Option<Verdict> {
         if parked_per_mille != self.parked_per_mille {
             let held = self.flat_since.map(|since| Verdict::Held {
+                parked_per_mille: self.parked_per_mille,
                 flat_for: now.saturating_duration_since(since),
             });
             *self = Self {
@@ -96,8 +103,16 @@ impl ParkWatch {
                 flow_lpm: meter.flow_lpm,
             });
         }
-        self.flat_since.get_or_insert(rest.since + SETTLE);
-        None
+        let since = *self.flat_since.get_or_insert(rest.since + SETTLE);
+        let flat_for = now.saturating_duration_since(since);
+        if flat_for < CREDIT_EVERY {
+            return None;
+        }
+        self.flat_since = Some(now);
+        Some(Verdict::Held {
+            parked_per_mille,
+            flat_for,
+        })
     }
 }
 
@@ -174,7 +189,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn flat_parking_reports_its_duration_and_lost_meters_release_it() {
+    async fn flat_parking_is_credited_while_it_lasts_and_lost_meters_release_it() {
         let mut watch = ParkWatch::default();
         let start = Instant::now();
         let at = |seconds: u64| start + Duration::from_secs(seconds);
@@ -182,10 +197,19 @@ mod tests {
             let sample = Some(branch(at(seconds), 50, 1.0, 0.0));
             assert_eq!(watch.observe(at(seconds), 50, sample, true, true), None);
         }
+        let sample = Some(branch(at(602), 50, 1.0, 0.0));
         assert_eq!(
-            watch.observe(at(602), 0, None, true, true),
+            watch.observe(at(602), 50, sample, true, true),
             Some(Verdict::Held {
+                parked_per_mille: 50,
                 flat_for: Duration::from_secs(600)
+            })
+        );
+        assert_eq!(
+            watch.observe(at(700), 0, None, true, true),
+            Some(Verdict::Held {
+                parked_per_mille: 50,
+                flat_for: Duration::from_secs(98)
             })
         );
 

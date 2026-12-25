@@ -1272,6 +1272,7 @@ mod tests {
             v_port_angle_degrees: 30,
             curve: None,
             parking: false,
+            installed: None,
             flow_model: plestev_devices::curve::ValveFlowModel::Linear,
         });
         config.flowmeters.push(FlowmeterInventory {

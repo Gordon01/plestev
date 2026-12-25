@@ -199,17 +199,25 @@ prove physical closure.
 A valve with `parking = true` in its `[[valves]]` entry closes on a normal
 Stop only to its learned no-flow position instead of zero, approaching from
 above, and Start accepts it there. The position is learned per valve in
-`parking.json` next to `faults.json`: each normal Stop whose counters stay
-flat while closing adds a candidate, and the valve parks at the lowest of
-its latest five candidates younger than 14 days, capped at 15%. It parks
-only after two Stop candidates, and only while its meter has proven it
-counts in the current run; otherwise it closes to zero. If the branch meter
-counts volume or flow after the valve settles at its parking position, the
-service closes it to zero and records a position 3% lower. Flat parked time
-is recorded as evidence. Startup, faults, resets and service shutdown still
-close to zero. Records are tied to the valve gateway and unit; after
-replacing a valve at the same address, delete its entry from
-`parking.json`.
+`parking.json` next to `faults.json`. Each normal Stop whose counters stay
+flat while closing proposes a candidate, and the valve parks at the lowest
+of its latest five candidates younger than 14 days, capped at 15%, once two
+Stops have proposed one. Time parked with flat counters is credited to the
+parked position every 10 minutes. A position with an hour of flat parked
+time at or above it is trusted, and later low Stop candidates cannot pull
+the valve below it; a few seconds of flat counters during a Stop are weak
+evidence next to an hour parked. The valve parks only while its meter has
+proven it counts in the current run; otherwise it closes to zero. If the
+branch meter counts volume or flow after the valve settles at its parking
+position, the service closes it to zero, records a position 3% lower and
+forgets the parked time at and above the leaking position. Startup, faults,
+resets and service shutdown still close to zero.
+
+A parking valve must also set `installed`, the date it was fitted, as a
+TOML date such as `installed = 2026-12-22`. The A20 has no serial number to
+read, so the date identifies the valve: change it when the valve is
+replaced, and the service forgets everything the old valve taught it.
+Moving a valve to another unit or gateway keeps what it learned.
 
 ## NixOS service
 

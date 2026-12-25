@@ -12,6 +12,7 @@ use plestev_devices::{
     sbwr,
 };
 use serde::Deserialize;
+use toml::value::{Date, Datetime};
 
 use crate::net::{self, Endpoint};
 
@@ -144,6 +145,10 @@ pub struct ValveInventory {
     /// Park at the learned no-flow position after a normal Stop instead of at zero.
     #[serde(default)]
     pub parking: bool,
+    /// When this valve was fitted. The A20 has no serial register, so a new date is how a
+    /// replaced valve sheds what the old one taught; parking valves must set it.
+    #[serde(default, deserialize_with = "install_date")]
+    pub installed: Option<Date>,
     #[serde(skip, default = "linear_flow_model")]
     pub(crate) flow_model: ValveFlowModel,
 }
@@ -541,6 +546,11 @@ impl ServiceConfig {
                 "valve {} has invalid geometry",
                 valve.id
             );
+            ensure!(
+                !valve.parking || valve.installed.is_some(),
+                "valve {} parks, so it needs an installed date",
+                valve.id
+            );
             valve_by_id.insert(valve.id.as_str(), valve);
         }
         for meter in &self.flowmeters {
@@ -824,6 +834,19 @@ fn probe_address<'de, D: serde::Deserializer<'de>>(input: D) -> Result<sbwr::Add
         .ok_or_else(|| serde::de::Error::custom(format_args!("probe unit {unit} is outside 1-247")))
 }
 
+fn install_date<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Date>, D::Error> {
+    match Datetime::deserialize(input)? {
+        Datetime {
+            date: Some(date),
+            time: None,
+            offset: None,
+        } => Ok(Some(date)),
+        other => Err(serde::de::Error::custom(format_args!(
+            "installed must be a date such as 2026-12-22, not {other}"
+        ))),
+    }
+}
+
 #[derive(Deserialize)]
 struct CalibrationFile {
     settings: CalibrationFileSettings,
@@ -1059,5 +1082,15 @@ mod tests {
         // Above the SBWR's address range, which a valve or meter could use.
         let config = include_str!("../../../config.toml").replace("unit = 30", "unit = 248");
         assert!(ServiceConfig::from_toml(&config).is_err());
+    }
+
+    #[test]
+    fn parking_valves_need_an_install_date_and_nothing_finer() {
+        let config = include_str!("../../../config.toml");
+        assert!(config.contains("installed = 2026-12-22\n"));
+        let undated = config.replace("installed = 2026-12-22\n", "");
+        assert!(ServiceConfig::from_toml(&undated).is_err());
+        let timed = config.replace("installed = 2026-12-22", "installed = 2026-12-22T10:00:00");
+        assert!(ServiceConfig::from_toml(&timed).is_err());
     }
 }

@@ -33,9 +33,10 @@ matters and what it is waiting for.
   water. Only valve 71 opts in. Before trusting it live: diagnose and reset
   the latched unit 71 target-write timeout (every move in the cold trial
   needed a resend), supervise the first parked cold Stop, and run a hot
-  container catch before enabling valve 70. Hours of flat parked counters
-  are recorded but do not yet raise confidence; a jammed meter remains the
-  residual risk.
+  container catch before enabling valve 70. An hour of flat parked counters
+  makes a position trusted; a jammed meter remains the residual risk. The
+  `installed` date for valve 71 is the repository's first date, not a
+  recorded fitting date; correct it if known.
 - **Dashboard response.** Measure click-to-confirmed-state latency on a live
   run, separately from valve motion and probe response. The service now
   coalesces pending same-type setpoints per outlet and records MQTT receipt

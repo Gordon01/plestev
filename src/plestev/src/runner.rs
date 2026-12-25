@@ -32,7 +32,7 @@ use crate::{
         MeterFeedback, ModbusAdapter, ModbusReader, OutletSample, ReadError, SampleUpdate,
         TimedMeterReading, ValveFeedback,
     },
-    parking::ParkingStore,
+    parking::{ParkingStore, TRUSTED_FLAT},
     trace::{Event, Trace},
 };
 
@@ -764,25 +764,33 @@ fn settle_parking(
             );
             (Event::ParkReleased, format!("channel={channel}"))
         }
-        Verdict::Held { flat_for } => {
-            if let Err(error) = parking.record_flat(index, channel, flat_for) {
-                warn!(
-                    error = format_args!("{error:#}"),
-                    "could not save parked flat time; control continues"
-                );
-            }
-            let total = parking.flat_seconds(index, channel);
+        Verdict::Held {
+            parked_per_mille,
+            flat_for,
+        } => {
+            let flat_s = parking
+                .record_flat(index, channel, parked_per_mille, flat_for, now)
+                .unwrap_or_else(|error| {
+                    warn!(
+                        error = format_args!("{error:#}"),
+                        "could not save parked flat time; control continues"
+                    );
+                    0
+                });
+            let trusted = flat_s >= TRUSTED_FLAT.as_secs();
             info!(
                 outlet,
                 channel,
-                flat_s = flat_for.as_secs(),
-                total_flat_s = total,
+                parked_per_mille,
+                credited_s = flat_for.as_secs(),
+                flat_s,
+                trusted,
                 "parked valve held with flat meters"
             );
             (
                 Event::ParkHeld,
                 format!(
-                    "channel={channel}; flat_s={:.1}; total_flat_s={total}",
+                    "channel={channel}; parked_per_mille={parked_per_mille}; credited_s={:.1}; flat_s={flat_s}; trusted={trusted}",
                     flat_for.as_secs_f64()
                 ),
             )

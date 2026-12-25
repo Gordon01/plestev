@@ -115,6 +115,11 @@ impl OutletRunner {
         self.supply
     }
 
+    #[cfg(test)]
+    pub(crate) fn simulator(&self) -> Option<&plestev_sim::Simulator> {
+        self.io.simulator()
+    }
+
     pub async fn cycle<W: Write>(&mut self, trace: Option<&mut Trace<W>>) -> Result<()> {
         self.cycle_step(trace, "", |_, _| Ok(())).await
     }

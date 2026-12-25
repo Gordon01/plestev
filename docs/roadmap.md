@@ -49,16 +49,14 @@ matters and what it is waiting for.
   in the earlier valve-and-meter setup.
   Check RS-485 termination; Waveshare's FAQ recommends removing 120 Ω
   resistors on short buses.
-- **Hardware control.** The service remains simulation-only and requires the
-  explicit `--simulate` flag. Physical
-  operation needs accurate register maps, independent hardware protections
-  and a separate safety review. Cold-flow proof now waits for fresh K24
-  measured-volume growth, requires two pulse increments, and monitors for
-  stopped or falling volume during regulation. The mixing simulations run
-  again and allow for measured meter settling, but these checks are not
-  validated safety thresholds for physical operation. The valve ignores
-  corrections of about 1.1 % or less and restarts at many reversals; the
-  service does not yet use the mix command's shared closure check, which
-  refuses to verify stopped flow without observed meter progress. Its
-  control thresholds have not been validated on live hardware. Keep physical
-  control blocked pending the hardware-specific safety design.
+- **Attended regulation gate.** Keep the service and `mix` simulation-only.
+  At measured bench cadence, the [cold-loss rehearsal](mixing/README.md#regulation-safety-rehearsal)
+  exceeded 42 °C before the controller requested hot closure. Verify
+  independent anti-scald protection that also works on cold-water loss,
+  power loss and lost communications. Have the installation and proposed
+  failure policy reviewed separately before any live trial.
+- **Regulation and shutdown.** Rehearse changing supply at bench cadence,
+  including stable temperature and flow targets, verified closure through the
+  shared I/O, and Home Assistant command and fault recovery. The valve ignores
+  corrections of about 1.1 % or less and restarts at many reversals; nominal
+  simulation does not establish physical control limits.

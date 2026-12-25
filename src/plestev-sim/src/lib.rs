@@ -133,6 +133,7 @@ struct ValveState {
     opening: bool,
     flow_lpm: f64,
     pressure_scaled: bool,
+    supply_available: bool,
 }
 
 struct MeterState {
@@ -213,6 +214,7 @@ impl Plant {
                 opening: true,
                 flow_lpm: 0.0,
                 pressure_scaled: false,
+                supply_available: true,
             });
         }
         for meter in &installation.meters {
@@ -388,12 +390,16 @@ impl Plant {
                 valve.opening = false;
             }
             valve.last_position = position;
-            let flow = valve.flow_model.flow_at(position * 100.0, valve.opening)
-                * if valve.pressure_scaled {
-                    pressure_scale
-                } else {
-                    1.0
-                };
+            let flow = if valve.supply_available {
+                valve.flow_model.flow_at(position * 100.0, valve.opening)
+                    * if valve.pressure_scaled {
+                        pressure_scale
+                    } else {
+                        1.0
+                    }
+            } else {
+                0.0
+            };
             proposed.push(flow);
         }
         let proposed_total: f64 = proposed.iter().sum();
@@ -624,6 +630,21 @@ impl Simulator {
             bail!("the simulator has no probe {gateway}:{unit}");
         };
         Ok(plant.probes[index].water.water_temperature_c())
+    }
+
+    /// Interrupts the water supply upstream of a simulated valve without changing its feedback.
+    pub fn cut_branch_supply(&self, gateway: &str, unit: u8) -> Result<()> {
+        let mut plant = self.state.lock().expect("simulated plant mutex poisoned");
+        let Some(&DeviceRef::Valve(index)) = plant
+            .gateways
+            .iter()
+            .find(|item| item.id == gateway)
+            .and_then(|item| item.devices.get(&unit))
+        else {
+            bail!("the simulator has no valve {gateway}:{unit}");
+        };
+        plant.valves[index].supply_available = false;
+        Ok(())
     }
 
     pub fn restart_valve_on_reversals(&self, gateway: &str, unit: u8, reversals: u8) -> Result<()> {

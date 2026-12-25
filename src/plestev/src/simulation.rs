@@ -188,3 +188,5 @@ async fn meterless_mixing_experiment_exposes_probe_lag_after_cold_loss() {
              probe at {probe_trip:?}; peak modeled water before the close command: {max_water_c:.1} °C"
     );
 }
+
+mod safety;

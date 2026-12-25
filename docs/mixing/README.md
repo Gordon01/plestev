@@ -151,3 +151,26 @@ threshold about 2.7 s after cold closure was commanded. The probe crossed
 about 3.6 s later, by which time the modeled water had reached 52 °C.
 These are simulation results, not physical timing guarantees. The experiment
 does not change the service's cold-flow checks or enable meterless operation.
+
+## Regulation safety rehearsal
+
+The checked-in regulation plan settled within 0.5 °C of 38 °C and within
+0.5 L/min of the 6 and 5 L/min targets at a 500 ms simulated sample cadence.
+That did not carry over to the bench cadence. With a 1.4 s sample interval,
+the probe was at 40.0 °C before fault injection while targeting 38 °C and
+6 L/min. When the simulator cut the cold supply just after a sample, the
+cold valve still indicated open. Modeled water at the probe reached 42 °C
+after about 2.2 s and peaked at 52 °C. The controller did not command zero
+hot opening until 4.2 s, before accounting for how long the valve took to
+close.
+
+```sh
+nix develop -c cargo test -p plestev --lib cold_supply_loss_at_bench_cadence -- --nocapture
+```
+
+The proposed 5 s missing-sample trip is longer than this excursion even
+before valve travel. The 30-percentage-point reduction on a failed sample
+does not address cold loss with successful reads. Neither qualifies as
+anti-scald protection. Live regulation stays blocked until independent
+protection is confirmed on the installation and a separate safety review
+accepts the timing and failure behavior.

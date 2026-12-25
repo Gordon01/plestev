@@ -64,7 +64,8 @@ and the sum of step holds plus a 5 s per-step execution margin must fit the
 run-time limit. Valve writes are separated by 200 ms because the A20
 controllers can ignore a write too soon after the other valve's reply.
 
-Each run gets a unique CSV in `docs/mixing/runs/`. One row per sample includes
+Each run gets a unique CSV in `docs/mixing/runs/`, in the same format as the
+service's `--trace` output. One row per sample includes
 valve target, feedback and error; each meter's flow, total, measured volume
 and clock; probe temperature and raw registers `0x0007` and `0x0009`; and
 elapsed time for each device reply. Event rows record settings, step starts,

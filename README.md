@@ -125,6 +125,10 @@ nix develop -c cargo run --locked -p plestev -- \
   --config ./config.toml --simulate --state-dir target/plestev-mac-debug-state
 ```
 
+Pass `--trace <new-file.csv>` to collect timed outlet samples, command and retry
+events, trips, and shutdown results in the same CSV format as `mix`. If a trace
+write fails, the simulator runner stops and sends emergency zero targets.
+
 Or in VS Code, install CodeLLDB, open the workspace with Cargo from
 `nix develop` on `PATH` (for example, run `code .` from that shell), and
 select **Plestev simulator (Mac, WSL MQTT)**. Run only one copy at a time:

@@ -357,13 +357,65 @@ pub struct OutletSample {
     pub reading: OutletReading,
     pub valves: ValveFeedback,
     pub meters: MeterFeedback,
-    pub probe: Option<sbwr::Snapshot>,
+    pub probe: Option<(sbwr::Snapshot, Instant)>,
+}
+
+impl From<MixingSample> for OutletSample {
+    fn from(sample: MixingSample) -> Self {
+        let MixingSample {
+            hot_valve,
+            cold_valve,
+            hot_meter: hot,
+            cold_meter: cold,
+            probe,
+            received_at:
+                [
+                    hot_valve_at,
+                    cold_valve_at,
+                    hot_received_at,
+                    cold_received_at,
+                    probe_at,
+                ],
+        } = sample;
+        Self {
+            reading: OutletReading {
+                hot_flow_lpm: hot.flow_lpm,
+                cold_flow_lpm: cold.flow_lpm,
+                mixed_temperature_c: Some(probe.temperature_c),
+                clean_flow_lpm: None,
+                hot_measured_liters: Some(hot.measured_liters),
+                cold_measured_liters: Some(cold.measured_liters),
+            },
+            valves: ValveFeedback::Mixing {
+                hot: hot_valve,
+                cold: cold_valve,
+                received_at: [hot_valve_at, cold_valve_at],
+            },
+            meters: MeterFeedback::Mixing {
+                hot: TimedMeterReading {
+                    snapshot: hot,
+                    received_at: hot_received_at,
+                },
+                cold: TimedMeterReading {
+                    snapshot: cold,
+                    received_at: cold_received_at,
+                },
+            },
+            probe: Some((probe, probe_at)),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum ValveFeedback {
-    Clean { valve: a20::Status },
-    Mixing { hot: a20::Status, cold: a20::Status },
+    Clean {
+        valve: a20::Status,
+    },
+    Mixing {
+        hot: a20::Status,
+        cold: a20::Status,
+        received_at: [Instant; 2],
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -434,47 +486,10 @@ impl ModbusAdapter {
     pub async fn read_all(&self) -> Vec<Result<OutletSample, ReadError>> {
         let installation = &self.installation;
         join_all(self.outlets.iter().map(|outlet| async {
-            let result: Result<(
-                OutletReading,
-                ValveFeedback,
-                MeterFeedback,
-                Option<sbwr::Snapshot>,
-            )> = async {
+            let result: Result<OutletSample> = async {
                 match &outlet.channels {
                     ChannelLayout::Mixing { outlet, .. } => {
-                        let MixingSample {
-                            hot_valve,
-                            cold_valve,
-                            hot_meter: hot,
-                            cold_meter: cold,
-                            probe,
-                            received_at: [_, _, hot_received_at, cold_received_at, _],
-                        } = outlet.sample(installation, false).await?;
-                        Ok((
-                            OutletReading {
-                                hot_flow_lpm: hot.flow_lpm,
-                                cold_flow_lpm: cold.flow_lpm,
-                                mixed_temperature_c: Some(probe.temperature_c),
-                                clean_flow_lpm: None,
-                                hot_measured_liters: Some(hot.measured_liters),
-                                cold_measured_liters: Some(cold.measured_liters),
-                            },
-                            ValveFeedback::Mixing {
-                                hot: hot_valve,
-                                cold: cold_valve,
-                            },
-                            MeterFeedback::Mixing {
-                                hot: TimedMeterReading {
-                                    snapshot: hot,
-                                    received_at: hot_received_at,
-                                },
-                                cold: TimedMeterReading {
-                                    snapshot: cold,
-                                    received_at: cold_received_at,
-                                },
-                            },
-                            Some(probe),
-                        ))
+                        Ok(outlet.sample(installation, false).await?.into())
                     }
                     ChannelLayout::Clean { valve, meter, .. } => {
                         let valve_status = valve.read_valve(installation).await?;
@@ -482,8 +497,8 @@ impl ModbusAdapter {
                             .as_ref()
                             .context("branch has no configured flowmeter")?;
                         let (meter, received_at) = meter.read_meter(installation).await?;
-                        Ok((
-                            OutletReading {
+                        Ok(OutletSample {
+                            reading: OutletReading {
                                 hot_flow_lpm: 0.0,
                                 cold_flow_lpm: 0.0,
                                 mixed_temperature_c: None,
@@ -491,32 +506,25 @@ impl ModbusAdapter {
                                 hot_measured_liters: None,
                                 cold_measured_liters: None,
                             },
-                            ValveFeedback::Clean {
+                            valves: ValveFeedback::Clean {
                                 valve: valve_status,
                             },
-                            MeterFeedback::Clean {
+                            meters: MeterFeedback::Clean {
                                 meter: TimedMeterReading {
                                     snapshot: meter,
                                     received_at,
                                 },
                             },
-                            None,
-                        ))
+                            probe: None,
+                        })
                     }
                 }
             }
             .await;
-            result
-                .map(|(reading, valves, meters, probe)| OutletSample {
-                    reading,
-                    valves,
-                    meters,
-                    probe,
-                })
-                .map_err(|source| ReadError {
-                    outlet: outlet.id.clone(),
-                    source,
-                })
+            result.map_err(|source| ReadError {
+                outlet: outlet.id.clone(),
+                source,
+            })
         }))
         .await
     }
@@ -609,6 +617,7 @@ impl ModbusAdapter {
                 ValveFeedback::Mixing {
                     hot: hot_status,
                     cold: cold_status,
+                    ..
                 },
             ) => {
                 let hot = a20::encode_per_mille(demand.hot_per_mille)
@@ -819,7 +828,8 @@ mod tests {
                 cold: a20::Status {
                     target: a20::UNSET_TARGET,
                     ..
-                }
+                },
+                ..
             }
         ));
         assert_eq!(
@@ -835,7 +845,8 @@ mod tests {
             closed[0].as_ref().unwrap().valves,
             ValveFeedback::Mixing {
                 hot: a20::Status { target: 0, .. },
-                cold: a20::Status { target: 0, .. }
+                cold: a20::Status { target: 0, .. },
+                ..
             }
         ));
         assert_eq!(

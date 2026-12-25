@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    io::Write,
     time::{Duration, Instant},
 };
 
@@ -10,6 +11,7 @@ use crate::{
     config::ServiceConfig,
     controller::{OutletController, OutletReading, OutletState, SupplyReading, ValveDemand},
     modbus::{ModbusAdapter, OutletSample, ReadError},
+    trace::{Event, Trace},
 };
 
 const STOPPED_FLOW_LPM: f64 = 0.1;
@@ -118,7 +120,7 @@ impl OutletRunner {
         self.supply
     }
 
-    pub async fn cycle(&mut self) {
+    pub async fn cycle<W: Write>(&mut self, mut trace: Option<&mut Trace<W>>) -> Result<()> {
         self.samples = self.io.read_all().await;
         let now = Instant::now();
         if let Some(supply) = self.supply.filter(|supply| !supply.is_healthy()) {
@@ -131,6 +133,7 @@ impl OutletRunner {
         for (index, (controller, sample)) in
             self.controllers.iter_mut().zip(&self.samples).enumerate()
         {
+            let was_faulted = controller.has_fault();
             if let Err(error) = sample {
                 warn!(
                     channel = index,
@@ -149,43 +152,72 @@ impl OutletRunner {
                 self.supply,
                 sample.as_ref().ok().map(|sample| sample.reading),
             );
+            if let Some(trace) = trace.as_deref_mut() {
+                let outlet = &controller.config().id;
+                if let Ok(sample) = sample {
+                    trace.sample(outlet, "", sample, &[])?;
+                }
+                if !was_faulted && let OutletState::Faulted { reason, .. } = controller.state() {
+                    trace.event(outlet, "", Event::Trip, reason)?;
+                }
+            }
         }
-        self.apply_demands().await;
+        self.apply_demands(trace).await
     }
 
-    async fn apply_demands(&mut self) {
+    async fn apply_demands<W: Write>(&mut self, mut trace: Option<&mut Trace<W>>) -> Result<()> {
         for (index, controller) in self.controllers.iter_mut().enumerate() {
             let sample = self
                 .samples
                 .get(index)
                 .and_then(|sample| sample.as_ref().ok());
-            if let Err(error) = self
+            match self
                 .io
                 .apply_valves(index, controller.demand(), sample)
                 .await
             {
-                controller.trip(
-                    Instant::now(),
-                    format!("outlet valve write failed: {error:#}"),
-                );
-                error!(
-                    channel = index,
-                    error = format_args!("{error:#}"),
-                    "valve write failed; retrying closure"
-                );
-                if let Err(close_error) = self.io.write_valves(index, ValveDemand::default()).await
-                {
+                Ok(outcomes) => {
+                    if let Some(trace) = trace.as_deref_mut() {
+                        for (channel, outcome) in outcomes.into_iter().enumerate() {
+                            if let Some(event) = Event::for_target(outcome) {
+                                let demand = controller.demand();
+                                trace.event(
+                                    &controller.config().id,
+                                    "",
+                                    event,
+                                    &format!("channel={channel}; demand={demand:?}"),
+                                )?;
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    let reason = format!("outlet valve write failed: {error:#}");
+                    controller.trip(Instant::now(), reason.clone());
                     error!(
                         channel = index,
-                        error = format_args!("{close_error:#}"),
-                        "valve close write failed"
+                        error = format_args!("{error:#}"),
+                        "valve write failed; retrying closure"
                     );
+                    if let Err(close_error) =
+                        self.io.write_valves(index, ValveDemand::default()).await
+                    {
+                        error!(
+                            channel = index,
+                            error = format_args!("{close_error:#}"),
+                            "valve close write failed"
+                        );
+                    }
+                    if let Some(trace) = trace.as_deref_mut() {
+                        trace.event(&controller.config().id, "", Event::Trip, &reason)?;
+                    }
                 }
             }
         }
+        Ok(())
     }
 
-    pub async fn shutdown(&mut self) {
+    async fn shutdown(&mut self) -> Result<()> {
         let now = Instant::now();
         for controller in &mut self.controllers {
             controller.stop(now);
@@ -223,9 +255,9 @@ impl OutletRunner {
                     sample.as_ref().ok().map(|sample| sample.reading),
                 );
             }
-            self.apply_demands().await;
+            self.apply_demands::<std::fs::File>(None).await?;
             if stopped {
-                return;
+                return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -235,7 +267,68 @@ impl OutletRunner {
                 controller.trip(now, "shutdown ended before zero flow was verified");
             }
         }
-        warn!("shutdown completed without confirmed zero flow");
+        anyhow::bail!("shutdown completed without confirmed zero flow");
+    }
+
+    async fn emergency_close(&mut self) -> Result<()> {
+        let now = Instant::now();
+        let mut failed = Vec::new();
+        for (index, controller) in self.controllers.iter_mut().enumerate() {
+            controller.trip(now, "service aborted; emergency closure requested");
+            if let Err(error) = self.io.write_valves(index, ValveDemand::default()).await {
+                failed.push(format!("{}: {error:#}", controller.config().id));
+            }
+        }
+        anyhow::ensure!(
+            failed.is_empty(),
+            "zero target writes failed: {}",
+            failed.join("; ")
+        );
+        Ok(())
+    }
+
+    pub async fn finish<W: Write>(
+        &mut self,
+        mut trace: Option<&mut Trace<W>>,
+        result: Result<()>,
+    ) -> Result<()> {
+        let result = result.and_then(|()| match trace.as_deref_mut() {
+            Some(trace) => trace.event("", "", Event::Closing, "service shutting down"),
+            None => Ok(()),
+        });
+        let closure = if result.is_ok() {
+            self.shutdown().await
+        } else {
+            self.emergency_close().await
+        };
+        let trace_result = if let Some(trace) = trace {
+            let (event, detail) = match (&result, &closure) {
+                (_, Err(error)) => (Event::ClosureUnverified, format!("{error:#}")),
+                (Err(error), _) => (
+                    Event::ClosureUnverified,
+                    format!("emergency zero targets sent; stopped flow not confirmed: {error:#}"),
+                ),
+                (Ok(()), Ok(())) => (
+                    Event::FlowUnverified,
+                    "shutdown meters report stopped; this is not proof of closure".to_owned(),
+                ),
+            };
+            trace.event("", "", event, &detail)
+        } else {
+            Ok(())
+        };
+        let result = match (result, closure) {
+            (Err(error), Err(close)) => {
+                Err(error.context(format!("emergency closure also failed: {close:#}")))
+            }
+            (result, closure) => result.and(closure),
+        };
+        match (result, trace_result) {
+            (Err(error), Err(trace)) => {
+                Err(error.context(format!("shutdown trace also failed: {trace:#}")))
+            }
+            (result, trace) => result.and(trace),
+        }
     }
 }
 
@@ -296,7 +389,7 @@ mod tests {
         let index = runner.controllers().len() - 1;
         start(&mut runner, 0);
         start(&mut runner, index);
-        runner.cycle().await;
+        runner.cycle::<Vec<u8>>(None).await.unwrap();
         assert!(runner.controllers()[0].demand().cold_per_mille > 0);
         let meter = &config.flowmeters[0];
         runner
@@ -306,7 +399,7 @@ mod tests {
             .leave_flowmeter_reads_unanswered(&meter.gateway, meter.unit, 1)
             .unwrap();
 
-        runner.cycle().await;
+        runner.cycle::<Vec<u8>>(None).await.unwrap();
         assert!(runner.samples()[0].is_err());
         assert!(runner.controllers()[0].has_fault());
         assert_eq!(runner.controllers()[0].demand(), ValveDemand::default());
@@ -315,7 +408,50 @@ mod tests {
             OutletState::Regulating
         ));
         let samples = runner.io.read_all().await;
-        let ValveFeedback::Mixing { hot, cold } = samples[0].as_ref().unwrap().valves else {
+        let ValveFeedback::Mixing { hot, cold, .. } = samples[0].as_ref().unwrap().valves else {
+            panic!("expected mixing feedback");
+        };
+        assert_eq!((hot.target, cold.target), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_trace_failure_during_motion_cannot_prevent_emergency_zero_writes() {
+        struct FailedFlush(bool);
+        impl Write for FailedFlush {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                if std::mem::replace(&mut self.0, true) {
+                    Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let config = config();
+        let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+            .await
+            .unwrap();
+        let mut runner = OutletRunner::start(&config, adapter, &HashMap::new()).await;
+        start(&mut runner, 0);
+        runner.cycle::<Vec<u8>>(None).await.unwrap();
+        let sample = runner.io.read_all().await;
+        let ValveFeedback::Mixing { cold, .. } = sample[0].as_ref().unwrap().valves else {
+            panic!("expected mixing feedback");
+        };
+        assert!(cold.target > 0);
+        let mut trace = Trace::new(FailedFlush(false)).unwrap();
+
+        let result = runner.cycle(Some(&mut trace)).await;
+        let error = runner.finish(Some(&mut trace), result).await.unwrap_err();
+
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::StorageFull
+        );
+        let sample = runner.io.read_all().await;
+        let ValveFeedback::Mixing { hot, cold, .. } = sample[0].as_ref().unwrap().valves else {
             panic!("expected mixing feedback");
         };
         assert_eq!((hot.target, cold.target), (0, 0));

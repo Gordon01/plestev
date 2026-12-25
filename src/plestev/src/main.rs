@@ -16,6 +16,7 @@ use plestev::{
     modbus::ModbusAdapter,
     mqtt::{MqttBridge, MqttCommand},
     runner::OutletRunner,
+    trace::{Event as TraceEvent, Trace},
 };
 use rumqttc::v5::{Event, Incoming as Packet};
 use tokio::{signal, time};
@@ -39,6 +40,9 @@ struct Cli {
     /// Simulate the configured installation using loopback Modbus gateways.
     #[arg(long)]
     simulate: bool,
+    /// Write an outlet CSV trace to a new file.
+    #[arg(long)]
+    trace: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<bench::Command>,
 }
@@ -60,8 +64,8 @@ async fn main() -> Result<()> {
         .with(tracing_subscriber::fmt::layer())
         .init();
     if let Some(command) = cli.command {
-        if cli.simulate {
-            bail!("for bench commands, put --simulate after the subcommand");
+        if cli.simulate || cli.trace.is_some() {
+            bail!("service flags must not be used with bench commands");
         }
         return bench::run(command, cli.config.as_deref()).await;
     }
@@ -76,10 +80,16 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| Path::new(DEFAULT_CONFIG));
     let config = ServiceConfig::load(path)?;
     let modbus = ModbusAdapter::connect(&config, Mode::Simulate).await?;
-    run(config, cli.state_dir, modbus).await
+    let trace = cli.trace.as_deref().map(Trace::create).transpose()?;
+    run(config, cli.state_dir, modbus, trace).await
 }
 
-async fn run(config: ServiceConfig, state_directory: PathBuf, modbus: ModbusAdapter) -> Result<()> {
+async fn run(
+    config: ServiceConfig,
+    state_directory: PathBuf,
+    modbus: ModbusAdapter,
+    mut trace: Option<Trace>,
+) -> Result<()> {
     fs::create_dir_all(&state_directory)
         .with_context(|| format!("create state directory {}", state_directory.display()))?;
     let state_path = state_directory.join("faults.json");
@@ -96,16 +106,20 @@ async fn run(config: ServiceConfig, state_directory: PathBuf, modbus: ModbusAdap
     let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())
         .context("register SIGTERM handler")?;
 
+    if let Some(trace) = &mut trace {
+        trace.event("", "", TraceEvent::Settings, "mode=simulate")?;
+    }
     let mut runner = OutletRunner::start(&config, modbus, &persisted_faults).await;
     let result: Result<()> = async {
-    persist_faults_if_changed(&state_path, runner.controllers(), &mut persisted_faults)?;
+        persist_faults_if_changed(&state_path, runner.controllers(), &mut persisted_faults)?;
     info!(
         outlets = config.outlets.len(),
         "starting local control; waiting for Home Assistant MQTT presence"
     );
     loop {
         tokio::select! {
-            _ = &mut ctrl_c => {
+            interrupt = &mut ctrl_c => {
+                interrupt.context("listen for Ctrl+C")?;
                 info!("received interrupt; closing simulated valves");
                 break;
             }
@@ -115,7 +129,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf, modbus: ModbusAdap
                 break;
             }
             _ = control_timer.tick() => {
-                runner.cycle().await;
+                runner.cycle(trace.as_mut()).await?;
                 persist_faults_if_changed(&state_path, runner.controllers(), &mut persisted_faults)?;
             }
             _ = telemetry_timer.tick() => {
@@ -154,12 +168,20 @@ async fn run(config: ServiceConfig, state_directory: PathBuf, modbus: ModbusAdap
                         match mqtt.handle_publish(&publish) {
                             Ok(Some(command)) => {
                                 if let Err(error) = apply_command(
-                                    command,
+                                    &command,
                                     mqtt.is_ha_online(),
                                     &mut runner,
                                 ) {
                                     warn!(error = format_args!("{error:#}"), "Home Assistant command rejected");
                                 } else {
+                                    if let Some(trace) = &mut trace {
+                                        let index = match command {
+                                            MqttCommand::Start(index) | MqttCommand::Stop(index)
+                                            | MqttCommand::SetTemperature(index, _) | MqttCommand::SetFlow(index, _)
+                                            | MqttCommand::Reset(index) => index,
+                                        };
+                                        trace.event(&runner.controllers()[index].config().id, "", TraceEvent::Command, &format!("{command:?}"))?;
+                                    }
                                     persist_faults_if_changed(
                                         &state_path,
                                             runner.controllers(),
@@ -188,7 +210,7 @@ async fn run(config: ServiceConfig, state_directory: PathBuf, modbus: ModbusAdap
 
     Ok(())
     }.await;
-    runner.shutdown().await;
+    let result = runner.finish(trace.as_mut(), result).await;
     let saved = persist_faults_if_changed(&state_path, runner.controllers(), &mut persisted_faults);
     match (result, saved) {
         (Err(error), Err(save)) => {
@@ -198,12 +220,12 @@ async fn run(config: ServiceConfig, state_directory: PathBuf, modbus: ModbusAdap
     }
 }
 
-fn apply_command(command: MqttCommand, ha_online: bool, runner: &mut OutletRunner) -> Result<()> {
+fn apply_command(command: &MqttCommand, ha_online: bool, runner: &mut OutletRunner) -> Result<()> {
     let now = Instant::now();
     if !ha_online && !matches!(command, MqttCommand::Stop(_)) {
         bail!("Home Assistant is offline or its status is unknown");
     }
-    match command {
+    match *command {
         MqttCommand::Stop(index) => {
             runner.controller(index)?.stop(now);
         }

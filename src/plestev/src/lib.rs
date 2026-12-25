@@ -11,6 +11,7 @@ pub mod modbus;
 pub mod mqtt;
 mod net;
 pub mod runner;
+pub mod trace;
 
 #[cfg(test)]
 mod simulation;

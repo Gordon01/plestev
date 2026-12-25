@@ -180,14 +180,15 @@ async fn run(
                                 ) {
                                     warn!(error = format_args!("{error:#}"), "Home Assistant command rejected");
                                 } else {
+                                    let index = match command {
+                                        MqttCommand::Start(index) | MqttCommand::Stop(index)
+                                        | MqttCommand::SetTemperature(index, _) | MqttCommand::SetFlow(index, _)
+                                        | MqttCommand::Reset(index) => index,
+                                    };
                                     if let Some(trace) = &mut trace {
-                                        let index = match command {
-                                            MqttCommand::Start(index) | MqttCommand::Stop(index)
-                                            | MqttCommand::SetTemperature(index, _) | MqttCommand::SetFlow(index, _)
-                                            | MqttCommand::Reset(index) => index,
-                                        };
                                         trace.event(&runner.controllers()[index].config().id, "", TraceEvent::Command, &format!("{command:?}"))?;
                                     }
+                                    runner.react(index, trace.as_mut()).await?;
                                     persist_faults_if_changed(
                                         &state_path,
                                             runner.controllers(),

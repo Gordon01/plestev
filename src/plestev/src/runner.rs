@@ -239,59 +239,89 @@ impl OutletRunner {
                 check(controller, sample)?;
             }
         }
-        self.apply_demands(trace, step).await
+        for index in 0..self.controllers.len() {
+            self.apply_demand(index, trace.as_deref_mut(), step).await?;
+        }
+        Ok(())
     }
 
-    async fn apply_demands<W: Write>(
+    /// Acts on a command at once from the latest sample, without waiting for the next read,
+    /// which takes most of a bench cycle.
+    pub async fn react<W: Write>(
         &mut self,
+        index: usize,
         mut trace: Option<&mut Trace<W>>,
+    ) -> Result<()> {
+        let controller = self
+            .controllers
+            .get_mut(index)
+            .with_context(|| format!("unknown outlet index {index}"))?;
+        if let Some(Ok(sample)) = self.samples.get(index) {
+            let was_faulted = controller.has_fault();
+            controller.step(
+                TokioInstant::now().into_std(),
+                self.supply,
+                Some(sample.reading),
+            );
+            if let Some(trace) = trace.as_deref_mut()
+                && !was_faulted
+                && let OutletState::Faulted { reason, .. } = controller.state()
+            {
+                trace.event(&controller.config().id, "", Event::Trip, reason)?;
+            }
+        }
+        self.apply_demand(index, trace, "").await
+    }
+
+    async fn apply_demand<W: Write>(
+        &mut self,
+        index: usize,
+        trace: Option<&mut Trace<W>>,
         step: &str,
     ) -> Result<()> {
-        for (index, controller) in self.controllers.iter_mut().enumerate() {
-            let sample = self
-                .samples
-                .get(index)
-                .and_then(|sample| sample.as_ref().ok());
-            match self
-                .io
-                .apply_valves(index, controller.demand(), sample)
-                .await
-            {
-                Ok(outcomes) => {
-                    if let Some(trace) = trace.as_deref_mut() {
-                        for (channel, outcome) in outcomes.into_iter().enumerate() {
-                            if let Some(event) = Event::for_target(outcome) {
-                                let demand = controller.demand();
-                                trace.event(
-                                    &controller.config().id,
-                                    step,
-                                    event,
-                                    &format!("channel={channel}; demand={demand:?}"),
-                                )?;
-                            }
+        let controller = &mut self.controllers[index];
+        let sample = self
+            .samples
+            .get(index)
+            .and_then(|sample| sample.as_ref().ok());
+        match self
+            .io
+            .apply_valves(index, controller.demand(), sample)
+            .await
+        {
+            Ok(outcomes) => {
+                if let Some(trace) = trace {
+                    for (channel, outcome) in outcomes.into_iter().enumerate() {
+                        if let Some(event) = Event::for_target(outcome) {
+                            let demand = controller.demand();
+                            trace.event(
+                                &controller.config().id,
+                                step,
+                                event,
+                                &format!("channel={channel}; demand={demand:?}"),
+                            )?;
                         }
                     }
                 }
-                Err(error) => {
-                    let reason = format!("outlet valve write failed: {error:#}");
-                    controller.trip(TokioInstant::now().into_std(), reason.clone());
+            }
+            Err(error) => {
+                let reason = format!("outlet valve write failed: {error:#}");
+                controller.trip(TokioInstant::now().into_std(), reason.clone());
+                error!(
+                    channel = index,
+                    error = format_args!("{error:#}"),
+                    "valve write failed; retrying closure"
+                );
+                if let Err(close_error) = self.io.write_valves(index, ValveDemand::default()).await
+                {
                     error!(
                         channel = index,
-                        error = format_args!("{error:#}"),
-                        "valve write failed; retrying closure"
+                        error = format_args!("{close_error:#}"),
+                        "valve close write failed"
                     );
-                    if let Err(close_error) =
-                        self.io.write_valves(index, ValveDemand::default()).await
-                    {
-                        error!(
-                            channel = index,
-                            error = format_args!("{close_error:#}"),
-                            "valve close write failed"
-                        );
-                    }
-                    if let Some(trace) = trace.as_deref_mut() {
-                        trace.event(&controller.config().id, step, Event::Trip, &reason)?;
-                    }
+                }
+                if let Some(trace) = trace {
+                    trace.event(&controller.config().id, step, Event::Trip, &reason)?;
                 }
             }
         }
@@ -506,6 +536,28 @@ mod tests {
             panic!("expected mixing feedback");
         };
         assert_eq!((hot.target, cold.target), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_command_reaches_the_valves_without_waiting_for_a_cycle() {
+        let config = config();
+        let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+            .await
+            .unwrap();
+        let mut runner = OutletRunner::start(&config, adapter, &HashMap::new()).await;
+        start(&mut runner, 0);
+        runner.react::<Vec<u8>>(0, None).await.unwrap();
+
+        let samples = runner.io.read_all().await;
+        let ValveFeedback::Mixing { hot, cold, .. } = samples[0].as_ref().unwrap().valves else {
+            panic!("expected mixing feedback");
+        };
+        let demand = runner.controllers()[0].demand();
+        assert!(demand.cold_per_mille > 0);
+        assert_eq!(
+            (hot.target, cold.target),
+            (0, a20::encode_per_mille(demand.cold_per_mille).unwrap())
+        );
     }
 
     #[tokio::test]

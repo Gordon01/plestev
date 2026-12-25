@@ -18,9 +18,11 @@ are on the [DR134](../dr134/README.md). Before that, valve 71 and K24 meter
 51 shared it, and the measurements below come from that layout.
 
 It converts Modbus TCP to RTU in multi-host mode with a 512 ms multi-host
-wait, a 200 ms bus idle time and a 3 ms packet interval. The bus idle time is
-what lets clients alternate between the two units; see
-[quiet time between units](#quiet-time-between-units).
+wait, a 200 ms bus idle time and a 3 ms packet interval. The bus idle time
+lets clients alternate between units: the valves read each other's replies
+fine, but ignore requests soon after the other valve's write; see
+[quiet time between units](#quiet-time-between-units) and
+[valves alone](#valves-alone).
 
 ## Configuration
 
@@ -241,6 +243,63 @@ average and up to 681 ms, because the gateway queues their requests. Plestev's
 `probe` of both units and `valve watch --flowmeter` work in this mode.
 Multi-host mode does not cache: every request goes to the bus.
 
+### Valves alone
+
+On 25 December 2026, with only valves 70 and 71 on the bus, the bus idle time
+was stepped down in multi-host mode (512 ms wait). One client read registers
+`0-3` in the order 70, 70, 71, 71, which covers all four ordered pairs of
+units, with a 1.5 s timeout. No valve moved.
+
+| Bus idle | Reads answered | Median latency | p95 latency | Reads/s |
+| --- | --- | --- | --- | --- |
+| 200 ms | 240 of 240 | 226 ms | 309 ms | 4.44 |
+| 150 ms | 240 of 240 | 176 ms | 250 ms | 5.70 |
+| 100 ms | 240 of 240 | 126 ms | 210 ms | 7.89 |
+| 50 ms | 240 of 240 | 76 ms | 80 ms | 13.20 |
+| 20 ms | 900 of 900 | 46 ms | 50 ms | 21.79 |
+| 10 ms | 240 of 240 | 36 ms | 42 ms | 26.83 |
+| 5 ms | 240 of 240 | 35 ms | 41 ms | 27.59 |
+| 1 ms | 240 of 240 | 35 ms | 41 ms | 27.65 |
+
+A valve answers a read straight after the other valve's reply. Below 10 ms
+the latency stops falling, at the valve's own reply time. Two independent
+clients, 450 reads each, got 900 of 900 at 20 ms, with a median of 91 ms
+each.
+
+Writes need the quiet time again. Later that day both valves, closed with
+unset targets, were sent function 16 writes that cannot move them: 0 to the
+ignored communication-loss registers `0x0010-0x0011`, and a target of 0 to
+`0x0001`. Their feedback stayed within 24 counts of closed throughout, and
+both targets now read 0. Each acknowledgement is a normal 8-byte reply, and
+is as quick as a read (median 43–46 ms at a 20 ms bus idle time). But the
+other valve then ignored the next request. With one client alternating two
+requests, 30 times each at a 20 ms bus idle time:
+
+| First request | Next request | Next answered |
+| --- | --- | --- |
+| Valve 70 comm-loss write | Valve 71 comm-loss write | 0 of 30 |
+| Valve 71 comm-loss write | Valve 70 read | 2 of 30 |
+| Valve 70 read | Valve 71 target write | 24 of 30 |
+| Valve 71 read | Valve 70 target write | 30 of 30 |
+| Valve 70 target write | Valve 71 target write | 30 of 30 |
+| Same valve, any order | | 30 of 30 |
+
+A client pause of 100 ms after each reply still lost requests, and 200 ms
+lost none. Stepping the gateway's bus idle time up instead:
+
+| Bus idle | Target write to 71 after 70's read | Read of 70 after a comm-loss write to 71 | Comm-loss write to 71 after one to 70 |
+| --- | --- | --- | --- |
+| 100 ms | 23 of 30 | 1 of 30 | 0 of 30 |
+| 150 ms | 26 of 30 | 1 of 30 | 0 of 30 |
+| 200 ms | 130 of 130 | 129 of 130 | 130 of 130 |
+
+At 200 ms a mixed run of 600 requests (both write kinds and reads on each
+valve) was answered in full, at a median of 225 ms, and two clients each
+alternating a read and the other valve's target write got 400 of 400. So the
+bench keeps a 200 ms bus idle time even with only valves on the bus. Why a
+valve goes deaf after the other's write, mostly after a communication-loss
+write, is unknown. Writes that move a valve were not timed.
+
 ### Requests devices never answer
 
 Devices never answer some requests: function 06 to the A20-485, and K24
@@ -260,7 +319,8 @@ This may explain the mismatched reply to an emergency close in the
 
 ### Rules for bench use
 
-- Keep the gateway in multi-host mode with a bus idle time of at least 200 ms.
+- Keep the gateway in multi-host mode with a bus idle time of at least
+  200 ms. Valve reads alone would work at 20 ms, but not writes.
 - Give requests a timeout of at least 1 s, since each one waits for the bus
   idle time and possibly for other clients' requests.
 - Never send requests a device does not answer.

@@ -32,7 +32,9 @@ matters and what it is waiting for.
   [installation config](../config.toml) with sensor references.
 - **Bus timing.** Use an oscilloscope or bus sniffer to find why the
   [DR134 in simple mode](dr134/README.md#dry-bench-multi-unit-timing)
-  lost replies when switching from probe 30 to meter 50 or 51, and why
+  lost replies when switching from probe 30 to meter 50 or 51 (multi-host
+  mode needs a [poll interval of at least 25 ms](dr134/README.md#poll-interval)
+  there), and why
   [Modbus Poll lost more meter replies](gateway/README.md#quiet-time-between-units)
   in the earlier valve-and-meter setup.
   Check RS-485 termination; Waveshare's FAQ recommends removing 120 Ω

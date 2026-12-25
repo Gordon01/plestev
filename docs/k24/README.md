@@ -2,7 +2,8 @@
 
 Agile Control Automation Technology Co., Ltd. K24 micro gear flowmeter with
 an RS-485 Modbus RTU interface. Each outlet has one meter on its hot branch
-and one on its cold branch.
+and one on its cold branch. The meters run on internal batteries, so they
+cannot be power-cycled.
 
 - [K24 Micro Gear Flowmeter datasheet](./K24%20Micro%20Gear%20Flowmeter.pdf):
   0.1–50 L/min range, ±0.5% accuracy.
@@ -120,6 +121,36 @@ the bench gateway, so never send one (see
 The clock at `0x0015` is an unsigned 32-bit count of seconds since 1970. The
 bench meter's clock runs about six months behind real time. Because it ticks,
 it shows whether a gateway served a fresh or a cached reading.
+
+### Baud rate
+
+The meter keeps to the protocol document's 1200–9600 baud range. On 25
+December 2026, meter 51 was sent function 16 writes of its baud rate at
+`0x0001-0x0002` through the DR134, dry:
+
+| Value written | Reply | Afterwards |
+| --- | --- | --- |
+| 9600, its current rate | From unit 1, not 51 | Still answers at 9600 |
+| 19,200 | None | Still answers at 9600; register reads 9600 |
+| 38,400 | None | Still answers at 9600; register reads 9600 |
+| 4800 | None at 9600 | Answers only at 4800; register reads 4800 |
+| 9600, from 4800 | None at 4800 | Answers at 9600 again |
+
+So a valid rate applies at once, and no reply comes at the old rate. A rate
+above 9600 is dropped without a reply. The meters run on batteries and cannot
+be power-cycled, so a rate the meter refuses can never take effect at a
+restart. The acknowledgement of a write that keeps the rate carries slave
+address 1, as in the protocol document's example, so `plestev write` reports
+a header mismatch even though the write succeeded. Function 16 to the unit
+price at `0x0011` went unanswered, while function 06 there was acknowledged
+from unit 51.
+
+Because both meters share the DR134 bus with the SBWR probe, that bus stays
+at 9600. A faster bus would only shorten the wire time anyway: at 9600 and a
+200 ms poll interval, a two-register read of meter 51 took a median 269 ms
+and at least 76 ms, most of it the interval. Shortening the
+[DR134 poll interval](../dr134/README.md#poll-interval) to 50 ms brought the
+median to about 117 ms.
 
 ## Simulation
 

@@ -28,8 +28,9 @@ calibration path is relative to the configuration file.
 
 The [SBWR temperature probe](sbwr/README.md) is assigned to the shower's
 mixed-water outlet. The hot and cold inlet pressure and temperature probes
-still need to be identified; `[supply]` in the configuration currently
-provides nominal inlet values for simulation.
+still need to be identified; `[supply]` in the configuration holds the
+supply temperatures [measured at the mixed-water probe](mixing/README.md#results)
+and a nominal pressure.
 
 ## Communication topology
 

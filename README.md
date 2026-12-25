@@ -37,7 +37,7 @@ The simulator starts one loopback Modbus TCP endpoint per configured gateway.
 It serves each valve, flowmeter and SBWR probe at the unit ID in
 `config.toml`; a unit not configured behind that gateway is not addressable.
 Branches connect their valve and meter even when those devices use different
-gateways. Mixing outlets read their configured probe and use nominal inlet
+gateways. Mixing outlets read their configured probe and use inlet
 temperatures and pressure from `[supply]`. Valve curves are loaded from the
 physical inventory and used by the simulator and controller alike.
 

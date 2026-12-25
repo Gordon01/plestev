@@ -16,8 +16,9 @@ allow_retained_presence = false
 # password_env = "PL_ESTEV_MQTT_PASSWORD"
 
 [supply]
-hot_temperature_c = 60.0
-cold_temperature_c = 12.0
+# Measured at the mixed-water probe in the mixing runs; see docs/mixing/README.md.
+hot_temperature_c = 52.0
+cold_temperature_c = 19.5
 pressure_kpa = 300.0
 
 [[outlets]]

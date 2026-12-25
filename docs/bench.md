@@ -102,6 +102,21 @@ each candidate. Record the collection interval, measured volume and the
 collection method's detection limit; return to verified zero after each
 trial. A stationary K24 is not an independent leak check.
 
+On 26 December 2026, a supervised cold-only trial held valve 71 at a 5%
+target after approaching from 20%. During the 45 s catch, feedback was
+4.59–5.00%, meter 51 reported 0.00 L/min on all 82 samples, and its measured
+and total volume were unchanged. The operator reported an empty container;
+its detection limit was not recorded. The meter counted 59 mL on the
+opening check before the hold and 43 mL on the reopening check afterwards.
+The final readback confirmed both targets at zero.
+
+The first attempt lost the 20% target and returned to zero before the
+hold. In the successful retry, every move (20%, 5%, 20%, zero) lost its
+target once and had to be resent. There were no target losses during the
+settled hold. This supports 5% as a cold-branch test candidate under these
+conditions, not an operating setting. Repeat the catch with a recorded
+detection limit, and verify the hot branch separately.
+
 ### Before a live run
 
 The [bench valve](a20/README.md#bench-behaviour) has no working communication-loss

@@ -34,9 +34,11 @@ matters and what it is waiting for.
   no-flow guarantee: K24 measured volume advances in 3.1 mL pulses, and a
   stalled meter can stop counting while water still flows. The
   [simulator rehearsal](bench.md#adaptive-shut-position-rehearsal) learns and
-  checks a nonzero target before returning to zero. Repeat the settled holds
-  with independent drain measurements on the bench before persisting a
-  position or using one to control a live valve.
+  checks a nonzero target before returning to zero. One supervised cold
+  trial at 5% had an empty 45 s catch, but every move needed a target resend.
+  Repeat the cold catch with a recorded detection limit, test the hot branch
+  separately, and establish reliable target writes before persisting a
+  position or enabling live parking.
 - **Dashboard response.** Measure click-to-confirmed-state latency on a live
   run, separately from valve motion and probe response. The service now
   coalesces pending same-type setpoints per outlet and records MQTT receipt

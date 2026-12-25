@@ -1,0 +1,192 @@
+views:
+  - title: Shower
+    path: shower
+    type: sections
+    icon: mdi:shower-head
+    max_columns: 1
+    sections:
+      - type: grid
+        background: true
+        cards:
+          - type: heading
+            heading: Bathroom · Shower
+            icon: mdi:shower-head
+            badges:
+              - type: entity
+                entity: sensor.shower_simulation_shower_operating_state
+                show_icon: false
+                show_state: true
+          - type: markdown
+            show_empty: false
+            text_only: true
+            grid_options: { columns: full, rows: auto }
+            content: |-
+              {%- set run = 'switch.shower_simulation_shower_start_2' -%}
+              {%- set controller = 'sensor.shower_simulation_shower_operating_state' -%}
+              {%- set fault = 'binary_sensor.shower_simulation_shower_fault_latched' -%}
+              {%- if not has_value(run) -%}
+                <ha-alert alert-type="warning">Shower controller unavailable</ha-alert>
+              {%- elif is_state(controller, 'fault') or is_state(fault, 'on') -%}
+                <ha-alert alert-type="error">Shower fault. See system diagnostics below.</ha-alert>
+              {%- elif not has_value(controller) or not has_value(fault) -%}
+                <ha-alert alert-type="warning">Shower status unavailable</ha-alert>
+              {%- elif not is_state('sensor.shower_simulation_shower_sensor_status', 'available') -%}
+                <ha-alert alert-type="warning">Sensor readings unavailable</ha-alert>
+              {%- endif -%}
+          - type: markdown
+            text_only: true
+            grid_options: { columns: 6, rows: auto }
+            content: |-
+              **Target temperature**
+
+              {% set id = 'number.shower_simulation_shower_target_temperature_2' %}
+              ## {{ states(id, with_unit=true) if has_value(id) else '—' }}
+          - type: markdown
+            text_only: true
+            grid_options: { columns: 6, rows: auto }
+            content: |-
+              **Probe temperature**
+
+              {% set id = 'sensor.shower_simulation_shower_mixed_temperature_2' %}
+              ## {{ states(id, with_unit=true) if has_value(id) else '—' }}
+          - type: tile
+            entity: number.shower_simulation_shower_target_temperature_2
+            name: Set temperature
+            icon: mdi:thermometer
+            hide_state: true
+            grid_options: { columns: full }
+            features_position: inline
+            features:
+              - type: numeric-input
+                style: buttons
+          - type: markdown
+            text_only: true
+            grid_options: { columns: 6, rows: auto }
+            content: |-
+              **Target flow**
+
+              {% set id = 'number.shower_simulation_shower_target_flow_2' %}
+              ## {{ states(id, with_unit=true) if has_value(id) else '—' }}
+          - type: markdown
+            text_only: true
+            grid_options: { columns: 6, rows: auto }
+            content: |-
+              **Actual flow**
+
+              {% set id = 'sensor.shower_simulation_shower_total_measured_flow_2' %}
+              ## {{ states(id, with_unit=true) if has_value(id) else '—' }}
+          - type: tile
+            entity: number.shower_simulation_shower_target_flow_2
+            name: Set flow
+            icon: mdi:water-pump
+            hide_state: true
+            grid_options: { columns: full }
+            features_position: inline
+            features:
+              - type: numeric-input
+                style: buttons
+          - type: shortcut
+            label: Start / Stop unavailable
+            icon: mdi:power
+            color: disabled
+            grid_options: { columns: full, rows: 1 }
+            visibility:
+              - condition: state
+                entity: switch.shower_simulation_shower_start_2
+                state_not: ['on', 'off']
+            tap_action:
+              action: none
+          - type: shortcut
+            label: Start shower
+            icon: mdi:power
+            color: primary
+            grid_options: { columns: full, rows: 1 }
+            visibility:
+              - condition: state
+                entity: switch.shower_simulation_shower_start_2
+                state: 'off'
+              - condition: state
+                entity: sensor.shower_simulation_shower_operating_state
+                state: idle
+              - condition: state
+                entity: binary_sensor.shower_simulation_shower_fault_latched
+                state: 'off'
+              - condition: state
+                entity: sensor.shower_simulation_shower_sensor_status
+                state: available
+            tap_action:
+              action: perform-action
+              perform_action: switch.turn_on
+              target:
+                entity_id: switch.shower_simulation_shower_start_2
+          - type: shortcut
+            label: Stop shower
+            icon: mdi:stop
+            color: red
+            grid_options: { columns: full, rows: 1 }
+            visibility:
+              - condition: state
+                entity: switch.shower_simulation_shower_start_2
+                state: 'on'
+            tap_action:
+              action: perform-action
+              perform_action: switch.turn_off
+              target:
+                entity_id: switch.shower_simulation_shower_start_2
+      - type: grid
+        cards:
+          - type: entities
+            title: System diagnostics
+            show_header_toggle: false
+            grid_options: { columns: full, rows: auto }
+            entities:
+              - entity: sensor.shower_simulation_shower_hot_valve_feedback
+                name: Hot valve
+                icon: mdi:valve
+              - entity: sensor.shower_simulation_shower_cold_valve_feedback
+                name: Cold valve
+                icon: mdi:valve
+              - entity: sensor.shower_simulation_shower_sensor_status
+                name: Sensors
+                icon: mdi:check-circle-outline
+              - entity: sensor.shower_simulation_shower_fault
+                name: Fault reason
+                icon: mdi:alert-outline
+              - entity: binary_sensor.shower_simulation_shower_fault_latched
+                name: Fault latched
+              - entity: sensor.shower_simulation_shower_closure_verification
+                name: Stop verification
+                icon: mdi:water-off-outline
+              - type: divider
+              - entity: sensor.shower_simulation_shower_hot_branch_flow_2
+                name: Hot flow
+                icon: mdi:water-thermometer
+              - entity: sensor.shower_simulation_shower_cold_branch_flow_2
+                name: Cold flow
+                icon: mdi:water-thermometer-outline
+              - entity: sensor.shower_simulation_shower_flow_shortfall
+                name: Flow shortfall
+                icon: mdi:waves-arrow-left
+              - type: section
+                label: Maintenance · Reset requires a latched fault
+              - type: conditional
+                conditions:
+                  - entity: binary_sensor.shower_simulation_shower_fault_latched
+                    state: 'on'
+                  - entity: switch.shower_simulation_shower_start_2
+                    state: 'off'
+                  - entity: button.shower_simulation_shower_reset_fault_2
+                    state_not: unavailable
+                row:
+                  type: button
+                  entity: button.shower_simulation_shower_reset_fault_2
+                  name: Reset fault
+                  icon: mdi:restart-alert
+                  action_name: Reset
+                  tap_action:
+                    action: perform-action
+                    perform_action: button.press
+                    target:
+                      entity_id: button.shower_simulation_shower_reset_fault_2
+                    confirmation:
+                      text: Reset the shower fault only after checking its cause.

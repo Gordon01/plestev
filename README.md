@@ -83,6 +83,9 @@ That document is an efficiency benchmark, not a plumbing safety code.
 
 ## Home Assistant
 
+To recreate the native Shower control panel, follow the
+[dashboard import procedure](docs/shower-dashboard.md).
+
 Set up the Home Assistant MQTT integration and a private local broker. Plestev
 publishes an MQTT Discovery device named after each configured outlet. Its
 controls are **Run**, **Target flow**, and, for mixing outlets,

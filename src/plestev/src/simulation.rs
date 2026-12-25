@@ -25,40 +25,56 @@ async fn configured_shower_reaches_its_temperature_and_flow_targets() {
         hot_pressure_kpa: supply_config.pressure_kpa,
         cold_pressure_kpa: supply_config.pressure_kpa,
     };
+    let OutletKind::Mixing { probe, .. } = &config.outlets[0].kind else {
+        unreachable!()
+    };
+    let probe = config.probes.iter().find(|item| item.id == *probe).unwrap();
+    let modeled_probe = (probe.gateway.as_str(), probe.unit.get());
     let mut adapter = ModbusAdapter::connect(&config).await.unwrap();
-    let mut readings = adapter.read_all().await.unwrap();
+    let mut reading = adapter.read_all().await[0].reading.unwrap();
     let now = Instant::now().into_std();
     let mut controller = OutletController::new(config.outlets[0].clone(), now, None);
-    controller.start(now, true, supply, readings[0]).unwrap();
+    controller.start(now, true, supply, reading).unwrap();
 
     // The probe lags the mix by about 11 s, as on the bench.
     let mut hottest_c = f64::MIN;
+    let mut max_hot_measured_liters = 0.0f64;
+    let mut max_hot_command = 0;
+    let mut max_hot_flow_lpm = 0.0f64;
+    let mut max_modeled_water_c = f64::MIN;
     for _ in 0..1800 {
         crate::advance_test_time(Duration::from_millis(50)).await;
-        readings = adapter.read_all().await.unwrap();
-        hottest_c = hottest_c.max(readings[0].mixed_temperature_c.unwrap());
+        reading = adapter.read_all().await[0].reading.unwrap();
+        hottest_c = hottest_c.max(reading.mixed_temperature_c.unwrap());
+        max_hot_measured_liters = max_hot_measured_liters.max(reading.hot_measured_liters.unwrap());
+        max_hot_flow_lpm = max_hot_flow_lpm.max(reading.hot_flow_lpm);
+        max_modeled_water_c = max_modeled_water_c.max(
+            simulator
+                .modeled_water_at_probe_c(modeled_probe.0, modeled_probe.1)
+                .unwrap(),
+        );
         let now = Instant::now().into_std();
-        controller.step(now, Some(supply), Some(readings[0]));
+        controller.step(now, Some(supply), Some(reading));
+        max_hot_command = max_hot_command.max(controller.demand().hot_per_mille);
         adapter.write_valves(0, controller.demand()).await.unwrap();
     }
 
     assert!(hottest_c <= 38.5, "overshot to {hottest_c} °C");
+    assert!(
+        max_hot_measured_liters > 0.0,
+        "hot meter did not count flow; max demand {max_hot_command}, flow {max_hot_flow_lpm}, water {max_modeled_water_c}"
+    );
     assert_eq!(
         controller.state_name(),
         "regulating",
-        "{:?}",
-        controller.state()
+        "{:?}; latest reading {reading:?}",
+        controller.state(),
     );
     assert!(
-        (readings[0].mixed_temperature_c.unwrap() - 38.0).abs() <= 0.5,
-        "{:?}",
-        readings[0]
+        (reading.mixed_temperature_c.unwrap() - 38.0).abs() <= 0.5,
+        "{reading:?}"
     );
-    assert!(
-        (readings[0].total_flow_lpm() - 7.0).abs() <= 0.5,
-        "{:?}",
-        readings[0]
-    );
+    assert!((reading.total_flow_lpm() - 7.0).abs() <= 0.5, "{reading:?}");
 }
 
 #[tokio::test]

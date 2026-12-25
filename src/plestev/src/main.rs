@@ -11,11 +11,8 @@ use clap::Parser;
 use plestev::{
     bench,
     config::{DEFAULT_CONFIG, ServiceConfig},
-    controller::{
-        OutletController, OutletReading, OutletState, SupplyReading, ValveDemand,
-        validate_fault_store,
-    },
-    modbus::ModbusAdapter,
+    controller::{OutletController, OutletState, SupplyReading, ValveDemand, validate_fault_store},
+    modbus::{ModbusAdapter, OutletSample},
     mqtt::{MqttBridge, MqttCommand},
 };
 use plestev_sim::Simulator;
@@ -31,7 +28,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct RuntimeSample {
     supply: Option<SupplyReading>,
-    outlets: Vec<OutletReading>,
+    outlets: Vec<OutletSample>,
 }
 
 /// Runs the water-mixing service; the subcommands are bench tools for Modbus devices and
@@ -117,24 +114,28 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
             )
         })
         .collect();
-    for (index, _) in config.outlets.iter().enumerate() {
-        modbus
-            .write_valves(index, ValveDemand::default())
-            .await
-            .with_context(|| format!("close simulated valves for channel {index}"))?;
+    for (index, controller) in controllers.iter_mut().enumerate() {
+        if let Err(error) = modbus.write_valves(index, ValveDemand::default()).await {
+            controller.trip(now, format!("startup valve close failed: {error:#}"));
+            error!(
+                channel = index,
+                error = format_args!("{error:#}"),
+                "startup valve close failed; other outlets will continue"
+            );
+        }
     }
-    let readings = modbus
-        .read_all()
-        .await
-        .context("read startup sensor state")?;
-    if readings
-        .iter()
-        .any(|reading| reading.total_flow_lpm() > STOPPED_FLOW_LPM)
-    {
-        bail!("startup blocked because simulated flow is not verified stopped");
-    }
-    for (controller, reading) in controllers.iter_mut().zip(&readings) {
-        controller.step(now, supply, Some(*reading));
+    let readings = modbus.read_all().await;
+    for (index, (controller, sample)) in controllers.iter_mut().zip(&readings).enumerate() {
+        if let Some(error) = &sample.error {
+            warn!(channel = index, %error, "startup sensor read unavailable");
+        }
+        controller.step(now, supply, sample.reading);
+        if sample
+            .reading
+            .is_some_and(|reading| reading.total_flow_lpm() > STOPPED_FLOW_LPM)
+        {
+            controller.trip(now, "startup flow was not verified stopped");
+        }
     }
     let mut last_sample = Some(RuntimeSample {
         supply,
@@ -170,53 +171,40 @@ async fn run(config: ServiceConfig, state_directory: PathBuf) -> Result<()> {
                 break;
             }
             _ = control_timer.tick() => {
-                let result = modbus.read_all().await;
+                let readings = modbus.read_all().await;
                 let now = Instant::now();
-                match result {
-                    Ok(readings) => {
-                        if let Some(supply) = supply.filter(|supply| !supply.is_healthy()) {
-                            warn!(
-                                hot_pressure_kpa = supply.hot_pressure_kpa,
-                                cold_pressure_kpa = supply.cold_pressure_kpa,
-                                "shared water supply is outside configured operating bounds"
-                            );
-                        }
-                        for (controller, reading) in controllers.iter_mut().zip(&readings) {
-                            controller.step(now, supply, Some(*reading));
-                        }
-                        last_sample = Some(RuntimeSample {
-                            supply,
-                            outlets: readings,
-                        });
-                    }
-                    Err(error) => {
-                        warn!(error = format_args!("{error:#}"), "shared Modbus read failed; latching all outlets closed");
-                        for controller in &mut controllers {
-                            controller.trip(now, "shared Modbus sensor read failed");
-                        }
-                        last_sample = None;
-                    }
+                if let Some(supply) = supply.filter(|supply| !supply.is_healthy()) {
+                    warn!(
+                        hot_pressure_kpa = supply.hot_pressure_kpa,
+                        cold_pressure_kpa = supply.cold_pressure_kpa,
+                        "shared water supply is outside configured operating bounds"
+                    );
                 }
+                for (index, (controller, sample)) in controllers.iter_mut().zip(&readings).enumerate() {
+                    if let Some(error) = &sample.error {
+                        warn!(channel = index, %error, "outlet sensor read failed");
+                        if matches!(
+                            controller.state(),
+                            OutletState::ProvingColdFlow | OutletState::Regulating | OutletState::Stopping
+                        ) {
+                            controller.trip(now, format!("outlet sensor read failed: {error}"));
+                        }
+                    }
+                    controller.step(now, supply, sample.reading);
+                }
+                last_sample = Some(RuntimeSample { supply, outlets: readings });
 
                 persist_faults_if_changed(&state_path, &controllers, &mut persisted_faults)?;
                 for index in 0..controllers.len() {
                     let demand = controllers[index].demand();
                     if let Err(error) = modbus.write_valves(index, demand).await {
-                        let reason = format!("shared Modbus valve write failed: {error:#}");
-                        for controller in &mut controllers {
-                            controller.trip(now, reason.clone());
-                        }
+                        let reason = format!("outlet valve write failed: {error:#}");
+                        controllers[index].trip(now, reason);
                         persist_faults_if_changed(&state_path, &controllers, &mut persisted_faults)?;
                         error!(channel = index, error = format_args!("{error:#}"), "valve write failed; retrying closure");
-                        for (close_index, _) in controllers.iter().enumerate() {
-                            if let Err(close_error) = modbus
-                                .write_valves(close_index, ValveDemand::default())
-                                .await
-                            {
-                                error!(channel = close_index, close_error = format_args!("{close_error:#}"), "simulated valve closure could not be confirmed");
-                            }
+                        if let Err(close_error) = modbus.write_valves(index, ValveDemand::default()).await {
+                            error!(channel = index, close_error = format_args!("{close_error:#}"), "simulated valve closure could not be confirmed");
                         }
-                        break;
                     }
                 }
             }
@@ -322,10 +310,12 @@ fn apply_command(
                 bail!("Home Assistant is offline or its status is unknown");
             }
             let sample = sample.context("cannot start without a fresh Modbus sample")?;
-            let reading = *sample
+            let reading = sample
                 .outlets
                 .get(index)
-                .ok_or_else(|| anyhow!("missing Modbus readings for outlet {index}"))?;
+                .ok_or_else(|| anyhow!("missing Modbus readings for outlet {index}"))?
+                .reading
+                .ok_or_else(|| anyhow!("outlet {index} has no fresh valid sensor sample"))?;
             controller.start(now, ha_online, sample.supply.unwrap_or_default(), reading)?;
         }
         MqttCommand::SetTemperature(index, temperature) => {
@@ -360,10 +350,12 @@ fn apply_command(
                 .get_mut(index)
                 .ok_or_else(|| anyhow!("unknown outlet index {index}"))?;
             let sample = sample.context("cannot reset fault without fresh sensor readings")?;
-            let reading = *sample
+            let reading = sample
                 .outlets
                 .get(index)
-                .ok_or_else(|| anyhow!("missing Modbus readings for outlet {index}"))?;
+                .ok_or_else(|| anyhow!("missing Modbus readings for outlet {index}"))?
+                .reading
+                .ok_or_else(|| anyhow!("outlet {index} has no fresh valid sensor sample"))?;
             controller.reset_fault(sample.supply.unwrap_or_default(), reading)?;
         }
     }
@@ -435,62 +427,53 @@ async fn orderly_shutdown(
     for controller in controllers.iter_mut() {
         controller.stop(now);
     }
-    for index in 0..controllers.len() {
-        let demand = controllers[index].demand();
+    for (index, controller) in controllers.iter_mut().enumerate() {
+        let demand = controller.demand();
         if let Err(error) = modbus.write_valves(index, demand).await {
             let reason = format!("orderly shutdown valve write failed: {error:#}");
-            for controller in controllers.iter_mut() {
-                controller.trip(now, reason.clone());
-            }
+            controller.trip(now, reason);
         }
     }
 
     let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
     let mut stopped = false;
     while Instant::now() < deadline {
-        match modbus.read_all().await {
-            Ok(readings) => {
-                stopped = readings
-                    .iter()
-                    .all(|reading| reading.total_flow_lpm() <= STOPPED_FLOW_LPM);
-                for (controller, reading) in controllers.iter_mut().zip(&readings) {
-                    controller.step(Instant::now(), supply, Some(*reading));
-                }
-                for index in 0..controllers.len() {
-                    let demand = controllers[index].demand();
-                    if let Err(error) = modbus.write_valves(index, demand).await {
-                        let reason = format!("orderly shutdown valve write failed: {error:#}");
-                        for controller in controllers.iter_mut() {
-                            controller.trip(Instant::now(), reason.clone());
-                        }
-                        for close_index in 0..controllers.len() {
-                            if let Err(close_error) = modbus
-                                .write_valves(close_index, ValveDemand::default())
-                                .await
-                            {
-                                error!(
-                                    channel = close_index,
-                                    close_error = format_args!("{close_error:#}"),
-                                    "simulated valve closure could not be confirmed"
-                                );
-                            }
-                        }
-                        error!(
-                            channel = index,
-                            error = format_args!("{error:#}"),
-                            "valve write failed during shutdown"
-                        );
-                        break;
-                    }
-                }
-                if stopped {
-                    break;
-                }
+        let readings = modbus.read_all().await;
+        stopped = !readings.is_empty()
+            && readings.iter().all(|sample| {
+                sample
+                    .reading
+                    .is_some_and(|reading| reading.total_flow_lpm() <= STOPPED_FLOW_LPM)
+            });
+        for (index, (controller, sample)) in controllers.iter_mut().zip(&readings).enumerate() {
+            if let Some(error) = &sample.error {
+                warn!(channel = index, %error, "could not verify outlet flow during shutdown");
             }
-            Err(error) => warn!(
-                error = format_args!("{error:#}"),
-                "could not verify simulated flow during shutdown"
-            ),
+            controller.step(Instant::now(), supply, sample.reading);
+        }
+        for (index, controller) in controllers.iter_mut().enumerate() {
+            let demand = controller.demand();
+            if let Err(error) = modbus.write_valves(index, demand).await {
+                controller.trip(
+                    Instant::now(),
+                    format!("orderly shutdown valve write failed: {error:#}"),
+                );
+                if let Err(close_error) = modbus.write_valves(index, ValveDemand::default()).await {
+                    error!(
+                        channel = index,
+                        close_error = format_args!("{close_error:#}"),
+                        "simulated valve closure could not be confirmed"
+                    );
+                }
+                error!(
+                    channel = index,
+                    error = format_args!("{error:#}"),
+                    "valve write failed during shutdown"
+                );
+            }
+        }
+        if stopped {
+            break;
         }
         time::sleep(Duration::from_millis(100)).await;
     }

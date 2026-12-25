@@ -80,6 +80,10 @@ impl Args {
             .iter()
             .find(|branch| branch.id == branch_id)
             .context("validated branch disappeared")?;
+        let meter_id = branch_inventory
+            .flowmeter
+            .as_ref()
+            .with_context(|| format!("branch {branch_id} has no configured flowmeter"))?;
         let valve_inventory = config
             .valves
             .iter()
@@ -88,9 +92,13 @@ impl Args {
         let meter_inventory = config
             .flowmeters
             .iter()
-            .find(|meter| meter.id == branch_inventory.flowmeter)
+            .find(|meter| meter.id == *meter_id)
             .context("validated branch flowmeter disappeared")?;
         let branch = config.locate_branch(branch_id)?;
+        let flowmeter = branch
+            .flowmeter
+            .as_ref()
+            .with_context(|| format!("branch {branch_id} has no configured flowmeter"))?;
         let configured = branch.calibration_limits;
         let max_percent = if self.simulate {
             flags.max_percent.unwrap_or(100)
@@ -105,7 +113,7 @@ impl Args {
         let settings = Settings {
             simulated: self.simulate,
             valve: branch.valve.unit,
-            flowmeter: branch.flowmeter.unit,
+            flowmeter: flowmeter.unit,
             max_percent,
             flow_by_percent,
             max_flow_lpm: if self.simulate {
@@ -127,7 +135,7 @@ impl Args {
             valve_gateway: valve_inventory.gateway.clone(),
             valve: branch.valve.endpoint,
             flowmeter_gateway: meter_inventory.gateway.clone(),
-            flowmeter: branch.flowmeter.endpoint,
+            flowmeter: flowmeter.endpoint.clone(),
         };
         Ok((settings, endpoints))
     }

@@ -159,14 +159,21 @@ impl Args {
         };
         let hot_branch = config.locate_branch(hot)?;
         let cold_branch = config.locate_branch(cold)?;
+        let hot_meter = hot_branch
+            .flowmeter
+            .as_ref()
+            .with_context(|| format!("hot branch {hot} has no configured flowmeter"))?;
+        let cold_meter = cold_branch
+            .flowmeter
+            .as_ref()
+            .with_context(|| format!("cold branch {cold} has no configured flowmeter"))?;
         let probe = config.locate_probe(probe_id)?;
         ensure!(
             hot_branch.valve.endpoint == cold_branch.valve.endpoint,
             "both mixing valves must share one gateway"
         );
         ensure!(
-            hot_branch.flowmeter.endpoint == cold_branch.flowmeter.endpoint
-                && hot_branch.flowmeter.endpoint == probe.endpoint,
+            hot_meter.endpoint == cold_meter.endpoint && hot_meter.endpoint == probe.endpoint,
             "both meters and the temperature probe must share one sensor gateway"
         );
 
@@ -204,8 +211,14 @@ impl Args {
             .context("configured cold branch disappeared")?;
         let hot_valve_id = &hot_branch_inventory.valve;
         let cold_valve_id = &cold_branch_inventory.valve;
-        let hot_meter_id = &hot_branch_inventory.flowmeter;
-        let cold_meter_id = &cold_branch_inventory.flowmeter;
+        let hot_meter_id = hot_branch_inventory
+            .flowmeter
+            .as_deref()
+            .context("hot branch has no configured flowmeter")?;
+        let cold_meter_id = cold_branch_inventory
+            .flowmeter
+            .as_deref()
+            .context("cold branch has no configured flowmeter")?;
         let max_flow_lpm = self.max_flow_lpm.unwrap_or(configured_flow);
         ensure!(
             max_flow_lpm.is_finite() && max_flow_lpm > 0.0 && max_flow_lpm <= configured_flow,
@@ -261,7 +274,7 @@ impl Args {
                     endpoint: cold_branch.valve.endpoint,
                 },
                 hot_meter: Device {
-                    unit: hot_branch.flowmeter.unit,
+                    unit: hot_meter.unit,
                     gateway: config
                         .flowmeters
                         .iter()
@@ -269,10 +282,10 @@ impl Args {
                         .context("configured hot flowmeter disappeared")?
                         .gateway
                         .clone(),
-                    endpoint: hot_branch.flowmeter.endpoint,
+                    endpoint: hot_meter.endpoint.clone(),
                 },
                 cold_meter: Device {
-                    unit: cold_branch.flowmeter.unit,
+                    unit: cold_meter.unit,
                     gateway: config
                         .flowmeters
                         .iter()
@@ -280,7 +293,7 @@ impl Args {
                         .context("configured cold flowmeter disappeared")?
                         .gateway
                         .clone(),
-                    endpoint: cold_branch.flowmeter.endpoint,
+                    endpoint: cold_meter.endpoint.clone(),
                 },
                 probe: Device {
                     unit: probe.unit,

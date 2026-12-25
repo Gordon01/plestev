@@ -16,7 +16,8 @@ use tokio::{sync::mpsc, time};
 
 use crate::{
     config::{OutletConfig, OutletKind, ServiceConfig},
-    controller::{OutletController, OutletReading, OutletState},
+    controller::{OutletController, OutletState},
+    modbus::OutletSample,
 };
 
 const MQTT_QUEUE_CAPACITY: usize = 256;
@@ -206,12 +207,13 @@ impl MqttBridge {
     pub fn publish_state(
         &self,
         controllers: &[OutletController],
-        readings: Option<&[OutletReading]>,
+        readings: Option<&[OutletSample]>,
     ) -> Result<()> {
         for (index, controller) in controllers.iter().enumerate() {
             let id = &controller.config().id;
             let root = self.outlet_topic(id);
-            let reading = readings.and_then(|values| values.get(index));
+            let sample = readings.and_then(|values| values.get(index));
+            let reading = sample.and_then(|sample| sample.reading.as_ref());
             let switch_state = if matches!(
                 controller.state(),
                 OutletState::Off | OutletState::Faulted { .. }
@@ -273,19 +275,43 @@ impl MqttBridge {
                 QoS::AtLeastOnce,
                 true,
             )?;
+            self.publish(
+                format!("{root}/sensor_status"),
+                match sample {
+                    Some(sample) if sample.error.is_some() => "unavailable",
+                    Some(_) => "available",
+                    None => "unknown",
+                },
+                QoS::AtLeastOnce,
+                true,
+            )?;
             let (fault, closure) = match controller.state() {
                 OutletState::Faulted {
                     reason,
-                    closure_confirmed,
+                    flowmeter_reports_stopped,
                 } => (
                     reason.as_str(),
-                    if *closure_confirmed {
-                        "confirmed"
+                    if *flowmeter_reports_stopped {
+                        "meter-reported-stopped"
                     } else {
                         "unconfirmed"
                     },
                 ),
-                _ => ("none", "confirmed"),
+                _ => (
+                    "none",
+                    if controller.flowmeter_reports_stopped() {
+                        "meter-reported-stopped"
+                    } else if matches!(
+                        controller.state(),
+                        OutletState::ProvingColdFlow
+                            | OutletState::Regulating
+                            | OutletState::Stopping
+                    ) {
+                        "open"
+                    } else {
+                        "unverified"
+                    },
+                ),
             };
             self.publish(format!("{root}/fault"), fault, QoS::AtLeastOnce, true)?;
             self.publish(
@@ -456,8 +482,9 @@ impl MqttBridge {
         }
         for (object, name, topic) in [
             ("state", "Operating state", "state"),
+            ("sensor_status", "Sensor status", "sensor_status"),
             ("fault", "Fault", "fault"),
-            ("closure", "Closure verification", "closure"),
+            ("closure", "Flowmeter stopped status", "closure"),
         ] {
             let payload = self.sensor_discovery(
                 object,

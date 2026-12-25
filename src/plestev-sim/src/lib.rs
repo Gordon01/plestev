@@ -97,8 +97,8 @@ pub struct Branch {
     pub id: String,
     pub valve_gateway: String,
     pub valve_unit: u8,
-    pub meter_gateway: String,
-    pub meter_unit: u8,
+    pub meter_gateway: Option<String>,
+    pub meter_unit: Option<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -274,10 +274,18 @@ impl Plant {
             let valve = *valve_indexes
                 .get(&(branch.valve_gateway.as_str(), branch.valve_unit))
                 .with_context(|| format!("branch {} has no simulated valve", branch.id))?;
-            let meter = *meter_indexes
-                .get(&(branch.meter_gateway.as_str(), branch.meter_unit))
-                .with_context(|| format!("branch {} has no simulated meter", branch.id))?;
-            if valve_to_meter[valve].replace(meter).is_some() {
+            let meter = match (&branch.meter_gateway, branch.meter_unit) {
+                (Some(gateway), Some(unit)) => Some(
+                    *meter_indexes
+                        .get(&(gateway.as_str(), unit))
+                        .with_context(|| format!("branch {} has no simulated meter", branch.id))?,
+                ),
+                (None, None) => None,
+                _ => bail!("branch {} has an incomplete meter assignment", branch.id),
+            };
+            if let Some(meter) = meter
+                && valve_to_meter[valve].replace(meter).is_some()
+            {
                 bail!(
                     "simulated valve {} is assigned to multiple branches",
                     branch.valve_unit
@@ -689,8 +697,8 @@ mod tests {
                 id: "shower".to_owned(),
                 valve_gateway: "meter-bus".to_owned(),
                 valve_unit: 70,
-                meter_gateway: "meter-bus".to_owned(),
-                meter_unit: 50,
+                meter_gateway: Some("meter-bus".to_owned()),
+                meter_unit: Some(50),
             }],
             outlets: vec![Outlet::Clean {
                 branch: "shower".to_owned(),

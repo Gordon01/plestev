@@ -60,6 +60,16 @@ unverified when a sensor fails, and preserve the protections needed to keep
 serving water. The [meterless mixing experiment](docs/mixing/README.md#meterless-mixing-experiment)
 shows why a working temperature probe alone does not replace cold-flow proof.
 
+Branch flowmeters may be omitted from the inventory, but that does not enable
+meterless operation: an outlet without a complete, fresh sensor sample cannot
+start, and a sensor failure faults only its active outlet. Other outlets keep
+running. A mixing outlet still proves cold flow before opening hot and
+monitors both branch meters while regulating. Sensor recovery makes the outlet
+eligible for an explicit fault reset; it never restarts the outlet
+automatically. The `sensor_status` and `closure` MQTT entities distinguish
+unavailable sensors and meter-reported stopped flow from verified physical
+closure.
+
 The sample settings are **simulation design choices, not certified safety
 limits**. The hand-faucet flow cap uses the basin-tap efficiency value from the
 [original EU Ecolabel criteria](https://www.legislation.gov.uk/eudn/2013/250/annex/adopted).
@@ -123,12 +133,13 @@ Home Assistant command also proves presence, so no MQTT integration reload
 is needed after Plestev starts.
 
 Without a broker, the service keeps the local simulator/control loop running
-but blocks starts. Press Ctrl-C to request closure and wait for zero-flow
-verification. Faults are stored atomically in `faults.json`; a service restart
+but blocks starts. Press Ctrl-C to request closure and wait for meter-reported
+stopped flow. Faults are stored atomically in `faults.json`; a service restart
 starts with configured targets and all outlets off. A latched fault requires
-healthy readings, verified stopped flow, an explicit reset and a separate new
-start. Normal stops close the hot valve first, then close cold after hot flow
-is verified stopped. A fault commands both valves closed immediately.
+healthy readings, meter-reported stopped flow, an explicit reset and a
+separate new start. Normal stops close the hot valve first, then close cold
+after the hot meter reports stopped flow. A fault commands both valves closed
+immediately; sensor readings do not prove physical closure.
 
 ## NixOS service
 

@@ -20,7 +20,10 @@ use crate::{
     },
     device_io::{CloseError, valve_reports_closed},
     meter_progress::MeterProgress,
-    modbus::{MeterFeedback, ModbusAdapter, ModbusReader, OutletSample, ReadError, ValveFeedback},
+    modbus::{
+        MeterFeedback, ModbusAdapter, ModbusReader, OutletSample, ReadError, SampleUpdate,
+        ValveFeedback,
+    },
     trace::{Event, Trace},
 };
 
@@ -33,7 +36,7 @@ const SAMPLE_PERIOD: Duration = Duration::from_millis(100);
 pub type OutletSamples = Vec<Result<OutletSample, ReadError>>;
 
 pub struct SamplePoller {
-    samples: mpsc::Receiver<OutletSamples>,
+    samples: mpsc::Receiver<SampleUpdate>,
     task: JoinHandle<()>,
 }
 
@@ -49,9 +52,9 @@ impl SamplePoller {
                     _ = sender.closed() => break,
                     _ = poll_timer.tick() => {}
                 }
-                let samples = reader.read_all().await;
+                let samples = reader.read_all_with_updates(sender.clone()).await;
                 let failed = samples.iter().any(Result::is_err);
-                if sender.send(samples).await.is_err() {
+                if sender.send(SampleUpdate::Samples(samples)).await.is_err() {
                     break;
                 }
                 if failed {
@@ -71,7 +74,7 @@ impl SamplePoller {
         Self { samples, task }
     }
 
-    pub async fn recv(&mut self) -> Option<OutletSamples> {
+    pub async fn recv(&mut self) -> Option<SampleUpdate> {
         self.samples.recv().await
     }
 
@@ -302,6 +305,15 @@ impl OutletRunner {
         mut check: impl FnMut(&OutletController, &Result<OutletSample, ReadError>) -> Result<()>,
     ) -> Result<()> {
         self.samples = samples;
+        for (index, sample) in self.samples.iter_mut().enumerate() {
+            if let Ok(sample) = sample
+                && sample
+                    .valve_feedback_fresh(self.last_write_at[index])
+                    .contains(&false)
+            {
+                sample.reading.valves_closed = false;
+            }
+        }
         let now = TokioInstant::now().into_std();
         if let Some(supply) = self.supply.filter(|supply| !supply.is_healthy()) {
             warn!(
@@ -326,16 +338,7 @@ impl OutletRunner {
                 observe_meters(progress, sample, feedback_fresh);
                 trip_on_valve_error(controller, sample.valves, feedback_fresh, now);
             }
-            let reading = sample.as_ref().ok().map(|sample| {
-                let mut reading = sample.reading;
-                if sample
-                    .valve_feedback_fresh(self.last_write_at[index])
-                    .contains(&false)
-                {
-                    reading.valves_closed = false;
-                }
-                reading
-            });
+            let reading = sample.as_ref().ok().map(|sample| sample.reading);
             controller.step(now, self.supply, reading);
             if let Some(trace) = trace.as_deref_mut() {
                 let outlet = &controller.config().id;
@@ -352,7 +355,8 @@ impl OutletRunner {
             }
         }
         for index in 0..self.controllers.len() {
-            self.apply_demand(index, trace.as_deref_mut(), step).await?;
+            self.apply_demand(index, trace.as_deref_mut(), step, false)
+                .await?;
         }
         Ok(())
     }
@@ -385,7 +389,7 @@ impl OutletRunner {
                 trace.event(&controller.config().id, "", Event::Trip, reason)?;
             }
         }
-        self.apply_demand(index, trace, "").await
+        self.apply_demand(index, trace, "", true).await
     }
 
     async fn apply_demand<W: Write>(
@@ -393,20 +397,83 @@ impl OutletRunner {
         index: usize,
         trace: Option<&mut Trace<W>>,
         step: &str,
+        force_stale_feedback: bool,
     ) -> Result<()> {
-        let controller = &mut self.controllers[index];
         let sample = self
             .samples
             .get(index)
             .and_then(|sample| sample.as_ref().ok());
-        let feedback_fresh = sample
+        let mut feedback_fresh = sample
             .map(|sample| sample.valve_feedback_fresh(self.last_write_at[index]))
             .unwrap_or([true; 2]);
-        match self
-            .io
-            .apply_valves_with_freshness(index, controller.demand(), sample, feedback_fresh)
+        let feedback = if force_stale_feedback && feedback_fresh.contains(&false) {
+            feedback_fresh = [true; 2];
+            None
+        } else {
+            sample.map(|sample| sample.valves)
+        };
+        let demand = self.controllers[index].demand();
+        self.write_demand(index, demand, feedback, feedback_fresh, trace, step)
             .await
+    }
+
+    pub async fn reconcile_feedback<W: Write>(
+        &mut self,
+        index: usize,
+        feedback: ValveFeedback,
+        mut trace: Option<&mut Trace<W>>,
+    ) -> Result<()> {
+        let controller = self
+            .controllers
+            .get_mut(index)
+            .with_context(|| format!("unknown outlet index {index}"))?;
+        let was_faulted = controller.has_fault();
+        let feedback_fresh = feedback.feedback_fresh(self.last_write_at[index]);
+        if let Some(Ok(sample)) = self.samples.get_mut(index) {
+            sample.valves = sample.valves.merge_fresh(feedback, feedback_fresh);
+            sample.reading.valves_closed =
+                feedback_fresh.iter().all(|fresh| *fresh) && sample.valves.all_closed();
+        }
+        trip_on_valve_error(
+            controller,
+            feedback,
+            feedback_fresh,
+            TokioInstant::now().into_std(),
+        );
+        if let Some(trace) = trace.as_deref_mut()
+            && !was_faulted
+            && let OutletState::Faulted { reason, .. } = controller.state()
         {
+            trace.event(&controller.config().id, "", Event::Trip, reason)?;
+        }
+        let demand = controller.demand();
+        self.write_demand(index, demand, Some(feedback), feedback_fresh, trace, "")
+            .await
+    }
+
+    async fn write_demand<W: Write>(
+        &mut self,
+        index: usize,
+        demand: ValveDemand,
+        feedback: Option<ValveFeedback>,
+        feedback_fresh: [bool; 2],
+        trace: Option<&mut Trace<W>>,
+        step: &str,
+    ) -> Result<()> {
+        let outlet = self.controllers[index].config().id.clone();
+        let application = match feedback {
+            Some(feedback) => {
+                self.io
+                    .apply_valve_feedback(index, demand, feedback, feedback_fresh)
+                    .await
+            }
+            None => {
+                self.io
+                    .apply_valves_with_freshness(index, demand, None, feedback_fresh)
+                    .await
+            }
+        };
+        match application {
             Ok(outcomes) => {
                 let written_at = TokioInstant::now();
                 for (channel, outcome) in outcomes.iter().enumerate() {
@@ -417,9 +484,8 @@ impl OutletRunner {
                 if let Some(trace) = trace {
                     for (channel, outcome) in outcomes.into_iter().enumerate() {
                         if let Some(event) = Event::for_target(outcome) {
-                            let demand = controller.demand();
                             trace.event(
-                                &controller.config().id,
+                                &outlet,
                                 step,
                                 event,
                                 &format!("channel={channel}; demand={demand:?}"),
@@ -430,16 +496,15 @@ impl OutletRunner {
             }
             Err(error) => {
                 let reason = format!("outlet valve write failed: {error:#}");
-                controller.trip(TokioInstant::now().into_std(), reason.clone());
+                self.controllers[index].trip(TokioInstant::now().into_std(), reason.clone());
                 error!(
                     channel = index,
                     error = format_args!("{error:#}"),
                     "valve write failed; retrying closure"
                 );
-                let written_at = TokioInstant::now();
-                self.last_write_at[index] = [Some(written_at); 2];
-                if let Err(close_error) = self.io.write_valves(index, ValveDemand::default()).await
-                {
+                let close_result = self.io.write_valves(index, ValveDemand::default()).await;
+                self.last_write_at[index] = [Some(TokioInstant::now()); 2];
+                if let Err(close_error) = close_result {
                     error!(
                         channel = index,
                         error = format_args!("{close_error:#}"),
@@ -447,7 +512,7 @@ impl OutletRunner {
                     );
                 }
                 if let Some(trace) = trace {
-                    trace.event(&controller.config().id, step, Event::Trip, &reason)?;
+                    trace.event(&outlet, step, Event::Trip, &reason)?;
                 }
             }
         }
@@ -622,10 +687,62 @@ mod tests {
             .unwrap();
         let mut poller = SamplePoller::spawn(adapter.reader());
 
-        let samples = poller.recv().await.unwrap();
+        let samples = loop {
+            match poller.recv().await.unwrap() {
+                SampleUpdate::ValveFeedback { .. } => {}
+                SampleUpdate::Samples(samples) => break samples,
+            }
+        };
         assert_eq!(samples.len(), config.outlets.len());
         assert!(samples.iter().all(Result::is_ok));
         poller.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn valve_feedback_is_reconciled_before_the_sensor_sample_arrives() {
+        let config = config();
+        let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+            .await
+            .unwrap();
+        let mut runner = OutletRunner::start(&config, adapter, &HashMap::new()).await;
+        start(&mut runner, 0);
+        let demand = runner.controllers()[0].demand();
+        let mut poller = SamplePoller::spawn(runner.io.reader());
+
+        let Some(SampleUpdate::ValveFeedback { index, feedback }) = poller.recv().await else {
+            panic!("poller did not publish valve feedback first");
+        };
+        runner
+            .reconcile_feedback(index, feedback, None::<&mut Trace<Vec<u8>>>)
+            .await
+            .unwrap();
+        let samples = loop {
+            match poller.recv().await.unwrap() {
+                SampleUpdate::ValveFeedback { .. } => {}
+                SampleUpdate::Samples(samples) => break samples,
+            }
+        };
+        let stale = samples[0].as_ref().unwrap();
+        assert_eq!(
+            stale.valve_feedback_fresh(runner.last_write_at[0]),
+            [true, false]
+        );
+        runner
+            .ingest(samples, None::<&mut Trace<Vec<u8>>>)
+            .await
+            .unwrap();
+        assert!(!runner.samples()[0].as_ref().unwrap().reading.valves_closed);
+        poller.stop().await.unwrap();
+
+        let readback = runner.io.read_all().await;
+        let ValveFeedback::Mixing { hot, cold, .. } = readback[0].as_ref().unwrap().valves else {
+            panic!("expected mixing feedback");
+        };
+        assert_eq!(hot.target, 0);
+        assert_eq!(
+            cold.target,
+            a20::encode_per_mille(demand.cold_per_mille).unwrap()
+        );
     }
 
     #[tokio::test]
@@ -739,6 +856,17 @@ mod tests {
             (hot.target, cold.target),
             (0, a20::encode_per_mille(demand.cold_per_mille).unwrap())
         );
+
+        runner
+            .controller(0)
+            .unwrap()
+            .stop(TokioInstant::now().into_std());
+        runner.react::<Vec<u8>>(0, None).await.unwrap();
+        let stopped = runner.io.read_all().await;
+        let ValveFeedback::Mixing { hot, cold, .. } = stopped[0].as_ref().unwrap().valves else {
+            panic!("expected mixing feedback");
+        };
+        assert_eq!((hot.target, cold.target), (0, 0));
     }
 
     #[tokio::test]

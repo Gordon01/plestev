@@ -13,7 +13,8 @@ const MIN_STOPPED_FLOW_LPM: f64 = 0.1;
 /// The bench buses drop an isolated reply about once a minute; hold the last demand
 /// through shorter gaps instead of tripping.
 const MAX_MISSED_SAMPLES: u8 = 3;
-const MAX_VALVE_STEP_PER_CYCLE: u16 = 100;
+/// Match the observed A20 travel rate of about 13 %/s.
+const VALVE_SLEW_PER_SECOND: f64 = 130.0;
 const SHORTFALL_THRESHOLD_LPM: f64 = 0.3;
 const SHORTFALL_DELAY: Duration = Duration::from_secs(1);
 /// Leave time for valve 70's measured 10.8 to 11.4 s full stroke and feedback.
@@ -172,6 +173,8 @@ pub struct OutletController {
     expected_cold_flow_lpm: f64,
     stopped_flow_verified: bool,
     missed_samples: u8,
+    last_slew_at: Instant,
+    slew_remainder: [f64; 3],
 }
 
 impl OutletController {
@@ -202,6 +205,8 @@ impl OutletController {
             expected_cold_flow_lpm: 0.0,
             stopped_flow_verified: false,
             missed_samples: 0,
+            last_slew_at: now,
+            slew_remainder: [0.0; 3],
         }
     }
 
@@ -315,6 +320,8 @@ impl OutletController {
             OutletState::Regulating
         };
         self.state_since = now;
+        self.last_slew_at = now;
+        self.slew_remainder = [0.0; 3];
         self.demand = if mixer {
             self.hot_progress_liters = reading.hot_measured_liters;
             self.hot_progress_since = now;
@@ -396,6 +403,8 @@ impl OutletController {
         supply: Option<SupplyReading>,
         reading: Option<OutletReading>,
     ) {
+        let slew_elapsed = now.saturating_duration_since(self.last_slew_at);
+        self.last_slew_at = now;
         let active = matches!(
             self.state,
             OutletState::ProvingColdFlow | OutletState::Regulating | OutletState::Stopping
@@ -524,13 +533,14 @@ impl OutletController {
                     self.trip(now, "cold flow stopped increasing its measured volume");
                     return;
                 }
-                self.regulate(now, supply, reading, target_temperature);
+                self.regulate(now, supply, reading, target_temperature, slew_elapsed);
             } else if let Some(flow) = reading.clean_flow_lpm {
-                self.demand.clean_per_mille = bounded_step(
+                self.demand.clean_per_mille = bounded_slew(
                     self.demand.clean_per_mille,
                     self.config.flow_models[0]
                         .target_per_mille(self.target_flow_lpm, self.target_flow_lpm >= flow),
-                    MAX_VALVE_STEP_PER_CYCLE,
+                    slew_elapsed,
+                    &mut self.slew_remainder[2],
                 );
                 self.flow_shortfall_lpm = (self.target_flow_lpm - flow).max(0.0);
             }
@@ -563,6 +573,7 @@ impl OutletController {
         supply: SupplyReading,
         reading: OutletReading,
         target_temperature: f64,
+        slew_elapsed: Duration,
     ) {
         let span = supply.hot_temperature_c - supply.cold_temperature_c;
         if span < MIN_INLET_SPAN_C {
@@ -593,15 +604,17 @@ impl OutletController {
             cold_flow_target >= reading.cold_flow_lpm,
         );
         self.demand = ValveDemand {
-            hot_per_mille: bounded_step(
+            hot_per_mille: bounded_slew(
                 self.demand.hot_per_mille,
                 hot_command,
-                MAX_VALVE_STEP_PER_CYCLE,
+                slew_elapsed,
+                &mut self.slew_remainder[0],
             ),
-            cold_per_mille: bounded_step(
+            cold_per_mille: bounded_slew(
                 self.demand.cold_per_mille,
                 cold_command,
-                MAX_VALVE_STEP_PER_CYCLE,
+                slew_elapsed,
+                &mut self.slew_remainder[1],
             ),
             clean_per_mille: 0,
         };
@@ -626,11 +639,28 @@ impl OutletController {
     }
 }
 
-fn bounded_step(current: u16, target: u16, maximum_step: u16) -> u16 {
-    if target > current {
-        current + (target - current).min(maximum_step)
+fn bounded_slew(current: u16, target: u16, elapsed: Duration, remainder: &mut f64) -> u16 {
+    if current == target {
+        *remainder = 0.0;
+        return current;
+    }
+    let available = elapsed.as_secs_f64() * VALVE_SLEW_PER_SECOND + *remainder;
+    let maximum_step = available.floor().min(f64::from(u16::MAX)) as u16;
+    if maximum_step == 0 {
+        *remainder = available;
+        return current;
+    }
+    let distance = current.abs_diff(target);
+    let step = distance.min(maximum_step);
+    *remainder = if step < maximum_step {
+        0.0
     } else {
-        current - (current - target).min(maximum_step)
+        available - f64::from(step)
+    };
+    if target > current {
+        current + step
+    } else {
+        current - step
     }
 }
 
@@ -1218,11 +1248,25 @@ mod tests {
                 ..OutletReading::default()
             }),
         );
-        assert!(controller.demand().hot_per_mille <= MAX_VALVE_STEP_PER_CYCLE);
-        assert!(
-            controller.demand().cold_per_mille <= demand.cold_per_mille + MAX_VALVE_STEP_PER_CYCLE
-        );
+        assert!(controller.demand().hot_per_mille <= 13);
+        assert!(controller.demand().cold_per_mille <= demand.cold_per_mille + 13);
         controller.trip(now + Duration::from_millis(200), "test trip");
         assert_eq!(controller.demand(), ValveDemand::closed());
+    }
+
+    #[test]
+    fn slew_limit_scales_with_elapsed_time_and_accumulates_fractional_counts() {
+        let mut remainder = 0.0;
+        let after_100_ms = bounded_slew(0, 1000, Duration::from_millis(100), &mut remainder);
+        assert_eq!(after_100_ms, 13);
+        let after_500_ms = bounded_slew(
+            after_100_ms,
+            1000,
+            Duration::from_millis(500),
+            &mut remainder,
+        );
+        assert_eq!(after_500_ms, 78);
+        let after_idle = bounded_slew(after_500_ms, 1000, Duration::from_secs(10), &mut remainder);
+        assert_eq!(after_idle, 1000);
     }
 }

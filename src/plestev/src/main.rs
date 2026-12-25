@@ -13,7 +13,7 @@ use plestev::{
     config::{DEFAULT_CONFIG, ServiceConfig},
     controller::{OutletController, OutletState, validate_fault_store},
     installation::Mode,
-    modbus::ModbusAdapter,
+    modbus::{ModbusAdapter, SampleUpdate},
     mqtt::{MqttBridge, MqttCommand, ReceivedEvent, coalesce_setpoints},
     runner::{OutletRunner, SamplePoller},
     trace::{Event as TraceEvent, Trace},
@@ -148,12 +148,19 @@ async fn run(
                 )
                 .await?;
             }
-            samples = poller.recv() => {
-                let Some(samples) = samples else {
+            update = poller.recv() => {
+                let Some(update) = update else {
                     bail!("Modbus sample poller stopped");
                 };
                 let previous: Vec<_> = runner.controllers().iter().map(OutletController::state_name).collect();
-                runner.ingest(samples, trace.as_mut()).await?;
+                match update {
+                    SampleUpdate::ValveFeedback { index, feedback } => {
+                        runner.reconcile_feedback(index, feedback, trace.as_mut()).await?;
+                    }
+                    SampleUpdate::Samples(samples) => {
+                        runner.ingest(samples, trace.as_mut()).await?;
+                    }
+                }
                 for (controller, previous) in runner.controllers().iter().zip(previous) {
                     if controller.state_name() != previous {
                         publish_control_state(&mqtt, controller);

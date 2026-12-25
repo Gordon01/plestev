@@ -2,11 +2,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use plestev_devices::{a20, k24, sbwr};
-use tokio::time::{Instant, sleep};
+use tokio::{
+    sync::mpsc::Sender,
+    time::{Instant, sleep},
+};
 
 use crate::{
     installation::Installation,
-    modbus::{Bus, Resends, TargetOutcome, Unanswered},
+    modbus::{Bus, Resends, SampleUpdate, TargetOutcome, Unanswered, ValveFeedback},
     net::Endpoint,
 };
 
@@ -251,8 +254,8 @@ pub(crate) struct MixingSample {
     pub cold_valve: a20::Status,
     pub hot_meter: k24::Snapshot,
     pub cold_meter: k24::Snapshot,
-    pub probe: sbwr::Snapshot,
-    pub received_at: [Instant; 5],
+    pub probe: Option<(sbwr::Snapshot, Instant)>,
+    pub received_at: [Instant; 4],
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -277,6 +280,8 @@ impl MixingHandle {
         self,
         installation: &Installation,
         retry: bool,
+        read_probe: bool,
+        updates: Option<(usize, Sender<SampleUpdate>)>,
     ) -> Result<MixingSample> {
         let hot_meter = self.hot.meter.context("hot branch needs a flowmeter")?;
         let cold_meter = self.cold.meter.context("cold branch needs a flowmeter")?;
@@ -292,7 +297,21 @@ impl MixingHandle {
                 .valve
                 .read(installation, retry, Bus::read_valve)
                 .await?;
-            anyhow::Ok((hot, cold, hot_at, Instant::now()))
+            let cold_at = Instant::now();
+            if let Some((index, sender)) = updates {
+                sender
+                    .send(SampleUpdate::ValveFeedback {
+                        index,
+                        feedback: ValveFeedback::Mixing {
+                            hot,
+                            cold,
+                            received_at: [hot_at, cold_at],
+                        },
+                    })
+                    .await
+                    .context("publish early valve feedback")?;
+            }
+            anyhow::Ok((hot, cold, hot_at, cold_at))
         };
         let sensors = async {
             let (hot, hot_at) = hot_meter
@@ -303,37 +322,36 @@ impl MixingHandle {
                 .read(installation, retry, Bus::read_flowmeter_timed)
                 .await
                 .context(MeterRead(cold_meter.unit))?;
-            let probe = self
-                .probe
-                .0
-                .read(installation, retry, Bus::read_probe_snapshot)
-                .await?;
-            anyhow::Ok((hot, cold, probe, hot_at, cold_at, Instant::now()))
+            let probe = if read_probe {
+                let probe = self
+                    .probe
+                    .0
+                    .read(installation, retry, Bus::read_probe_snapshot)
+                    .await?;
+                Some((probe, Instant::now()))
+            } else {
+                None
+            };
+            anyhow::Ok((hot, cold, probe, hot_at, cold_at))
         };
         let (valves, sensors) = tokio::join!(valves, sensors);
         let (hot_valve, cold_valve, hot_valve_at, cold_valve_at) = valves?;
-        let (hot_meter, cold_meter, probe, hot_meter_at, cold_meter_at, probe_at) = sensors?;
+        let (hot_meter, cold_meter, probe, hot_meter_at, cold_meter_at) = sensors?;
         Ok(MixingSample {
             hot_valve,
             cold_valve,
             hot_meter,
             cold_meter,
             probe,
-            received_at: [
-                hot_valve_at,
-                cold_valve_at,
-                hot_meter_at,
-                cold_meter_at,
-                probe_at,
-            ],
+            received_at: [hot_valve_at, cold_valve_at, hot_meter_at, cold_meter_at],
         })
     }
 
     pub(crate) async fn preflight(self, installation: &Installation) -> Result<()> {
-        let first = self.sample(installation, false).await?;
+        let first = self.sample(installation, false, true, None).await?;
         self.validate_preflight(first)?;
         sleep(PREFLIGHT_IDLE_WAIT).await;
-        let second = self.sample(installation, false).await?;
+        let second = self.sample(installation, false, true, None).await?;
         self.validate_preflight(second)?;
         validate_meter_idle(first.hot_meter, second.hot_meter, second.hot_meter.address)?;
         validate_meter_idle(
@@ -345,11 +363,14 @@ impl MixingHandle {
     }
 
     fn validate_preflight(self, sample: MixingSample) -> Result<()> {
+        let (probe, _) = sample
+            .probe
+            .context("probe read was missing during preflight")?;
         anyhow::ensure!(
-            sample.probe.address == u16::from(self.probe.unit()),
+            probe.address == u16::from(self.probe.unit()),
             "probe {} replied as unit {}",
             self.probe.unit(),
-            sample.probe.address
+            probe.address
         );
         for (branch, valve, meter) in [
             (self.hot, sample.hot_valve, sample.hot_meter),

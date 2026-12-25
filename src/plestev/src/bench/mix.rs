@@ -456,7 +456,13 @@ async fn run_plan(
                 break;
             }
             let sample_started = Instant::now();
-            let cycle = rig.outlet.sample(&rig.installation, true).await?;
+            let cycle = rig
+                .outlet
+                .sample(&rig.installation, true, true, None)
+                .await?;
+            let (probe, _) = cycle
+                .probe
+                .context("mixing cycle did not include a probe sample")?;
             ensure!(
                 cycle.hot_valve.error == 0,
                 "hot valve {} reports error status {}",
@@ -476,7 +482,7 @@ async fn run_plan(
                 setup.max_flow_lpm
             );
             ensure!(
-                cycle.probe.temperature_c < setup.trip_temperature_c,
+                probe.temperature_c < setup.trip_temperature_c,
                 "probe reached the configured temperature trip ({:.1} C)",
                 setup.trip_temperature_c
             );
@@ -517,7 +523,7 @@ async fn run_plan(
                 .map(|previous| {
                     previous
                         .iter()
-                        .zip(cycle.probe.registers)
+                        .zip(probe.registers)
                         .enumerate()
                         .filter_map(|(index, (before, after))| (before != &after).then_some(index))
                         .collect::<Vec<_>>()
@@ -537,7 +543,7 @@ async fn run_plan(
                 )?;
             }
             trace.mixing_sample(&rig.id, &step.label, cycle, &changed)?;
-            previous_registers = Some(cycle.probe.registers);
+            previous_registers = Some(probe.registers);
             tokio::time::sleep_until((sample_started + SAMPLE_INTERVAL).min(step_deadline)).await;
         }
     }

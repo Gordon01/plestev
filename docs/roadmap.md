@@ -32,11 +32,12 @@ matters and what it is waiting for.
   run, separately from valve motion and probe response. The service now
   coalesces pending same-type setpoints per outlet and records MQTT receipt
   time, polls independently of the command loop, and prioritizes queued MQTT
-  events without cancelling in-flight Modbus requests. Feedback older than an
-  acknowledged valve write cannot confirm closure or trigger target
-  reconciliation. Historical traces cannot quantify the latency improvement
-  or click-to-MQTT delay. Verify the new timings and latest-setpoint behavior
-  live before closing this item. See the
+  events without cancelling in-flight Modbus requests. Valve feedback is
+  reconciled before the remaining sensor reads; stale feedback cannot confirm
+  closure or trigger a resend. The probe is read every third sample, and demand
+  slew follows elapsed time rather than the poll cadence. Historical traces
+  cannot quantify the latency improvement or click-to-MQTT delay. Verify the
+  new timings and latest-setpoint behavior live before closing this item. See the
   [live latency follow-up](mixing/README.md#shower-dashboard-latency-follow-up)
   and [setpoint trace analysis](mixing/README.md#setpoint-responsiveness-from-the-live-trace).
 - **Graceful degradation.** Complete the supply side by identifying the

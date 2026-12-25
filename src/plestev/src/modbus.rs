@@ -1,4 +1,11 @@
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
@@ -31,6 +38,7 @@ use plestev_sim::Simulator;
 
 pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(1);
 const WRITE_QUIET: Duration = Duration::from_millis(200);
+const PROBE_SAMPLE_INTERVAL: u64 = 3;
 pub(crate) const UNANSWERED_READS: u8 = 2;
 
 /// A Modbus exception answered by a unit; the connection stays usable.
@@ -362,16 +370,30 @@ pub struct OutletSample {
 
 impl OutletSample {
     pub(crate) fn valve_feedback_fresh(&self, last_write_at: [Option<Instant>; 2]) -> [bool; 2] {
-        match self.valves {
-            ValveFeedback::Mixing { received_at, .. } => std::array::from_fn(|index| {
+        self.valves.feedback_fresh(last_write_at)
+    }
+}
+
+impl ValveFeedback {
+    pub(crate) fn feedback_fresh(self, last_write_at: [Option<Instant>; 2]) -> [bool; 2] {
+        match self {
+            Self::Mixing { received_at, .. } => std::array::from_fn(|index| {
                 last_write_at[index].is_none_or(|write_at| received_at[index] >= write_at)
             }),
-            ValveFeedback::Clean { received_at, .. } => [
+            Self::Clean { received_at, .. } => [
                 last_write_at[0].is_none_or(|write_at| received_at >= write_at),
                 true,
             ],
         }
     }
+}
+
+pub enum SampleUpdate {
+    ValveFeedback {
+        index: usize,
+        feedback: ValveFeedback,
+    },
+    Samples(Vec<Result<OutletSample, ReadError>>),
 }
 
 impl From<MixingSample> for OutletSample {
@@ -388,7 +410,6 @@ impl From<MixingSample> for OutletSample {
                     cold_valve_at,
                     hot_received_at,
                     cold_received_at,
-                    probe_at,
                 ],
         } = sample;
         let valves = ValveFeedback::Mixing {
@@ -400,7 +421,7 @@ impl From<MixingSample> for OutletSample {
             reading: OutletReading {
                 hot_flow_lpm: hot.flow_lpm,
                 cold_flow_lpm: cold.flow_lpm,
-                mixed_temperature_c: Some(probe.temperature_c),
+                mixed_temperature_c: probe.map(|(probe, _)| probe.temperature_c),
                 clean_flow_lpm: None,
                 hot_measured_liters: Some(hot.measured_liters),
                 cold_measured_liters: Some(cold.measured_liters),
@@ -417,7 +438,7 @@ impl From<MixingSample> for OutletSample {
                     received_at: cold_received_at,
                 },
             },
-            probe: Some((probe, probe_at)),
+            probe,
         }
     }
 }
@@ -436,7 +457,7 @@ pub enum ValveFeedback {
 }
 
 impl ValveFeedback {
-    fn all_closed(self) -> bool {
+    pub(crate) fn all_closed(self) -> bool {
         self.statuses().all(valve_reports_closed)
     }
 
@@ -447,6 +468,47 @@ impl ValveFeedback {
         }
         .into_iter()
         .flatten()
+    }
+
+    pub(crate) fn merge_fresh(self, newer: Self, fresh: [bool; 2]) -> Self {
+        match (self, newer) {
+            (
+                Self::Mixing {
+                    hot: old_hot,
+                    cold: old_cold,
+                    received_at: old_at,
+                },
+                Self::Mixing {
+                    hot: new_hot,
+                    cold: new_cold,
+                    received_at: new_at,
+                },
+            ) => Self::Mixing {
+                hot: if fresh[0] { new_hot } else { old_hot },
+                cold: if fresh[1] { new_cold } else { old_cold },
+                received_at: std::array::from_fn(|index| {
+                    if fresh[index] {
+                        new_at[index]
+                    } else {
+                        old_at[index]
+                    }
+                }),
+            },
+            (
+                Self::Clean {
+                    valve: old_valve,
+                    received_at: old_at,
+                },
+                Self::Clean {
+                    valve: new_valve,
+                    received_at: new_at,
+                },
+            ) => Self::Clean {
+                valve: if fresh[0] { new_valve } else { old_valve },
+                received_at: if fresh[0] { new_at } else { old_at },
+            },
+            _ => unreachable!("outlet feedback layouts match"),
+        }
     }
 }
 
@@ -471,7 +533,11 @@ pub enum MeterFeedback {
 pub struct ModbusReader {
     installation: Arc<Installation>,
     outlets: Arc<Vec<OutletLayout>>,
+    probe_cache: Arc<Vec<AsyncMutex<CachedProbeSample>>>,
+    sample_count: Arc<AtomicU64>,
 }
+
+type CachedProbeSample = Option<(sbwr::Snapshot, Instant)>;
 
 #[derive(Clone)]
 struct ModbusWriter {
@@ -520,6 +586,8 @@ impl ModbusAdapter {
         let outlets = Arc::new(outlets);
         let reader = ModbusReader {
             installation: Arc::clone(&installation),
+            probe_cache: Arc::new((0..outlets.len()).map(|_| AsyncMutex::new(None)).collect()),
+            sample_count: Arc::new(AtomicU64::new(0)),
             outlets: Arc::clone(&outlets),
         };
         let writer = ModbusWriter {
@@ -562,7 +630,7 @@ impl ModbusAdapter {
         sample: Option<&OutletSample>,
     ) -> Result<Vec<TargetOutcome>> {
         self.writer
-            .apply_valves(index, demand, sample, [true; 2])
+            .apply_valves(index, demand, sample.map(|sample| sample.valves), [true; 2])
             .await
     }
 
@@ -574,58 +642,124 @@ impl ModbusAdapter {
         feedback_fresh: [bool; 2],
     ) -> Result<Vec<TargetOutcome>> {
         self.writer
-            .apply_valves(index, demand, sample, feedback_fresh)
+            .apply_valves(
+                index,
+                demand,
+                sample.map(|sample| sample.valves),
+                feedback_fresh,
+            )
+            .await
+    }
+
+    pub(crate) async fn apply_valve_feedback(
+        &self,
+        index: usize,
+        demand: ValveDemand,
+        feedback: ValveFeedback,
+        feedback_fresh: [bool; 2],
+    ) -> Result<Vec<TargetOutcome>> {
+        self.writer
+            .apply_valves(index, demand, Some(feedback), feedback_fresh)
             .await
     }
 }
 
 impl ModbusReader {
     pub(crate) async fn read_all(&self) -> Vec<Result<OutletSample, ReadError>> {
+        self.read_all_inner(None).await
+    }
+
+    pub(crate) async fn read_all_with_updates(
+        &self,
+        updates: tokio::sync::mpsc::Sender<SampleUpdate>,
+    ) -> Vec<Result<OutletSample, ReadError>> {
+        self.read_all_inner(Some(updates)).await
+    }
+
+    async fn read_all_inner(
+        &self,
+        updates: Option<tokio::sync::mpsc::Sender<SampleUpdate>>,
+    ) -> Vec<Result<OutletSample, ReadError>> {
         let installation = &self.installation;
-        join_all(self.outlets.iter().map(|outlet| async {
-            let result: Result<OutletSample> = async {
-                match &outlet.channels {
-                    ChannelLayout::Mixing { outlet, .. } => {
-                        Ok(outlet.sample(installation, false).await?.into())
-                    }
-                    ChannelLayout::Clean { valve, meter, .. } => {
-                        let valve_status = valve.read_valve(installation).await?;
-                        let valve_received_at = Instant::now();
-                        let meter = meter
-                            .as_ref()
-                            .context("branch has no configured flowmeter")?;
-                        let (meter, received_at) = meter.read_meter(installation).await?;
-                        let valves = ValveFeedback::Clean {
-                            valve: valve_status,
-                            received_at: valve_received_at,
-                        };
-                        Ok(OutletSample {
-                            reading: OutletReading {
-                                hot_flow_lpm: 0.0,
-                                cold_flow_lpm: 0.0,
-                                mixed_temperature_c: None,
-                                clean_flow_lpm: Some(meter.flow_lpm),
-                                hot_measured_liters: None,
-                                cold_measured_liters: None,
-                                valves_closed: valves.all_closed(),
-                            },
-                            valves,
-                            meters: MeterFeedback::Clean {
-                                meter: TimedMeterReading {
-                                    snapshot: meter,
-                                    received_at,
+        let read_probe = self
+            .sample_count
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(PROBE_SAMPLE_INTERVAL);
+        join_all(self.outlets.iter().enumerate().map(|(index, outlet)| {
+            let updates = updates.clone();
+            async move {
+                let result: Result<OutletSample> = async {
+                    match &outlet.channels {
+                        ChannelLayout::Mixing { outlet, .. } => {
+                            let mut sample: OutletSample = outlet
+                                .sample(
+                                    installation,
+                                    false,
+                                    read_probe,
+                                    updates.as_ref().map(|sender| (index, sender.clone())),
+                                )
+                                .await?
+                                .into();
+                            let mut cache = self.probe_cache[index].lock().await;
+                            if let Some(probe) = sample.probe {
+                                *cache = Some(probe);
+                            }
+                            let (probe, received_at) = cache
+                                .as_ref()
+                                .copied()
+                                .context("probe sample cache is empty")?;
+                            sample.probe = Some((probe, received_at));
+                            sample.reading.mixed_temperature_c = Some(probe.temperature_c);
+                            Ok(sample)
+                        }
+                        ChannelLayout::Clean { valve, meter, .. } => {
+                            let valve_status = valve.read_valve(installation).await?;
+                            let valve_received_at = Instant::now();
+                            let valves = ValveFeedback::Clean {
+                                valve: valve_status,
+                                received_at: valve_received_at,
+                            };
+                            if let Some(sender) = &updates {
+                                sender
+                                    .send(SampleUpdate::ValveFeedback {
+                                        index,
+                                        feedback: valves,
+                                    })
+                                    .await
+                                    .context("publish early valve feedback")?;
+                            }
+                            let meter = meter
+                                .as_ref()
+                                .context("branch has no configured flowmeter")?;
+                            let (meter, received_at) = meter.read_meter(installation).await?;
+                            Ok(OutletSample {
+                                reading: OutletReading {
+                                    hot_flow_lpm: 0.0,
+                                    cold_flow_lpm: 0.0,
+                                    mixed_temperature_c: None,
+                                    clean_flow_lpm: Some(meter.flow_lpm),
+                                    hot_measured_liters: None,
+                                    cold_measured_liters: None,
+                                    valves_closed: valves.all_closed(),
                                 },
-                            },
-                            probe: None,
-                        })
+                                valves,
+                                meters: MeterFeedback::Clean {
+                                    meter: TimedMeterReading {
+                                        snapshot: meter,
+                                        received_at,
+                                    },
+                                },
+                                probe: None,
+                            })
+                        }
                     }
                 }
+                .await;
+                result.map_err(|source| ReadError {
+                    outlet: outlet.id.clone(),
+                    source,
+                })
             }
-            .await;
-            result.map_err(|source| ReadError {
-                outlet: outlet.id.clone(),
-                source,
-            })
         }))
         .await
     }
@@ -717,7 +851,7 @@ impl ModbusWriter {
         &self,
         index: usize,
         demand: ValveDemand,
-        sample: Option<&OutletSample>,
+        feedback: Option<ValveFeedback>,
         feedback_fresh: [bool; 2],
     ) -> Result<Vec<TargetOutcome>> {
         let channels = &self
@@ -725,7 +859,7 @@ impl ModbusWriter {
             .get(index)
             .context("outlet index is out of range")?
             .channels;
-        let Some(sample) = sample else {
+        let Some(feedback) = feedback else {
             self.write_valves(index, demand).await?;
             let count = match channels {
                 ChannelLayout::Clean { .. } => 1,
@@ -738,7 +872,7 @@ impl ModbusWriter {
             .outlets
             .get(index)
             .context("outlet index is out of range")?;
-        match (&layout.channels, sample.valves) {
+        match (&layout.channels, feedback) {
             (
                 ChannelLayout::Clean { valve, resends, .. },
                 ValveFeedback::Clean { valve: status, .. },
@@ -1093,6 +1227,30 @@ mod tests {
             cold.target,
             a20::encode_per_mille(demand.cold_per_mille).unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn reader_reuses_probe_data_for_two_samples_then_refreshes_it() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
+        let config = ServiceConfig::load(&path).unwrap();
+        let simulator = Simulator::start(config.simulated_installation().unwrap())
+            .await
+            .unwrap();
+        let adapter = ModbusAdapter::new(
+            Installation::with_simulator(config, simulator, IO_TIMEOUT)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+
+        let mut probe_times = Vec::new();
+        for _ in 0..4 {
+            let samples = adapter.read_all().await;
+            probe_times.push(samples[0].as_ref().unwrap().probe.unwrap().1);
+        }
+        assert_eq!(probe_times[0], probe_times[1]);
+        assert_eq!(probe_times[1], probe_times[2]);
+        assert!(probe_times[3] > probe_times[2]);
     }
 
     #[tokio::test]

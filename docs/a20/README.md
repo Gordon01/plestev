@@ -355,6 +355,29 @@ repeatable feature of the valve. On the wet bench, repeat longer holds near
 58–63 % in both directions and above 70 %, and compare with independently
 timed collected volume. The saved fit is unchanged.
 
+On 26 December 2026, three live `mix` runs held valve 71 for 60 s at
+each target, with hot at zero and the meters trusted rather than checked
+against collected volume. The supply was stronger than in the ninth run.
+Over each hold's last 40 s, in L/min:
+
+| Pass | Target | Mean indicated flow | Timed volume |
+| --- | ---: | ---: | ---: |
+| Opening | 58 % | 14.45–14.47 | 14.41–14.47 |
+| Opening | 60 % | 14.50–14.52 | 14.49–14.52 |
+| Opening | 63 % | 14.57–14.62 | 14.57–14.69 |
+| Reference | 71 % | 14.66 | 14.67 |
+| Closing | 63 % | 14.57 | 14.54 |
+
+Flow rose steadily with opening, and the two estimates agreed within
+0.06 L/min except where the supply drifted during a hold. The first two
+runs stopped at the then 15 L/min limit: once at a 75 % reference, and
+once at 63 % as flow drifted from 14.73 to 15.04 L/min with the valve
+still. The third was interrupted before the 60 % and 58 % closing holds.
+No bump appeared on 60 s holds, which points to the ninth run's short,
+still-rising windows rather than the valve. In the third run the
+controller lost its target once on the move to 50 % and twice in a row
+on the reversal from 71 % to 63 %, each re-sent.
+
 ### Calibration runs
 
 Wet `calibrate` runs on the bench, cold mains through each valve and its

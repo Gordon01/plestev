@@ -5,11 +5,12 @@ matters and what it is waiting for.
 
 ## Bench and calibration
 
-- **Wet calibration.** Check whether the [valve 71 flow bump](a20/README.md#valve-71-flow-bump)
-  repeats with longer holds near 58–63 % in both directions, against a
-  reference hold above 70 %. Valve 70 scattered in the same range while
-  closing. Compare both meter estimates with independently timed collected
-  volume before treating the bump as a valve characteristic.
+- **Wet calibration.** The [valve 71 flow bump](a20/README.md#valve-71-flow-bump)
+  did not repeat on 60 s opening holds at 58–63 % or a 71 % reference. Finish
+  the 60 % and 58 % closing holds, then hold valve 70, which scattered in the
+  same range while closing, alone on hot water. A hot-only run exceeds the
+  outlet's 50 °C probe trip, so it needs a run-specific config with a higher
+  trip; the operator accepted this for the bench.
 - **Valve restarts.** Both valves' controllers
   [restart](a20/README.md#restarts) at most double reversals while plumbed,
   and neither did off the plumbing. With water flowing, they also restarted

@@ -136,6 +136,34 @@ temperatures come from the installation config's `[supply]`, which now holds
 the measured 52 °C and 19.5 °C at the probe until inlet sensors are fitted.
 The fit does not capture the slow drift of the supplies themselves.
 
+### Trace review
+
+The bench was dismantled after 26 December 2026. A review of every kept
+trace (the four mixing runs, the three valve 71 hold runs, both live traces
+and the calibration CSVs) found:
+
+- **No branch coupling.** At the same feedback, each branch passed the same
+  flow alone and mixed, within about 0.1 L/min (0.2 L/min for cold at 24 %),
+  up to 13.6 L/min combined. Hot at 24 % gave 2.65 L/min alone and
+  2.57–2.62 L/min with cold at 22 %. Cold at 22 % gave 5.30 L/min alone and
+  5.28–5.32 L/min with hot at 24 %. No combined flow above 13.6 L/min was
+  recorded.
+- **Supply strength varies.** Near 25 %, valve 71 passed the same flow on
+  24 and 25 December. On 26 December its upper curve was about 15 % higher:
+  14.4 L/min at 58 % against 12.7 L/min, and 14.6 L/min at 63 % against
+  12.5 L/min. With the valve still, flow drifted from 14.73 to 15.04 L/min
+  within a minute. The simulated run of the same plan gave 12.28 L/min.
+- **Hot warm-up is short, then creeps.** After 0.3–0.6 L of hot draw, the
+  water reaching the probe, corrected for its 11 s lag, was within about
+  2 °C of its plateau, even from a cold line. It then crept from about 50 °C
+  to 52 °C over the next 8 L. Cold water was 19.0–19.6 °C on 25 December and
+  17.7–18.4 °C on 26 December.
+- **Sample cadence.** Shared meter and probe buses gave a median 1.41 s
+  between samples (maximum 2.66 s). With the meters moved to the DR134, it
+  fell to 0.70 s (maximum 2.05 s) without failed reads. The service's live
+  traces gave 0.69–0.92 s, with tails up to 4.02 s and 11–18 failed reads
+  per run. The simulator samples every 0.50 s and never loses a reply.
+
 ## Meterless mixing experiment
 
 This simulation test uses the configured valve curves to estimate flow and

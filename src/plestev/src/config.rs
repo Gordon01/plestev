@@ -996,7 +996,7 @@ mod tests {
             let limits = located.calibration_limits;
             assert_eq!(
                 (limits.max_percent, limits.max_flow_lpm, limits.max_seconds),
-                (Some(100), Some(15.0), Some(900))
+                (Some(100), Some(18.0), Some(900))
             );
         }
         assert!(config.locate_branch("shower").is_err());

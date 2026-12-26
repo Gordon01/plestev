@@ -88,7 +88,7 @@ flowmeter = "flowmeter-50"
 
 [branches.calibration_limits]
 max_percent = 100
-max_flow_lpm = 15.0
+max_flow_lpm = 18.0
 max_seconds = 900
 
 [[branches]]
@@ -98,5 +98,5 @@ flowmeter = "flowmeter-51"
 
 [branches.calibration_limits]
 max_percent = 100
-max_flow_lpm = 15.0
+max_flow_lpm = 18.0
 max_seconds = 900

@@ -120,7 +120,8 @@ needs all three flags:
   positive multiples of 5.
 - `--max-flow-lpm` (above 0.1, at most 50) trips when the instantaneous or
   a window's measured flow reaches it. The bench branches pass about
-  12.3–13.7 L/min fully open, so they use 15.
+  12.3–13.7 L/min fully open in their calibrations, but valve 71 passed
+  15 L/min at 63 % on a stronger supply, so they use 18.
 - `--max-seconds` bounds the run, including preflight but not emergency
   closure, which has its own 60 s limit.
 

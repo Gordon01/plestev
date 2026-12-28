@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use plestev_devices::a20;
+use plestev_devices::{a20, k24};
 use tokio::time::Instant;
 
 use super::{BranchSample, branch_samples};
 use crate::{
-    controller::OutletState,
-    device_io::{CLOSED_FEEDBACK_TOLERANCE, valve_at_rest},
+    controller::{OutletState, StopRequest},
+    device_io::{CLOSED_FEEDBACK_TOLERANCE, CLOSED_FLOW_LPM, Confirmation, valve_at_rest},
     meter_progress::MeterProgress,
     modbus::OutletSample,
 };
@@ -15,6 +15,130 @@ const FLAT_WINDOW: Duration = Duration::from_secs(5);
 const MAX_SAMPLE_GAP: Duration = Duration::from_secs(2);
 const FEEDBACK_NOISE: i16 = 40;
 const CANDIDATE_MARGIN: u16 = 300;
+const STOP_CONFIRMATION_WINDOW: Duration = Duration::from_millis(1500);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum StopEvidence {
+    #[default]
+    Unverified,
+    ValveAtRest,
+    MeterReportsStopped,
+    VolumeSupported,
+}
+
+impl StopEvidence {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Unverified => "unverified",
+            Self::ValveAtRest => "valve readback at stop target",
+            Self::MeterReportsStopped => "meter reports stopped",
+            Self::VolumeSupported => "meter volume supports stopped flow",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct StopTracker {
+    request: Option<StopRequest>,
+    proven_at_request: [bool; 2],
+    confirmation: [Confirmation; 2],
+    meter_at: [Option<Instant>; 2],
+    pub(super) evidence: StopEvidence,
+}
+
+impl StopTracker {
+    pub(super) fn sync_request(
+        &mut self,
+        request: Option<StopRequest>,
+        progress: &[MeterProgress; 2],
+    ) {
+        if self.request != request {
+            *self = Self {
+                request,
+                proven_at_request: std::array::from_fn(|index| {
+                    progress[index].can_verify_stopped_flow()
+                }),
+                ..Self::default()
+            };
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.confirmation = Default::default();
+        self.meter_at = [None; 2];
+        self.evidence = StopEvidence::Unverified;
+    }
+
+    pub(super) fn current(&self, now: Instant) -> StopEvidence {
+        if self
+            .meter_at
+            .iter()
+            .flatten()
+            .any(|at| now.saturating_duration_since(*at) > MAX_SAMPLE_GAP)
+        {
+            StopEvidence::Unverified
+        } else {
+            self.evidence
+        }
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        sample: Option<&OutletSample>,
+        last_write: [Option<Instant>; 2],
+        progress: &[MeterProgress; 2],
+        rest: [u16; 2],
+    ) {
+        let (Some(request), Some(sample)) = (self.request, sample) else {
+            self.invalidate();
+            return;
+        };
+        let mut evidence = StopEvidence::VolumeSupported;
+        for (
+            index,
+            BranchSample {
+                valve,
+                valve_at,
+                meter,
+            },
+        ) in branch_samples(sample).enumerate()
+        {
+            let requested_at = Instant::from_std(request.at);
+            let after = last_write[index].map_or(requested_at, |write| write.max(requested_at));
+            let at = meter.received_at;
+            let previous = self.meter_at[index];
+            if previous.is_none_or(|previous| at > previous) {
+                self.meter_at[index] = Some(at);
+            }
+            let confirm = &mut self.confirmation[index];
+            if previous.is_some_and(|previous| at <= previous || at - previous > MAX_SAMPLE_GAP) {
+                *confirm = Confirmation::default();
+            }
+            let branch = if valve_at <= after || !valve_at_rest(valve, rest[index]) {
+                *confirm = Confirmation::default();
+                StopEvidence::Unverified
+            } else if at <= after
+                || previous.is_some_and(|previous| at <= previous)
+                || meter.snapshot.unit != k24::UNIT_LITERS
+                || meter.snapshot.flow_lpm > CLOSED_FLOW_LPM
+            {
+                *confirm = Confirmation::default();
+                StopEvidence::ValveAtRest
+            } else if confirm.observe(meter.snapshot, at)
+                && confirm.flat_for(at) >= STOP_CONFIRMATION_WINDOW
+                && self.proven_at_request[index]
+                && progress[index].can_verify_stopped_flow()
+                && !request.meter_fault
+            {
+                StopEvidence::VolumeSupported
+            } else {
+                StopEvidence::MeterReportsStopped
+            };
+            evidence = evidence.min(branch);
+        }
+        self.evidence = evidence;
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ClosingEdges {

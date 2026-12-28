@@ -20,9 +20,6 @@ Compare model changes against the
   [live bench trial](mixing/README.md#live-bench-trial) overshot a 42 °C
   target to 45.3 °C, as the simulation predicted. The valve ignores
   corrections of about 1.1 % or less and restarts at many reversals.
-- **Shutdown evidence.** Normal stop waits for valve readback and
-  meter-reported stopped flow; carry reliable measured-volume evidence into
-  stop and fault telemetry.
 
 ## Waiting for hardware
 

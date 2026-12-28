@@ -18,7 +18,8 @@ use tokio::{sync::mpsc, time};
 use crate::{
     config::{OutletConfig, OutletKind, ServiceConfig},
     controller::{OutletController, OutletState},
-    modbus::{OutletSample, ReadError, ValveFeedback},
+    modbus::ValveFeedback,
+    runner::OutletRunner,
 };
 
 const MQTT_QUEUE_CAPACITY: usize = 256;
@@ -298,15 +299,11 @@ impl MqttBridge {
         )
     }
 
-    pub fn publish_state(
-        &self,
-        controllers: &[OutletController],
-        readings: Option<&[Result<OutletSample, ReadError>]>,
-    ) -> Result<()> {
-        for (index, controller) in controllers.iter().enumerate() {
+    pub fn publish_state(&self, runner: &OutletRunner) -> Result<()> {
+        for (index, controller) in runner.controllers().iter().enumerate() {
             self.publish_control_state(controller)?;
             let root = self.outlet_topic(&controller.config().id);
-            let sample = readings.and_then(|values| values.get(index));
+            let sample = runner.samples().get(index);
             let sample_value = sample.and_then(|sample| sample.as_ref().ok());
             let reading = sample_value.map(|sample| &sample.reading);
             let valve_feedback = sample_value.map(|sample| sample.valves);
@@ -376,16 +373,12 @@ impl MqttBridge {
                 QoS::AtLeastOnce,
                 true,
             )?;
-            let closure = if controller.flowmeter_reports_stopped() {
-                "meter reports stopped"
-            } else {
-                match controller.state() {
-                    OutletState::Off => "unverified",
-                    OutletState::Faulted { .. } => "unconfirmed",
-                    _ => "open",
-                }
-            };
-            self.publish(format!("{root}/closure"), closure, QoS::AtLeastOnce, true)?;
+            self.publish(
+                format!("{root}/closure"),
+                runner.stop_diagnostic(index),
+                QoS::AtLeastOnce,
+                true,
+            )?;
             let demand = controller.demand();
             if controller.config().temperature_limits().is_some() {
                 self.publish(

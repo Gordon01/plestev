@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use plestev_devices::{a20, k24};
 use thiserror::Error;
-use tokio::time::{Duration, sleep, timeout};
+use tokio::time::{Duration, Instant, sleep, timeout};
 
 use super::{CLOSED_FEEDBACK_TOLERANCE, CLOSED_FLOW_LPM, DeviceHandle};
 use crate::{installation::Installation, modbus::Bus};
@@ -36,16 +36,16 @@ pub(crate) fn valve_at_rest(status: a20::Status, per_mille: u16) -> bool {
 }
 
 #[derive(Default)]
-struct Confirmation {
-    first_stopped: Option<k24::Snapshot>,
+pub(crate) struct Confirmation {
+    first_stopped: Option<(k24::Snapshot, Instant)>,
     samples: u8,
 }
 
 impl Confirmation {
-    fn observe(&mut self, meter: k24::Snapshot) -> bool {
+    pub(crate) fn observe(&mut self, meter: k24::Snapshot, at: Instant) -> bool {
         if meter.flow_lpm > CLOSED_FLOW_LPM {
             *self = Self::default();
-        } else if let Some(first) = self.first_stopped
+        } else if let Some((first, _)) = self.first_stopped
             && first.total_liters == meter.total_liters
             && first.measured_liters == meter.measured_liters
             && first.timestamp <= meter.timestamp
@@ -53,10 +53,16 @@ impl Confirmation {
             self.samples = self.samples.saturating_add(1);
             return self.samples >= 4 && first.timestamp < meter.timestamp;
         } else {
-            self.first_stopped = Some(meter);
+            self.first_stopped = Some((meter, at));
             self.samples = 1;
         }
         false
+    }
+
+    pub(crate) fn flat_for(&self, at: Instant) -> Duration {
+        self.first_stopped.map_or(Duration::ZERO, |(_, first)| {
+            at.saturating_duration_since(first)
+        })
     }
 }
 
@@ -120,7 +126,7 @@ async fn close<const N: usize>(
                     )
                 })?;
                 let unit = device.unit();
-                let (meter, _) = device
+                let (meter, at) = device
                     .read(installation, true, Bus::read_flowmeter_timed)
                     .await
                     .with_context(|| format!("could not verify stopped flow on K24 unit {unit}"))?;
@@ -133,7 +139,7 @@ async fn close<const N: usize>(
                         && meter.total_liters >= before.total_liters
                         && meter.measured_liters >= before.measured_liters;
                 }
-                all_stopped &= confirmation[index].observe(meter);
+                all_stopped &= confirmation[index].observe(meter, at);
             }
             if all_stopped {
                 for (branch, proven) in branches.iter().zip(reliable) {

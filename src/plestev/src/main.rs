@@ -172,10 +172,7 @@ async fn run(
                 persist_faults_if_changed(&state_path, runner.controllers(), &mut persisted_faults)?;
             }
             _ = telemetry_timer.tick() => {
-                if let Err(error) = mqtt.publish_state(
-                    runner.controllers(),
-                    Some(runner.samples()),
-                ) {
+                if let Err(error) = mqtt.publish_state(&runner) {
                     warn!(error = format_args!("{error:#}"), "could not queue Home Assistant telemetry; local control continues");
                 }
             }
@@ -225,9 +222,7 @@ async fn handle_mqtt_events(
                     );
                 } else {
                     info!("connected to MQTT broker and published discovery");
-                    if let Err(error) =
-                        mqtt.publish_state(runner.controllers(), Some(runner.samples()))
-                    {
+                    if let Err(error) = mqtt.publish_state(runner) {
                         warn!(
                             error = format_args!("{error:#}"),
                             "could not publish initial Home Assistant state"
@@ -260,9 +255,7 @@ async fn handle_mqtt_events(
                         online = mqtt.is_ha_online(),
                         "Home Assistant MQTT presence changed"
                     );
-                    if let Err(error) =
-                        mqtt.publish_state(runner.controllers(), Some(runner.samples()))
-                    {
+                    if let Err(error) = mqtt.publish_state(runner) {
                         warn!(
                             error = format_args!("{error:#}"),
                             "could not publish MQTT presence update"

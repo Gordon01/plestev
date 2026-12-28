@@ -213,6 +213,17 @@ position, the service closes it to zero, records a position 3% lower and
 forgets the parked time at and above the leaking position. Startup, faults,
 resets and service shutdown still close to zero.
 
+The MQTT `closure` diagnostic and `stop_evidence` trace events distinguish
+valve readback at the stop target, meter-reported stopped flow, and stopped
+flow supported by meter volume. The last requires each meter to have counted
+during the run, fresh valve and meter replies after the closing request and
+any resend, and at least four flat samples spanning 1.5 s with an advancing
+meter clock. A read gap, new target write, resumed flow or counter reset
+invalidates the evidence. A diagnosed meter fault cannot earn volume
+support. This is diagnostic only: a jammed meter can leave its clock
+running while water flows, so no level independently verifies that water
+has stopped.
+
 A parking valve must also set `installed`, the date it was fitted, as a
 TOML date such as `installed = 2026-12-22`. The A20 has no serial number to
 read, so the date identifies the valve: change it when the valve is

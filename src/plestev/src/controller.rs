@@ -155,11 +155,27 @@ pub enum CommandError {
     FaultNotRecoverable,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StopRequest {
+    pub(crate) at: Instant,
+    pub(crate) meter_fault: bool,
+}
+
+impl StopRequest {
+    fn new(at: Instant) -> Self {
+        Self {
+            at,
+            meter_fault: false,
+        }
+    }
+}
+
 pub struct OutletController {
     config: OutletConfig,
     target_temperature_c: Option<f64>,
     target_flow_lpm: f64,
     state: OutletState,
+    stop_request: Option<StopRequest>,
     demand: ValveDemand,
     /// Where a normal Stop parks each channel, per mille; zero closes it.
     park: [u16; 2],
@@ -194,6 +210,7 @@ impl OutletController {
             target_flow_lpm: config.default_flow_lpm,
             config,
             state,
+            stop_request: Some(StopRequest::new(now)),
             demand: ValveDemand::closed(),
             park: [0; 2],
             deadline: None,
@@ -296,6 +313,10 @@ impl OutletController {
         matches!(self.state, OutletState::Faulted { .. })
     }
 
+    pub(crate) fn stop_request(&self) -> Option<StopRequest> {
+        self.stop_request
+    }
+
     pub fn set_temperature_target(
         &mut self,
         target: f64,
@@ -364,6 +385,7 @@ impl OutletController {
             OutletState::Regulating
         };
         self.state_since = now;
+        self.stop_request = None;
         self.last_slew_at = now;
         self.slew_remainder = [0.0; 3];
         self.demand = if mixer {
@@ -396,6 +418,7 @@ impl OutletController {
         ) {
             self.state = OutletState::Stopping;
             self.state_since = now;
+            self.stop_request = Some(StopRequest::new(now));
             let channels = if self.config.temperature_limits().is_some() {
                 0..2
             } else {
@@ -423,6 +446,7 @@ impl OutletController {
             return Err(CommandError::FaultNotRecoverable);
         }
         self.state = OutletState::Off;
+        self.stop_request = None;
         self.stopped_flow_verified = true;
         self.state_since = Instant::now();
         self.demand = ValveDemand::closed();
@@ -439,11 +463,19 @@ impl OutletController {
             reason: reason.into(),
             flowmeter_reports_stopped: false,
         };
+        self.stop_request = Some(StopRequest::new(now));
         self.stopped_flow_verified = false;
         self.state_since = now;
         self.demand = ValveDemand::closed();
         self.deadline = None;
         self.clear_shortfall();
+    }
+
+    fn trip_on_meter(&mut self, now: Instant, reason: &str) {
+        self.trip(now, reason);
+        if let Some(request) = &mut self.stop_request {
+            request.meter_fault = true;
+        }
     }
 
     pub fn step(
@@ -513,7 +545,7 @@ impl OutletController {
             && let Some(previous) = self.hot_progress_liters
         {
             if current < previous {
-                self.trip(now, "hot flow meter volume decreased");
+                self.trip_on_meter(now, "hot flow meter volume decreased");
                 return;
             }
             if current > previous {
@@ -527,7 +559,7 @@ impl OutletController {
             && let Some(previous) = self.cold_progress_liters
         {
             if current < previous {
-                self.trip(now, "cold flow meter volume decreased");
+                self.trip_on_meter(now, "cold flow meter volume decreased");
                 return;
             }
             if current > previous {
@@ -552,7 +584,7 @@ impl OutletController {
                 self.hot_progress_liters = reading.hot_measured_liters;
                 self.hot_progress_since = now;
             } else if now.duration_since(self.state_since) >= COLD_PROOF_TIMEOUT {
-                self.trip(now, "cold flow was not established");
+                self.trip_on_meter(now, "cold flow was not established");
             }
         }
 
@@ -563,7 +595,7 @@ impl OutletController {
             }
             if let Some(target_temperature) = self.target_temperature_c {
                 if reading.cold_flow_lpm <= MIN_STOPPED_FLOW_LPM {
-                    self.trip(now, "cold flow meter reports stopped flow while mixing");
+                    self.trip_on_meter(now, "cold flow meter reports stopped flow while mixing");
                     return;
                 }
                 let hot_lost_after =
@@ -573,13 +605,13 @@ impl OutletController {
                 if self.demand.hot_per_mille >= MIN_COLD_FLOW_COMMAND
                     && now.duration_since(self.hot_progress_since) >= hot_lost_after
                 {
-                    self.trip(now, "hot flow stopped increasing its measured volume");
+                    self.trip_on_meter(now, "hot flow stopped increasing its measured volume");
                     return;
                 }
                 if self.demand.cold_per_mille >= MIN_COLD_FLOW_COMMAND
                     && now.duration_since(self.cold_progress_since) >= cold_lost_after
                 {
-                    self.trip(now, "cold flow stopped increasing its measured volume");
+                    self.trip_on_meter(now, "cold flow stopped increasing its measured volume");
                     return;
                 }
                 self.regulate(now, supply, reading, target_temperature, slew_elapsed);

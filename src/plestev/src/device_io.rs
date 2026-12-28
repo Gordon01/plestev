@@ -19,7 +19,7 @@ pub(crate) const CLOSED_FLOW_LPM: f64 = 0.1;
 
 mod closure;
 pub(crate) use closure::{
-    CloseBranch, CloseError, close_and_verify, valve_at_rest, valve_reports_closed,
+    CloseBranch, CloseError, Confirmation, close_and_verify, valve_at_rest, valve_reports_closed,
 };
 
 #[derive(Clone, Copy)]

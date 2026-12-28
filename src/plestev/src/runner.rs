@@ -18,7 +18,7 @@ use tokio::{
 use tracing::{error, info, warn};
 
 use self::{
-    closing::ClosingEdges,
+    closing::{ClosingEdges, StopEvidence, StopTracker},
     park_watch::{ParkWatch, Verdict},
 };
 use crate::{
@@ -100,6 +100,7 @@ pub struct OutletRunner {
     samples: Vec<Result<OutletSample, ReadError>>,
     progress: Vec<[MeterProgress; 2]>,
     closing_edges: Vec<ClosingEdges>,
+    stops: Vec<StopTracker>,
     parking: ParkingStore,
     park_watches: Vec<[ParkWatch; 2]>,
     missed_reads: u32,
@@ -134,6 +135,9 @@ impl OutletRunner {
                 .collect(),
             closing_edges: (0..config.outlets.len())
                 .map(|_| Default::default())
+                .collect(),
+            stops: (0..config.outlets.len())
+                .map(|_| StopTracker::default())
                 .collect(),
             parking: ParkingStore::default(),
             park_watches: (0..config.outlets.len())
@@ -217,6 +221,7 @@ impl OutletRunner {
             .start(now, online, supply, reading)?;
         self.progress[index] = Default::default();
         self.closing_edges[index] = Default::default();
+        self.stops[index] = StopTracker::default();
         Ok(())
     }
 
@@ -225,11 +230,19 @@ impl OutletRunner {
         let supply = self.supply.unwrap_or_default();
         self.controller(index)?.reset_fault(supply, reading)?;
         self.closing_edges[index] = Default::default();
+        self.stops[index] = StopTracker::default();
         Ok(())
     }
 
     pub fn samples(&self) -> &[Result<OutletSample, ReadError>] {
         &self.samples
+    }
+
+    pub(crate) fn stop_diagnostic(&self, index: usize) -> &'static str {
+        match self.controllers[index].state() {
+            OutletState::ProvingColdFlow | OutletState::Regulating => "open",
+            _ => self.stops[index].current(TokioInstant::now()).label(),
+        }
     }
 
     pub fn reading(&self, index: usize) -> Result<OutletReading> {
@@ -355,6 +368,9 @@ impl OutletRunner {
             let was_faulted = controller.has_fault();
             let was_stopping = matches!(controller.state(), OutletState::Stopping);
             let progress = &mut self.progress[index];
+            let stop = &mut self.stops[index];
+            let previous_stop_evidence = stop.evidence;
+            stop.sync_request(controller.stop_request(), progress);
             if let Err(error) = sample {
                 warn!(
                     channel = index,
@@ -375,6 +391,7 @@ impl OutletRunner {
             }));
             let reading = sample.as_ref().ok().map(|sample| sample.reading);
             controller.step(now, self.supply, reading);
+            stop.sync_request(controller.stop_request(), progress);
             let outlet = controller.config().id.clone();
             let evidence = self.closing_edges[index].observe(
                 was_stopping,
@@ -435,6 +452,12 @@ impl OutletRunner {
                     wall_clock,
                 ));
             }
+            stop.observe(
+                sample.as_ref().ok(),
+                self.last_write_at[index],
+                progress,
+                controller.rest_targets(),
+            );
             if let Some(trace) = trace.as_deref_mut() {
                 let outlet = &outlet;
                 match sample {
@@ -446,6 +469,7 @@ impl OutletRunner {
                 if !was_faulted && let OutletState::Faulted { reason, .. } = controller.state() {
                     trace.event(outlet, step, Event::Trip, reason)?;
                 }
+                trace_stop_evidence(trace, outlet, step, previous_stop_evidence, stop.evidence)?;
                 for (index, evidence) in evidence.into_iter().enumerate() {
                     if let Some(evidence) = evidence {
                         trace.event(
@@ -567,10 +591,22 @@ impl OutletRunner {
         demand: ValveDemand,
         feedback: Option<ValveFeedback>,
         feedback_fresh: [bool; 2],
-        trace: Option<&mut Trace<W>>,
+        mut trace: Option<&mut Trace<W>>,
         step: &str,
     ) -> Result<()> {
-        let outlet = self.controllers[index].config().id.clone();
+        let controller = &self.controllers[index];
+        let outlet = controller.config().id.clone();
+        let stop = &mut self.stops[index];
+        let previous_stop_evidence = stop.evidence;
+        stop.sync_request(controller.stop_request(), &self.progress[index]);
+        let rest = controller.rest_targets();
+        if feedback.is_some_and(|feedback| {
+            feedback.statuses().enumerate().any(|(channel, status)| {
+                feedback_fresh[channel] && !valve_at_rest(status, rest[channel])
+            })
+        }) {
+            stop.invalidate();
+        }
         let application = match feedback {
             Some(feedback) => {
                 self.io
@@ -589,9 +625,10 @@ impl OutletRunner {
                 for (channel, outcome) in outcomes.iter().enumerate() {
                     if *outcome != crate::modbus::TargetOutcome::Unchanged {
                         self.last_write_at[index][channel] = Some(written_at);
+                        stop.invalidate();
                     }
                 }
-                if let Some(trace) = trace {
+                if let Some(trace) = trace.as_deref_mut() {
                     for (channel, outcome) in outcomes.into_iter().enumerate() {
                         if let Some(event) = Event::for_target(outcome) {
                             trace.event(
@@ -607,6 +644,11 @@ impl OutletRunner {
             Err(error) => {
                 let reason = format!("outlet valve write failed: {error:#}");
                 self.controllers[index].trip(TokioInstant::now().into_std(), reason.clone());
+                stop.sync_request(
+                    self.controllers[index].stop_request(),
+                    &self.progress[index],
+                );
+                stop.invalidate();
                 error!(
                     channel = index,
                     error = format_args!("{error:#}"),
@@ -621,10 +663,13 @@ impl OutletRunner {
                         "valve close write failed"
                     );
                 }
-                if let Some(trace) = trace {
+                if let Some(trace) = trace.as_deref_mut() {
                     trace.event(&outlet, step, Event::Trip, &reason)?;
                 }
             }
+        }
+        if let Some(trace) = trace {
+            trace_stop_evidence(trace, &outlet, step, previous_stop_evidence, stop.evidence)?;
         }
         Ok(())
     }
@@ -649,9 +694,13 @@ impl OutletRunner {
         let mut failures = Vec::new();
         for (controller, closure) in self.controllers.iter_mut().zip(closures) {
             let (event, detail) = match closure {
+                Ok(()) if controller.stop_request().is_some_and(|request| request.meter_fault) => (
+                    Event::FlowUnverified,
+                    "valves report closed and meters report stopped, but a meter fault was recorded".to_owned(),
+                ),
                 Ok(()) => (
                     Event::ClosedVerified,
-                    "feedback closed, flow stopped, volume stationary".to_owned(),
+                    "valves report closed; meter volume supports stopped flow".to_owned(),
                 ),
                 Err(error)
                     if matches!(
@@ -693,6 +742,19 @@ impl OutletRunner {
             (result, trace) => result.and(trace),
         }
     }
+}
+
+fn trace_stop_evidence<W: Write>(
+    trace: &mut Trace<W>,
+    outlet: &str,
+    step: &str,
+    previous: StopEvidence,
+    current: StopEvidence,
+) -> Result<()> {
+    if current != previous {
+        trace.event(outlet, step, Event::StopEvidence, current.label())?;
+    }
+    Ok(())
 }
 
 fn rest_reached(
@@ -1474,13 +1536,142 @@ mod tests {
         }
 
         let trace = String::from_utf8(bytes).unwrap();
-        assert!(
-            trace
-                .lines()
-                .any(|line| line.contains(",target_resent,") && line.contains("channel=1"))
-        );
+        let resend = trace
+            .lines()
+            .position(|line| line.contains(",target_resent,") && line.contains("channel=1"))
+            .unwrap();
+        let supported = trace
+            .lines()
+            .position(|line| {
+                line.contains(",stop_evidence,")
+                    && line.contains("meter volume supports stopped flow")
+            })
+            .unwrap();
+        assert!(resend < supported);
         assert_eq!(runner.controllers()[0].state_name(), "off");
+        assert_eq!(
+            runner.stop_diagnostic(0),
+            StopEvidence::VolumeSupported.label()
+        );
         assert_eq!(valve_targets(&runner.io.read_all().await), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn faulted_stop_distinguishes_healthy_counters_from_a_detected_dropout() {
+        for jammed in [false, true] {
+            let config = config();
+            let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+                .await
+                .unwrap();
+            let mut runner = OutletRunner::start(&config, adapter, &HashMap::new()).await;
+            start(&mut runner, 0);
+            run_for(&mut runner, Duration::from_secs(15)).await;
+            assert!(
+                runner.progress[0]
+                    .iter()
+                    .all(MeterProgress::can_verify_stopped_flow)
+            );
+            if jammed {
+                let meter = config
+                    .flowmeters
+                    .iter()
+                    .find(|meter| meter.unit == 51)
+                    .unwrap();
+                runner
+                    .simulator()
+                    .unwrap()
+                    .drop_out_flowmeter(&meter.gateway, meter.unit, 30.0)
+                    .unwrap();
+            } else {
+                runner
+                    .controller(0)
+                    .unwrap()
+                    .trip(TokioInstant::now().into_std(), "test fault");
+                runner.react::<Vec<u8>>(0, None).await.unwrap();
+            }
+            run_for(&mut runner, Duration::from_secs(18)).await;
+            assert!(runner.controllers()[0].has_fault());
+            assert_eq!(valve_targets(&runner.io.read_all().await), (0, 0));
+            let expected = if jammed {
+                StopEvidence::MeterReportsStopped
+            } else {
+                StopEvidence::VolumeSupported
+            };
+            assert_eq!(runner.stop_diagnostic(0), expected.label());
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_evidence_needs_fresh_flat_samples_and_drops_on_gaps_or_counter_reset() {
+        let config = config();
+        let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+            .await
+            .unwrap();
+        let sample = adapter.read_all().await.remove(0).unwrap();
+        let started = TokioInstant::now();
+        let mut stop = StopTracker::default();
+        let mut progress = [proven_meter_progress(), proven_meter_progress()];
+        stop.sync_request(
+            Some(crate::controller::StopRequest {
+                at: started.into_std(),
+                meter_fault: false,
+            }),
+            &progress,
+        );
+        let before_write = closing_sample(
+            sample,
+            started + Duration::from_millis(100),
+            3,
+            [0; 2],
+            [2.0; 2],
+        );
+        let written = [Some(started + Duration::from_millis(200)); 2];
+        stop.observe(Some(&before_write), written, &progress, [0; 2]);
+        assert_eq!(stop.evidence, StopEvidence::Unverified);
+
+        for tick in 1..=4 {
+            let closed = closing_sample(
+                sample,
+                started + Duration::from_millis(500) * tick,
+                tick + 3,
+                [0; 2],
+                [2.0; 2],
+            );
+            observe_meters(&mut progress, &closed, [true; 2]);
+            stop.observe(Some(&closed), written, &progress, [0; 2]);
+            assert_eq!(
+                stop.evidence,
+                if tick < 4 {
+                    StopEvidence::MeterReportsStopped
+                } else {
+                    StopEvidence::VolumeSupported
+                }
+            );
+        }
+        let after_gap = closing_sample(
+            sample,
+            started + Duration::from_secs(5),
+            10,
+            [0; 2],
+            [2.0; 2],
+        );
+        stop.observe(Some(&after_gap), written, &progress, [0; 2]);
+        assert_eq!(stop.evidence, StopEvidence::MeterReportsStopped);
+
+        for tick in 11..=14 {
+            let reset = closing_sample(
+                sample,
+                started + Duration::from_millis(500) * tick,
+                tick,
+                [0; 2],
+                [0.0, 2.0],
+            );
+            observe_meters(&mut progress, &reset, [true; 2]);
+            stop.observe(Some(&reset), written, &progress, [0; 2]);
+        }
+        assert_eq!(stop.evidence, StopEvidence::MeterReportsStopped);
+        stop.observe(None, written, &progress, [0; 2]);
+        assert_eq!(stop.evidence, StopEvidence::Unverified);
     }
 
     /// A shower whose cold valve has learned `candidates` from earlier Stops.

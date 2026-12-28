@@ -212,13 +212,7 @@ impl MqttBridge {
         self.client
             .try_subscribe_many(filters)
             .context("subscribe to MQTT command and presence topics")?;
-        self.publish(
-            self.availability_topic.clone(),
-            "online",
-            QoS::AtLeastOnce,
-            true,
-        )?;
-        self.clear_legacy_state(config)?;
+        self.publish_retained(self.availability_topic.clone(), "online")?;
         self.publish_discovery(config)
     }
 
@@ -281,21 +275,17 @@ impl MqttBridge {
             ("fault", fault),
             ("fault_latched", latched),
         ] {
-            self.publish(format!("{root}/{topic}"), payload, QoS::AtLeastOnce, true)?;
+            self.publish_retained(format!("{root}/{topic}"), payload)?;
         }
         if let Some(target) = controller.target_temperature_c() {
-            self.publish(
+            self.publish_retained(
                 format!("{root}/target_temperature/state"),
                 format!("{target:.1}"),
-                QoS::AtLeastOnce,
-                true,
             )?;
         }
-        self.publish(
+        self.publish_retained(
             format!("{root}/target_flow/state"),
             format!("{:.1}", controller.target_flow_lpm()),
-            QoS::AtLeastOnce,
-            true,
         )
     }
 
@@ -350,78 +340,38 @@ impl MqttBridge {
                 ]);
             }
             for (name, value) in telemetry {
-                self.publish(
+                self.publish_retained(
                     format!("{root}/{name}"),
                     value.map_or_else(|| "unknown".to_owned(), |value| format!("{value:.1}")),
-                    QoS::AtLeastOnce,
-                    true,
                 )?;
             }
-            self.publish(
+            self.publish_retained(
                 format!("{root}/flow_shortfall"),
                 format!("{:.1}", controller.flow_shortfall_lpm()),
-                QoS::AtLeastOnce,
-                true,
             )?;
-            self.publish(
+            self.publish_retained(
                 format!("{root}/sensor_status"),
                 match sample {
                     Some(Err(_)) => "unavailable",
                     Some(Ok(_)) => "available",
                     None => "unknown",
                 },
-                QoS::AtLeastOnce,
-                true,
             )?;
-            self.publish(
-                format!("{root}/closure"),
-                runner.stop_diagnostic(index),
-                QoS::AtLeastOnce,
-                true,
-            )?;
+            self.publish_retained(format!("{root}/closure"), runner.stop_diagnostic(index))?;
             let demand = controller.demand();
             if controller.config().temperature_limits().is_some() {
-                self.publish(
+                self.publish_retained(
                     format!("{root}/valve_hot"),
                     per_mille_as_percent(demand.hot_per_mille),
-                    QoS::AtLeastOnce,
-                    true,
                 )?;
-                self.publish(
+                self.publish_retained(
                     format!("{root}/valve_cold"),
                     per_mille_as_percent(demand.cold_per_mille),
-                    QoS::AtLeastOnce,
-                    true,
                 )?;
             } else {
-                self.publish(
+                self.publish_retained(
                     format!("{root}/valve"),
                     per_mille_as_percent(demand.clean_per_mille),
-                    QoS::AtLeastOnce,
-                    true,
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    fn clear_legacy_state(&self, config: &ServiceConfig) -> Result<()> {
-        for outlet in &config.outlets {
-            let root = self.outlet_topic(&outlet.id);
-            for suffix in ["start/state", "flow_total"] {
-                self.publish(
-                    format!("{root}/{suffix}"),
-                    Vec::<u8>::new(),
-                    QoS::AtLeastOnce,
-                    true,
-                )?;
-            }
-            if outlet.temperature_limits().is_some() {
-                self.publish(
-                    format!("{root}/temperature"),
-                    Vec::new(),
-                    QoS::AtLeastOnce,
-                    true,
                 )?;
             }
         }
@@ -588,7 +538,7 @@ impl MqttBridge {
             "homeassistant/{domain}/{}_{object}/config",
             self.base_topic.replace('/', "_")
         );
-        self.publish(topic, payload.to_string(), QoS::AtLeastOnce, true)
+        self.publish_retained(topic, payload.to_string())
     }
 
     fn sensor_discovery(
@@ -617,16 +567,13 @@ impl MqttBridge {
         payload
     }
 
-    fn publish(
+    fn publish_retained(
         &self,
         topic: impl Into<String>,
         payload: impl Into<Vec<u8>>,
-        qos: QoS,
-        retain: bool,
     ) -> Result<()> {
-        let payload: Vec<u8> = payload.into();
         self.client
-            .try_publish(topic, qos, retain, payload)
+            .try_publish(topic, QoS::AtLeastOnce, true, payload.into())
             .context("queue MQTT publish")
     }
 

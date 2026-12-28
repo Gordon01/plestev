@@ -113,9 +113,9 @@ timer. Commands may still wait for in-flight Modbus I/O. `starting` and
 `stopping` confirm controller intent, not that flow has begun or stopped.
 Diagnostic topics include
 `flow_shortfall`, `sensor_status`, `closure`, `fault_latched`, branch flows,
-and valve targets and feedback. The service clears retained values from the
-renamed `start/state`, `temperature`, and `flow_total` telemetry topics when it
-connects.
+and valve targets and feedback. If a broker still holds retained values on the
+retired `start/state`, `temperature`, or `flow_total` telemetry topics, clear them
+manually.
 
 The service subscribes to `homeassistant/status` by default. It blocks new
 starts, targets and resets until Home Assistant is known to be online, but

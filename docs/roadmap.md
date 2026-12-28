@@ -22,8 +22,6 @@ Compare model changes against the
   simulated gateways, fitted to the traces: 0.69–1.41 s median sample
   intervals by topology, tails up to 4 s, and 11–18 failed reads per live
   run.
-- **Meter lag.** Copy the K24's slower lag above 43 % and its catch-up steps
-  ([K24 notes](k24/README.md)).
 - **Regulation.** Once replay errors are small, tune the controller against
   the fitted simulator to meet the
   [changing-supply acceptance targets](mixing/README.md#changing-supply-rehearsal-at-bench-cadence),

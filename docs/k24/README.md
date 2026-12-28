@@ -168,8 +168,11 @@ at 0 and stays silent on reads of more than 25 registers. It provides:
 
 Its instantaneous flow follows the real flow with a 6 s time constant, as the
 bench meter's did after the bench stood idle, and reads 0 as soon as the flow
-stops. It does not model the steps where the bench meter caught up within a
-poll, nor the slower lag it showed above 43 % opening. It injects no sensor
-error of its own, but tests can copy meter 50's faults: a dropout, when the
-flow reads 0 and the volumes stop while the clock ticks and reads are
-answered, and unanswered reads.
+stops. The opt-in cold-meter calibration profile uses a 10 s time constant
+above 11.3 L/min (about 43 % on valve 71 at calibration strength). Below
+that flow it starts at 6 s and can catch up within a poll after sustained
+flow. The 12 s transition to a fast response is an approximation, not an
+identified firmware state. Neither regime alters the pulse volume or the
+time at which zero flow is reported. The simulator can also copy meter
+50's faults: a dropout (flow reads 0 and volumes stop while the clock
+ticks and reads are answered) and unanswered reads.

@@ -731,6 +731,13 @@ impl Simulator {
             .change_meter(gateway, unit, |meter| meter.drop_out(seconds))
     }
 
+    pub fn use_calibration_meter_readout(&self, gateway: &str, unit: u8) -> Result<()> {
+        self.state
+            .lock()
+            .expect("simulated plant mutex poisoned")
+            .change_meter(gateway, unit, K24Meter::use_calibration_readout)
+    }
+
     pub fn leave_flowmeter_reads_unanswered(
         &self,
         gateway: &str,

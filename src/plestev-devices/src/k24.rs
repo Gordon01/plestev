@@ -145,6 +145,7 @@ const AVERAGE_WINDOW_S: f64 = 60.0;
 /// The time constant the simulated instantaneous flow follows the real flow with. The bench
 /// meter sometimes caught up within a poll, but after an idle bench it crept up like this.
 const FLOW_LAG_S: f64 = 6.0;
+const BENCH_SLOW_FLOW_LPM: f64 = 11.3;
 
 const BAUD_RATE: u32 = 9600;
 const PRODUCT_INFO: u32 = 0x0114_2c01;
@@ -183,6 +184,7 @@ pub struct K24Meter {
     /// Reads still to come that get no reply. Reading changes nothing else, so it counts them
     /// down through a `Cell`.
     unanswered_reads: Cell<u8>,
+    calibration_flow_seconds: Option<f64>,
 }
 
 impl K24Meter {
@@ -195,6 +197,7 @@ impl K24Meter {
             unix_time: 0,
             dropout_seconds: 0.0,
             unanswered_reads: Cell::new(0),
+            calibration_flow_seconds: None,
         }
     }
 
@@ -209,6 +212,11 @@ impl K24Meter {
         self.unanswered_reads.set(reads);
     }
 
+    /// Approximate the variable instantaneous response seen during cold calibration.
+    pub fn use_calibration_readout(&mut self) {
+        self.calibration_flow_seconds = Some(0.0);
+    }
+
     pub fn step(&mut self, flow_lpm: f64, elapsed_seconds: f64, unix_time: u32) {
         let flow_lpm = if self.dropout_seconds > 0.0 {
             self.dropout_seconds = (self.dropout_seconds - elapsed_seconds).max(0.0);
@@ -219,8 +227,23 @@ impl K24Meter {
         let blend = |window: f64| 1.0 - (-elapsed_seconds / window).exp();
         if flow_lpm == 0.0 {
             self.flow_lpm = 0.0;
+            if let Some(active) = &mut self.calibration_flow_seconds {
+                *active = 0.0;
+            }
         } else {
-            self.flow_lpm += (flow_lpm - self.flow_lpm) * blend(FLOW_LAG_S);
+            let lag = if let Some(active) = &mut self.calibration_flow_seconds {
+                *active += elapsed_seconds;
+                if flow_lpm >= BENCH_SLOW_FLOW_LPM {
+                    10.0
+                } else if *active >= 12.0 {
+                    0.25
+                } else {
+                    FLOW_LAG_S
+                }
+            } else {
+                FLOW_LAG_S
+            };
+            self.flow_lpm += (flow_lpm - self.flow_lpm) * blend(lag);
         }
         self.volume_liters += flow_lpm * elapsed_seconds / 60.0;
         self.average_flow_lpm += (flow_lpm - self.average_flow_lpm) * blend(AVERAGE_WINDOW_S);
@@ -286,6 +309,28 @@ mod tests {
 
     fn assert_close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-3, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn bench_display_lags_then_catches_up_without_changing_pulse_volume() {
+        let mut bench = meter();
+        bench.use_calibration_readout();
+        let mut nominal = meter();
+        for (flow, seconds) in [(12.0, 6), (12.0, 7), (8.0, 1), (0.0, 1)] {
+            let before = nominal.unix_time;
+            bench.step(flow, f64::from(seconds), before + seconds);
+            nominal.step(flow, f64::from(seconds), before + seconds);
+            let indicated = snapshot(&bench);
+            let reference = snapshot(&nominal);
+            assert_eq!(indicated.measured_liters, reference.measured_liters);
+            if flow == 12.0 {
+                assert!(indicated.flow_lpm < reference.flow_lpm);
+            } else if flow > 0.0 {
+                assert!((flow - indicated.flow_lpm).abs() < 0.05);
+            } else {
+                assert_eq!(indicated.flow_lpm, 0.0);
+            }
+        }
     }
 
     #[test]

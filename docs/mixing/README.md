@@ -265,6 +265,31 @@ live 2's probe RMS rose from about 2.64 to 2.89 °C. The replay does not
 reconstruct which writes lost their target or the exact timing of feedback
 jumps, so the profiles are opt-in and are not a claim of overall fit.
 
+#### K24 indicated flow
+
+The bench-device replay reports indicated-flow RMS separately from
+volume-derived RMS. In the ninth valve 71 calibration trace, driving the
+readout from measured-volume deltas above 11.3 L/min gave about 0.10 L/min
+RMS with a 10 s response, against 0.16 with 6 s. The nine-run replay
+compares readouts with the same fitted supply and bench valve profiles:
+
+| Run | Samples | Nominal RMS (L/min) | Calibration RMS (L/min) |
+| --- | ---: | ---: | ---: |
+| Streams | 165 | 1.56 | 1.52 |
+| Grid | 417 | 0.82 | 0.80 |
+| Dynamics | 320 | 0.92 | 0.93 |
+| Fronts | 322 | 0.77 | 0.73 |
+| Valve 71 hold 1 | 383 | 1.09 | 1.49 |
+| Valve 71 hold 2 | 269 | 1.49 | 1.92 |
+| Valve 71 hold 3 | 469 | 0.96 | 1.32 |
+| Live 1 | 1467 | 2.80 | 2.78 |
+| Live 2 | 552 | 0.50 | 0.52 |
+
+Volume-derived RMS was unchanged at reporting precision. The slower
+response worsened all three strong-supply hold replays, including the
+held-out third run. Keep it as a calibration stress profile, not a
+replacement for the nominal readout.
+
 ## Meterless mixing experiment
 
 This simulation test uses the configured valve curves to estimate flow and

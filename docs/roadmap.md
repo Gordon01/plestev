@@ -13,13 +13,6 @@ Those CSVs are git-ignored and remain on the working machine.
 Compare model changes against the
 [simulator replay baseline](mixing/README.md#simulator-replay-baseline).
 
-- **Supply strength.** The bench's flow at the same opening varied from day
-  to day by about 15 % at the top of the curve, and drifted 0.3 L/min within
-  a minute. The simulator's pressure scale cannot raise flow above the
-  calibration, and nothing varies it. Add a per-run supply strength, and a
-  slow drift, fitted to the 24–26 December runs. The traces lack strong-supply
-  data at low openings, so whether the scale applies across the curve or
-  only to the plateau has to be assumed.
 - **Supply temperatures.** The hot supply reached its plateau within about
   0.5 L of draw, then crept about 2 °C over the next 8 L; its plateau and
   the cold supply varied by about 2 °C from run to run. Model a hot supply

@@ -207,6 +207,26 @@ and does not fit the supplies per run.
 These are comparison metrics for future simulator changes, not pass
 thresholds or evidence of live control safety.
 
+#### Strong cold supply
+
+The replay also runs the three valve 71 holds with an explicit supply profile.
+The first two runs' settled opening holds give about 14.5 L/min against
+12.27 L/min on the saved opening plateau, so the profile uses 1.18 times
+the calibrated high-opening flow. It leaves flow unchanged through 43 %
+and blends to the full correction at 50 %, where the stronger supply was
+already observed. The transition is an assumption, not a low-opening fit.
+In the final hold of the first two runs, the multiplier can rise to 1.205
+over 60 s (about 0.31 L/min added at the plateau), then stays bounded. This
+represents the observed drift without claiming to explain it or to exactly
+match the fastest rise. The third run uses the same base multiplier without
+a fitted drift and is held out from parameter selection.
+
+Cold flow RMS changed from 2.36 to 0.73 L/min, 2.42 to 0.96 L/min,
+and 2.46 to 0.99 L/min on the held-out run, with unchanged sample counts.
+Hot flow and probe RMS were unchanged at the reported precision. The other
+six runs use the nominal supply; the profile does not change the controller's
+pressure estimate or the saved calibration.
+
 ## Meterless mixing experiment
 
 This simulation test uses the configured valve curves to estimate flow and

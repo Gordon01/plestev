@@ -2,6 +2,7 @@ use std::{fs::File, io::Read, path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use plestev_devices::a20;
+use plestev_sim::SupplyStrength;
 use serde::Deserialize;
 use tokio::time::Instant;
 
@@ -39,13 +40,14 @@ enum Side {
     Cold,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Event {
     Target(Side, u16),
     Volume(Side, f64),
     Temperature(f64),
 }
 
+#[derive(Clone, Copy)]
 struct TimedEvent {
     at: Duration,
     line: u64,
@@ -285,7 +287,28 @@ impl FlowError {
     }
 }
 
-async fn replay(config: &ServiceConfig, events: Vec<TimedEvent>) -> Result<[ErrorStats; 3]> {
+fn fitted_cold_supply(run: &str) -> Result<Option<SupplyStrength>> {
+    let drift_start = match run {
+        "valve 71 hold 1" => Some(220),
+        "valve 71 hold 2" => Some(160),
+        "valve 71 hold 3" => None,
+        _ => return Ok(None),
+    };
+    let strength = SupplyStrength::new(43.0..50.0, 1.18)?;
+    Ok(Some(match drift_start {
+        Some(start) => strength.with_drift(
+            Duration::from_secs(start)..Duration::from_secs(start + 60),
+            1.205,
+        )?,
+        None => strength,
+    }))
+}
+
+async fn replay(
+    config: &ServiceConfig,
+    events: &[TimedEvent],
+    cold_strength: Option<SupplyStrength>,
+) -> Result<[ErrorStats; 3]> {
     const PLANT_TICK: Duration = Duration::from_millis(50);
 
     let installation = Installation::open(config.clone(), Mode::Simulate).await?;
@@ -301,6 +324,22 @@ async fn replay(config: &ServiceConfig, events: Vec<TimedEvent>) -> Result<[Erro
     else {
         bail!("shower outlet does not mix hot and cold water");
     };
+    if let Some(strength) = cold_strength {
+        let branch = config
+            .branches
+            .iter()
+            .find(|branch| &branch.id == cold)
+            .context("missing shower cold branch")?;
+        let valve = config
+            .valves
+            .iter()
+            .find(|valve| valve.id == branch.valve)
+            .context("missing shower cold valve")?;
+        installation
+            .simulator()
+            .context("missing replay simulator")?
+            .set_supply_strength(&valve.gateway, valve.unit, strength)?;
+    }
     let branches = [
         BranchHandle::new(&installation, hot)?,
         BranchHandle::new(&installation, cold)?,
@@ -310,7 +349,7 @@ async fn replay(config: &ServiceConfig, events: Vec<TimedEvent>) -> Result<[Erro
     let mut flows = [FlowError::default(), FlowError::default()];
     let mut temperature = ErrorStats::default();
     let started = Instant::now();
-    for TimedEvent { at, line, event } in events {
+    for &TimedEvent { at, line, event } in events {
         // A large clock jump would integrate the entire gap at the valve's final flow.
         while let Some(wait) = at
             .checked_sub(started.elapsed())
@@ -363,21 +402,32 @@ async fn recorded_shower_baseline() -> Result<()> {
         let input = File::open(&path).with_context(|| format!("open trace {}", path.display()))?;
         let events =
             Timeline::read(input).with_context(|| format!("parse trace {}", path.display()))?;
-        let [hot, cold, probe] = replay(&config, events)
+        let baseline = replay(&config, &events, None)
             .await
             .with_context(|| format!("replay {run}"))?;
-        println!(
-            "{run}: hot {:.2} L/min (n={}), cold {:.2} L/min (n={}), probe {:.2} C (n={})",
-            hot.rms().with_context(|| format!("{run} hot flow"))?,
-            hot.count,
-            cold.rms().with_context(|| format!("{run} cold flow"))?,
-            cold.count,
-            probe
-                .rms()
-                .with_context(|| format!("{run} probe temperature"))?,
-            probe.count,
-        );
+        report(run, baseline)?;
+        if let Some(strength) = fitted_cold_supply(run)? {
+            let fitted = replay(&config, &events, Some(strength))
+                .await
+                .with_context(|| format!("replay {run} with fitted strength"))?;
+            report(&format!("{run} (strength)"), fitted)?;
+        }
     }
+    Ok(())
+}
+
+fn report(run: &str, [hot, cold, probe]: [ErrorStats; 3]) -> Result<()> {
+    println!(
+        "{run}: hot {:.2} L/min (n={}), cold {:.2} L/min (n={}), probe {:.2} C (n={})",
+        hot.rms().with_context(|| format!("{run} hot flow"))?,
+        hot.count,
+        cold.rms().with_context(|| format!("{run} cold flow"))?,
+        cold.count,
+        probe
+            .rms()
+            .with_context(|| format!("{run} probe temperature"))?,
+        probe.count,
+    );
     Ok(())
 }
 

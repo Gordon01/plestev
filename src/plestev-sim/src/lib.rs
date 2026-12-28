@@ -29,8 +29,10 @@ use tracing::{debug, warn};
 
 pub mod gateway;
 mod mixing;
+mod supply;
 
 use mixing::MixedWater;
+pub use supply::SupplyStrength;
 
 const DEFAULT_HOT_C: f64 = 60.0;
 const DEFAULT_COLD_C: f64 = 12.0;
@@ -131,6 +133,7 @@ struct ValveState {
     flow_lpm: f64,
     pressure_scaled: bool,
     supply_available: bool,
+    strength: Option<SupplyStrength>,
 }
 
 struct MeterState {
@@ -160,6 +163,7 @@ struct Plant {
     cold_temperature_c: f64,
     pressure_kpa: f64,
     unix_time_s: f64,
+    elapsed_seconds: f64,
     valve_speed: f64,
 }
 
@@ -208,6 +212,7 @@ impl Plant {
                 flow_lpm: 0.0,
                 pressure_scaled: false,
                 supply_available: true,
+                strength: None,
             });
         }
         for meter in &installation.meters {
@@ -343,6 +348,7 @@ impl Plant {
             cold_temperature_c: installation.cold_temperature_c,
             pressure_kpa: installation.pressure_kpa,
             unix_time_s,
+            elapsed_seconds: 0.0,
             valve_speed: 1.0,
         })
     }
@@ -368,6 +374,7 @@ impl Plant {
 
     fn step(&mut self, elapsed_seconds: f64) {
         self.unix_time_s += elapsed_seconds;
+        self.elapsed_seconds += elapsed_seconds;
         let travel = elapsed_seconds * self.valve_speed;
         let pressure_scale = (self.pressure_kpa / DEFAULT_PRESSURE_KPA)
             .clamp(0.0, 1.0)
@@ -383,12 +390,16 @@ impl Plant {
             }
             valve.last_position = position;
             valve.flow_lpm = if valve.supply_available {
-                valve.flow_model.flow_at(position * 100.0, valve.opening)
-                    * if valve.pressure_scaled {
-                        pressure_scale
-                    } else {
-                        1.0
-                    }
+                let percent = position * 100.0;
+                let pressure = if valve.pressure_scaled {
+                    pressure_scale
+                } else {
+                    1.0
+                };
+                let strength = valve.strength.as_ref().map_or(1.0, |strength| {
+                    strength.multiplier(percent, self.elapsed_seconds)
+                });
+                valve.flow_model.flow_at(percent, valve.opening) * pressure * strength
             } else {
                 0.0
             };
@@ -418,20 +429,25 @@ impl Plant {
         }
     }
 
+    fn valve_index(&self, gateway: &str, unit: u8) -> Result<usize> {
+        match self
+            .gateways
+            .iter()
+            .find(|item| item.id == gateway)
+            .and_then(|item| item.devices.get(&unit))
+        {
+            Some(&DeviceRef::Valve(index)) => Ok(index),
+            _ => bail!("the simulator has no valve {gateway}:{unit}"),
+        }
+    }
+
     fn change_valve(
         &mut self,
         gateway: &str,
         unit: u8,
         change: impl FnOnce(&mut Valve),
     ) -> Result<()> {
-        let gateway = self
-            .gateways
-            .iter()
-            .find(|item| item.id == gateway)
-            .with_context(|| format!("the simulator has no gateway {gateway}"))?;
-        let Some(DeviceRef::Valve(index)) = gateway.devices.get(&unit).copied() else {
-            bail!("the simulator has no valve {}:{unit}", gateway.id);
-        };
+        let index = self.valve_index(gateway, unit)?;
         change(&mut self.valves[index].device);
         Ok(())
     }
@@ -629,28 +645,27 @@ impl Simulator {
     /// Model flow through a valve, before meter reporting. This is simulation diagnostics.
     pub fn modeled_branch_flow_lpm(&self, gateway: &str, unit: u8) -> Result<f64> {
         let plant = self.state.lock().expect("simulated plant mutex poisoned");
-        let valve = plant
-            .gateways
-            .iter()
-            .find(|item| item.id == gateway)
-            .and_then(|item| item.devices.get(&unit));
-        let Some(&DeviceRef::Valve(index)) = valve else {
-            bail!("the simulator has no valve {gateway}:{unit}");
-        };
+        let index = plant.valve_index(gateway, unit)?;
         Ok(plant.valves[index].flow_lpm)
+    }
+
+    /// Applies a high-opening supply profile without changing the branch's calibration curve.
+    pub fn set_supply_strength(
+        &self,
+        gateway: &str,
+        unit: u8,
+        strength: SupplyStrength,
+    ) -> Result<()> {
+        let mut plant = self.state.lock().expect("simulated plant mutex poisoned");
+        let index = plant.valve_index(gateway, unit)?;
+        plant.valves[index].strength = Some(strength);
+        Ok(())
     }
 
     /// Interrupts the water supply upstream of a simulated valve without changing its feedback.
     pub fn cut_branch_supply(&self, gateway: &str, unit: u8) -> Result<()> {
         let mut plant = self.state.lock().expect("simulated plant mutex poisoned");
-        let Some(&DeviceRef::Valve(index)) = plant
-            .gateways
-            .iter()
-            .find(|item| item.id == gateway)
-            .and_then(|item| item.devices.get(&unit))
-        else {
-            bail!("the simulator has no valve {gateway}:{unit}");
-        };
+        let index = plant.valve_index(gateway, unit)?;
         plant.valves[index].supply_available = false;
         Ok(())
     }

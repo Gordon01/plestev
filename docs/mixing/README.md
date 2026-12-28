@@ -379,19 +379,42 @@ lag at 50 ms intervals and requires modeled water and probe readings to
 stay at or below 40 °C. Every controller sample in the final 21 s of
 each hold must be within 0.5 °C and 0.5 L/min of the targets.
 
-| Hot inlet scenario | Peak modeled water | Largest settled temperature error | Largest settled flow error |
-| --- | ---: | ---: | ---: |
-| Fixed +3 °C | 42.18 °C | 1.70 °C | 0.39 L/min |
-| +3 °C ramp | 40.92 °C | 1.90 °C | 0.33 L/min |
+The rerun compares the nominal plant with fitted valve feedback, hot
+warm-up and stronger cold supply. The fitted run uses cold hold 1's drift
+and 18.4 °C cold water; the held-out run uses hold 3's 17.8 °C cold water
+and no drift. In the fitted cases the offset or ramp applies to the hot
+plateau, which the inlet approaches as water is drawn. The calibration
+meter readout stays off. Seeded wet restarts are enabled in the last two
+rows only. These cases use scheduled samples; transport loss is tested
+separately.
+
+| Plant and hot inlet | Peak water | Peak probe | Largest settled temperature error | Largest settled flow error |
+| --- | ---: | ---: | ---: | ---: |
+| Nominal, +3 °C offset | 42.18 °C | 39.70 °C | 1.70 °C | 0.39 L/min |
+| Nominal, +3 °C ramp | 40.64 °C | 40.00 °C | 2.00 °C | 0.33 L/min |
+| Fitted, offset | 41.81 °C | 39.70 °C | 1.00 °C | 0.13 L/min |
+| Fitted, ramp | 41.36 °C | 39.80 °C | 1.00 °C | 0.11 L/min |
+| Held-out, offset | 41.59 °C | 39.20 °C | 1.20 °C | 0.90 L/min |
+| Held-out, ramp | 41.26 °C | 38.80 °C | 1.20 °C | 0.34 L/min |
+| Held-out with restarts, offset | 41.59 °C | 39.20 °C | 1.20 °C | 0.90 L/min |
+| Held-out with restarts, ramp | 43.01 °C | 39.00 °C | 1.00 °C | 0.05 L/min |
 
 Integral trim and command slew limits helped some holds but still missed
-the criteria. A prototype using valve feedback to select the directional
-curve and hold within the actuator dead band kept peak modeled water to
-41.41 °C and 40.82 °C respectively, still above the limit. No tuning
-changes were retained. Near the rehearsal openings, the hot valve's
-closing curve gives about 1 L/min more than its opening curve at the
-same position. A small reversal can change flow more than the requested
-correction, so a slower integral alone does not address the transition.
+the criteria. An earlier valve-feedback prototype also exceeded 40 °C.
+A test-only rerun held sub-dead-band targets and selected a directional
+curve that agreed with movement relative to the last commanded position.
+It brought the seeded 43.01 °C ramp peak down to 41.80 °C, still above the
+limit, and worsened the fitted ramp's largest settled temperature error
+from 1.00 to 1.60 °C. Near these openings the hot valve's closing curve gives
+about 1 L/min more than its opening curve at the same position; a small
+reversal can change flow more than the requested correction.
+
+No tuning was retained. The Fronts and first live replays still miss
+probe temperature by several degrees RMS, and the recorded write
+acknowledgements do not resolve actual valve motion through a restart.
+Those are too large a gap to tune directional corrections to any
+single fitted case. Neither the probe's lower peak nor passing
+the cold-loss and paired-stop regressions establishes a temperature bound.
 
 Run the opt-in acceptance check below. It currently fails as shown above.
 

@@ -218,6 +218,8 @@ async fn simulated_hot_only_volume(sequential: bool) -> (f64, f64) {
 #[tokio::test]
 #[ignore = "known bench-cadence tracking and overshoot failures; run explicitly to evaluate tuning"]
 async fn bench_cadence_regulation_tracks_targets_with_a_warmer_hot_supply() {
+    use plestev_devices::a20::BenchFeedback;
+
     const CYCLE: Duration = Duration::from_millis(1400);
     const PLANT_STEP: Duration = Duration::from_millis(50);
     const MAX_TEMPERATURE_C: f64 = 40.0;
@@ -231,15 +233,54 @@ async fn bench_cadence_regulation_tracks_targets_with_a_warmer_hot_supply() {
     let probe = config.probes.iter().find(|item| &item.id == probe).unwrap();
     let mut failures = Vec::new();
     let supply_c = config.supply.unwrap().hot_temperature_c;
-    for (label, initial_c) in [("offset", supply_c + 3.0), ("ramp", supply_c)] {
+    let models = [
+        ("nominal", None),
+        ("fitted", Some(("valve 71 hold 1", 18.4, None))),
+        ("held-out", Some(("valve 71 hold 3", 17.8, None))),
+        (
+            "held-out with wet restarts",
+            Some(("valve 71 hold 3", 17.8, Some(71))),
+        ),
+    ];
+    let cases = models.into_iter().flat_map(|(model, fit)| {
+        [("offset", supply_c + 3.0), ("ramp", supply_c)]
+            .map(|(change, initial_c)| (model, fit, change, initial_c))
+    });
+    'cases: for (model, fit, change, initial_c) in cases {
+        let label = format!("{model} {change}");
         let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
             .await
             .unwrap();
-        adapter
-            .simulator()
-            .unwrap()
-            .set_hot_supply_temperature_c(initial_c)
-            .unwrap();
+        let simulator = adapter.simulator().unwrap();
+        if let Some((cold_run, cold_c, seed)) = fit {
+            simulator.set_warming_supply(initial_c, cold_c).unwrap();
+            for (unit, profile) in [
+                (70, BenchFeedback::Valve70Wet),
+                (71, BenchFeedback::Valve71),
+            ] {
+                let valve = config
+                    .valves
+                    .iter()
+                    .find(|valve| valve.unit == unit)
+                    .unwrap();
+                simulator
+                    .use_bench_valve_feedback(&valve.gateway, unit, profile)
+                    .unwrap();
+                if unit == 71 {
+                    let strength = trace_replay::fitted_cold_supply(cold_run).unwrap().unwrap();
+                    simulator
+                        .set_supply_strength(&valve.gateway, unit, strength)
+                        .unwrap();
+                }
+                if let Some(seed) = seed {
+                    simulator
+                        .use_wet_valve_restarts(&valve.gateway, unit, seed + u64::from(unit))
+                        .unwrap();
+                }
+            }
+        } else {
+            simulator.set_hot_supply_temperature_c(initial_c).unwrap();
+        }
         let mut runner = OutletRunner::start(&config, adapter, &Default::default()).await;
         let supply = runner.supply().unwrap();
         for (index, (target_c, target_flow, cycles)) in
@@ -259,25 +300,31 @@ async fn bench_cadence_regulation_tracks_targets_with_a_warmer_hot_supply() {
             let mut peak_probe = f64::MIN;
             let mut temperature_error: f64 = 0.0;
             let mut flow_error: f64 = 0.0;
+            let mut settled_regulating = true;
             for cycle in 0..cycles {
                 runner.cycle::<Vec<u8>>(None).await.unwrap();
                 let reading = runner.reading(0).unwrap();
                 let probe_c = reading.mixed_temperature_c.unwrap();
                 peak_probe = peak_probe.max(probe_c);
-                assert!(
-                    !runner.controllers()[0].has_fault(),
-                    "{label}: {:?}",
+                if let crate::controller::OutletState::Faulted { reason, .. } =
                     runner.controllers()[0].state()
-                );
+                {
+                    let report = format!(
+                        "{label}, {target_c} C/{target_flow} L/min: faulted before completing the hold: {reason}"
+                    );
+                    println!("{report}");
+                    failures.push(report);
+                    continue 'cases;
+                }
                 if cycle >= cycles - WINDOW_CYCLES {
-                    assert_eq!(runner.controllers()[0].state_name(), "regulating");
+                    settled_regulating &= runner.controllers()[0].state_name() == "regulating";
                     temperature_error = temperature_error.max((probe_c - target_c).abs());
                     flow_error = flow_error.max((reading.total_flow_lpm() - target_flow).abs());
                 }
                 let simulator = runner.simulator().unwrap();
                 let mut elapsed = Duration::ZERO;
                 while elapsed < CYCLE {
-                    if label == "ramp" && index == 1 {
+                    if change == "ramp" && index == 1 {
                         let seconds = (CYCLE * cycle + elapsed).as_secs_f64();
                         simulator
                             .set_hot_supply_temperature_c(initial_c + (seconds / 60.0).min(3.0))
@@ -299,6 +346,7 @@ async fn bench_cadence_regulation_tracks_targets_with_a_warmer_hot_supply() {
                 || peak_probe > MAX_TEMPERATURE_C
                 || temperature_error > 0.5
                 || flow_error > 0.5
+                || !settled_regulating
             {
                 failures.push(report);
             }

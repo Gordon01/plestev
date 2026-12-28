@@ -314,7 +314,7 @@ impl FlowError {
     }
 }
 
-fn fitted_cold_supply(run: &str) -> Result<Option<SupplyStrength>> {
+pub(super) fn fitted_cold_supply(run: &str) -> Result<Option<SupplyStrength>> {
     let drift_start = match run {
         "valve 71 hold 1" => Some(220),
         "valve 71 hold 2" => Some(160),

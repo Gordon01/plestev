@@ -13,13 +13,12 @@ Those CSVs are git-ignored and remain on the working machine.
 Compare model changes against the
 [simulator replay baseline](mixing/README.md#simulator-replay-baseline).
 
-- **Regulation.** Once replay errors are small, tune the controller against
-  the fitted simulator to meet the
-  [changing-supply acceptance targets](mixing/README.md#changing-supply-rehearsal-at-bench-cadence),
-  including the temperature limit during directional changes. The
-  [live bench trial](mixing/README.md#live-bench-trial) overshot a 42 °C
-  target to 45.3 °C, as the simulation predicted. The valve ignores
-  corrections of about 1.1 % or less and restarts at many reversals.
+- **Regulation.** Reduce the replay error at thermal fronts and valve
+  reversals before tuning against the fitted simulator. The
+  [changing-supply acceptance targets](mixing/README.md#changing-supply-rehearsal-at-bench-cadence)
+  are not met: modeled water reached 43.01 °C during the held-out ramp with
+  wet restarts against a 40 °C limit, and the direction/dead-band prototype
+  still overshot. Keep the existing limits and cold-flow safeguards.
 
 ## Waiting for hardware
 

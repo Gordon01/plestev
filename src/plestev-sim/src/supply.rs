@@ -2,6 +2,34 @@ use std::{ops::Range, time::Duration};
 
 use anyhow::{Result, ensure};
 
+use crate::mixing::ROOM_C;
+
+const FRONT_L: f64 = 0.08;
+const CREEP_L: f64 = 3.0;
+const CREEP_C: f64 = 2.0;
+const HOT_IDLE_SECONDS: f64 = 900.0;
+
+#[derive(Default)]
+pub(crate) struct HotInlet {
+    front: f64,
+    creep: f64,
+}
+
+impl HotInlet {
+    pub(crate) fn step(&mut self, plateau_c: f64, drawn_l: f64, elapsed_seconds: f64) -> f64 {
+        for (warmth, volume) in [(&mut self.front, FRONT_L), (&mut self.creep, CREEP_L)] {
+            if drawn_l > 0.0 {
+                *warmth += (1.0 - *warmth) * -(-drawn_l / volume).exp_m1();
+            } else {
+                *warmth *= (-elapsed_seconds / HOT_IDLE_SECONDS).exp();
+            }
+        }
+        let rise = (plateau_c - ROOM_C).max(0.0);
+        let creep = rise.min(CREEP_C);
+        plateau_c - (rise - creep) * (1.0 - self.front) - creep * (1.0 - self.creep)
+    }
+}
+
 /// A scenario's change in branch flow at high openings, relative to its calibration.
 #[derive(Clone, Debug)]
 pub struct SupplyStrength {
@@ -74,6 +102,20 @@ fn fraction(value: f64, interval: Range<f64>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hot_inlet_follows_draw_then_cools_with_idle_time() {
+        let mut inlet = HotInlet::default();
+        let plateau = 52.0;
+        let early = inlet.step(plateau, 0.5, 5.0);
+        let warm = inlet.step(plateau, 7.5, 75.0);
+        assert!(plateau - early < 2.0);
+        assert!((1.5..2.0).contains(&(warm - early)));
+        let short_rest = inlet.step(plateau, 0.0, 15.0);
+        let long_rest = inlet.step(plateau, 0.0, 105.0);
+        assert!(short_rest > long_rest && long_rest > ROOM_C);
+        assert!(inlet.step(plateau, 0.5, 5.0) > long_rest);
+    }
 
     #[test]
     fn strength_leaves_low_openings_alone_and_limits_drift_to_its_window() -> Result<()> {

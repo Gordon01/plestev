@@ -32,6 +32,7 @@ mod mixing;
 mod supply;
 
 use mixing::MixedWater;
+use supply::HotInlet;
 pub use supply::SupplyStrength;
 
 const DEFAULT_HOT_C: f64 = 60.0;
@@ -160,6 +161,7 @@ struct Plant {
     probes: Vec<ProbeState>,
     outlets: Vec<MixingOutlet>,
     hot_temperature_c: f64,
+    warming_inlet: Option<HotInlet>,
     cold_temperature_c: f64,
     pressure_kpa: f64,
     unix_time_s: f64,
@@ -345,6 +347,7 @@ impl Plant {
             probes,
             outlets: outlet_states,
             hot_temperature_c: installation.hot_temperature_c,
+            warming_inlet: None,
             cold_temperature_c: installation.cold_temperature_c,
             pressure_kpa: installation.pressure_kpa,
             unix_time_s,
@@ -412,14 +415,26 @@ impl Plant {
                 .device
                 .step(flow, elapsed_seconds, self.unix_time_s as u32);
         }
+        let hot_c = match &mut self.warming_inlet {
+            Some(inlet) => {
+                let hot_lpm: f64 = self
+                    .outlets
+                    .iter()
+                    .map(|outlet| self.valves[outlet.hot_valve].flow_lpm)
+                    .sum();
+                inlet.step(
+                    self.hot_temperature_c,
+                    hot_lpm * elapsed_seconds / 60.0,
+                    elapsed_seconds,
+                )
+            }
+            None => self.hot_temperature_c,
+        };
         for outlet in &self.outlets {
             let probe = &mut self.probes[outlet.probe];
             let temperature = probe.water.step(
                 elapsed_seconds,
-                (
-                    self.valves[outlet.hot_valve].flow_lpm,
-                    self.hot_temperature_c,
-                ),
+                (self.valves[outlet.hot_valve].flow_lpm, hot_c),
                 (
                     self.valves[outlet.cold_valve].flow_lpm,
                     self.cold_temperature_c,
@@ -623,6 +638,19 @@ impl Simulator {
             .lock()
             .expect("simulated plant mutex poisoned")
             .hot_temperature_c = temperature_c;
+        Ok(())
+    }
+
+    /// Starts a simulated run with an idle hot line and fixed inlet plateaus.
+    pub fn set_warming_supply(&self, hot_plateau_c: f64, cold_c: f64) -> Result<()> {
+        anyhow::ensure!(
+            cold_c >= 0.0 && cold_c < hot_plateau_c && hot_plateau_c <= 100.0,
+            "simulated inlet temperatures must be ordered in 0 to 100 °C"
+        );
+        let mut plant = self.state.lock().expect("simulated plant mutex poisoned");
+        plant.hot_temperature_c = hot_plateau_c;
+        plant.cold_temperature_c = cold_c;
+        plant.warming_inlet = Some(HotInlet::default());
         Ok(())
     }
 

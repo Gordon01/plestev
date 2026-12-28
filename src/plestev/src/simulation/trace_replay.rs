@@ -304,10 +304,32 @@ fn fitted_cold_supply(run: &str) -> Result<Option<SupplyStrength>> {
     }))
 }
 
+#[derive(Default)]
+struct Scenario {
+    cold_strength: Option<SupplyStrength>,
+    inlet_temperatures: Option<[f64; 2]>,
+}
+
+impl Scenario {
+    fn fitted(run: &str) -> Result<Self> {
+        let inlet_temperatures = match run {
+            "streams" => Some([52.2, 19.5]),
+            "grid" => Some([52.0, 19.2]),
+            "fronts" => Some([52.0, 19.2]),
+            "dynamics" => Some([52.0, 19.5]),
+            _ => None,
+        };
+        Ok(Self {
+            cold_strength: fitted_cold_supply(run)?,
+            inlet_temperatures,
+        })
+    }
+}
+
 async fn replay(
     config: &ServiceConfig,
     events: &[TimedEvent],
-    cold_strength: Option<SupplyStrength>,
+    scenario: Scenario,
 ) -> Result<[ErrorStats; 3]> {
     const PLANT_TICK: Duration = Duration::from_millis(50);
 
@@ -324,7 +346,13 @@ async fn replay(
     else {
         bail!("shower outlet does not mix hot and cold water");
     };
-    if let Some(strength) = cold_strength {
+    let simulator = installation
+        .simulator()
+        .context("missing replay simulator")?;
+    if let Some([hot_c, cold_c]) = scenario.inlet_temperatures {
+        simulator.set_warming_supply(hot_c, cold_c)?;
+    }
+    if let Some(strength) = scenario.cold_strength {
         let branch = config
             .branches
             .iter()
@@ -335,10 +363,7 @@ async fn replay(
             .iter()
             .find(|valve| valve.id == branch.valve)
             .context("missing shower cold valve")?;
-        installation
-            .simulator()
-            .context("missing replay simulator")?
-            .set_supply_strength(&valve.gateway, valve.unit, strength)?;
+        simulator.set_supply_strength(&valve.gateway, valve.unit, strength)?;
     }
     let branches = [
         BranchHandle::new(&installation, hot)?,
@@ -402,15 +427,16 @@ async fn recorded_shower_baseline() -> Result<()> {
         let input = File::open(&path).with_context(|| format!("open trace {}", path.display()))?;
         let events =
             Timeline::read(input).with_context(|| format!("parse trace {}", path.display()))?;
-        let baseline = replay(&config, &events, None)
+        let baseline = replay(&config, &events, Scenario::default())
             .await
             .with_context(|| format!("replay {run}"))?;
         report(run, baseline)?;
-        if let Some(strength) = fitted_cold_supply(run)? {
-            let fitted = replay(&config, &events, Some(strength))
+        let scenario = Scenario::fitted(run)?;
+        if scenario.cold_strength.is_some() || scenario.inlet_temperatures.is_some() {
+            let fitted = replay(&config, &events, scenario)
                 .await
-                .with_context(|| format!("replay {run} with fitted strength"))?;
-            report(&format!("{run} (strength)"), fitted)?;
+                .with_context(|| format!("replay {run} with fitted supply"))?;
+            report(&format!("{run} (fitted supply)"), fitted)?;
         }
     }
     Ok(())

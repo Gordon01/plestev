@@ -13,12 +13,6 @@ Those CSVs are git-ignored and remain on the working machine.
 Compare model changes against the
 [simulator replay baseline](mixing/README.md#simulator-replay-baseline).
 
-- **Supply temperatures.** The hot supply reached its plateau within about
-  0.5 L of draw, then crept about 2 °C over the next 8 L; its plateau and
-  the cold supply varied by about 2 °C from run to run. Model a hot supply
-  that warms with use and cools at rest, and per-run supply temperatures,
-  fitted to the `streams`, `fronts` and `grid` traces. This likely
-  contributes to the live trial's overshoot.
 - **Restarts under flow.** The simulator restarts a controller only at
   double reversals, on request. With water flowing, the bench restarted at
   18 of 31 reversing moves and 9 of 27 continuing moves, and valve 71 often

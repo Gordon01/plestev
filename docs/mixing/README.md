@@ -223,9 +223,34 @@ a fitted drift and is held out from parameter selection.
 
 Cold flow RMS changed from 2.36 to 0.73 L/min, 2.42 to 0.96 L/min,
 and 2.46 to 0.99 L/min on the held-out run, with unchanged sample counts.
-Hot flow and probe RMS were unchanged at the reported precision. The other
-six runs use the nominal supply; the profile does not change the controller's
-pressure estimate or the saved calibration.
+Hot flow and probe RMS were unchanged at the reported precision. The profile
+does not change the controller's pressure estimate or the saved calibration.
+
+#### Warming hot inlet
+
+The fitted scenario warms toward the inlet plateaus with two responses to
+hot volume: a fast front (0.08 L scale) reaches within about 2 °C by
+0.5 L of draw, then about 2 °C of creep follows over the next 8 L (3 L
+scale). At rest the hot line cools toward room temperature. Its 900 s
+time constant is an assumption: the warm-rest observations constrain the
+response together with the existing pipe cooling and probe lag, but do
+not identify hot-line cooling separately.
+
+The one-stream tails inform the run's hot and cold settings. The held-out
+`dynamics` trace uses the nominal inlet temperatures with the same warm-up
+model. Branch flows and sample counts are unchanged.
+
+| Run | Hot/cold plateaus (°C) | Probe RMS fixed (°C) | Probe RMS warming (°C) |
+| ---- | ----: | ----: | ----: |
+| Streams | 52.2 / 19.5 | 2.27 | 1.73 |
+| Grid | 52.0 / 19.2 | 0.64 | 0.67 |
+| Fronts | 52.0 / 19.2 | 4.81 | 4.70 |
+| Dynamics (held out) | 52.0 / 19.5 | 0.63 | 0.57 |
+
+`Fronts` starts with warm water left from earlier runs; replay starts each
+pipe at room temperature and does not reconstruct that history. Grid's
+small regression and the remaining `fronts` error are not hidden by changing
+the probe fit. The live traces still lack measured inlet histories.
 
 ## Meterless mixing experiment
 

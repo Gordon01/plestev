@@ -5,7 +5,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     num::NonZeroU8,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -450,14 +450,17 @@ impl Plant {
         }
     }
 
+    fn gateway(&self, id: &str) -> Option<&GatewayState> {
+        self.gateways.iter().find(|gateway| gateway.id == id)
+    }
+
+    fn device(&self, gateway: &str, unit: u8) -> Option<DeviceRef> {
+        self.gateway(gateway)?.devices.get(&unit).copied()
+    }
+
     fn valve_index(&self, gateway: &str, unit: u8) -> Result<usize> {
-        match self
-            .gateways
-            .iter()
-            .find(|item| item.id == gateway)
-            .and_then(|item| item.devices.get(&unit))
-        {
-            Some(&DeviceRef::Valve(index)) => Ok(index),
+        match self.device(gateway, unit) {
+            Some(DeviceRef::Valve(index)) => Ok(index),
             _ => bail!("the simulator has no valve {gateway}:{unit}"),
         }
     }
@@ -480,9 +483,7 @@ impl Plant {
         change: impl FnOnce(&mut K24Meter),
     ) -> Result<()> {
         let gateway = self
-            .gateways
-            .iter()
-            .find(|item| item.id == gateway)
+            .gateway(gateway)
             .with_context(|| format!("the simulator has no gateway {gateway}"))?;
         let Some(DeviceRef::Meter(index)) = gateway.devices.get(&unit).copied() else {
             bail!("the simulator has no flowmeter {}:{unit}", gateway.id);
@@ -656,6 +657,10 @@ impl Simulator {
         &self.addresses
     }
 
+    fn plant(&self) -> MutexGuard<'_, Plant> {
+        self.state.lock().expect("simulated plant mutex poisoned")
+    }
+
     pub fn use_bench_bus(
         &self,
         gateway: &str,
@@ -663,7 +668,7 @@ impl Simulator {
         loss: Option<ReadLoss>,
         seed: u64,
     ) -> Result<()> {
-        let mut plant = self.state.lock().expect("simulated plant mutex poisoned");
+        let mut plant = self.plant();
         let gateway = plant
             .gateways
             .iter_mut()
@@ -679,10 +684,7 @@ impl Simulator {
             (0.0..=100.0).contains(&temperature_c),
             "simulated hot inlet must be between 0 and 100 °C"
         );
-        self.state
-            .lock()
-            .expect("simulated plant mutex poisoned")
-            .hot_temperature_c = temperature_c;
+        self.plant().hot_temperature_c = temperature_c;
         Ok(())
     }
 
@@ -692,7 +694,7 @@ impl Simulator {
             cold_c >= 0.0 && cold_c < hot_plateau_c && hot_plateau_c <= 100.0,
             "simulated inlet temperatures must be ordered in 0 to 100 °C"
         );
-        let mut plant = self.state.lock().expect("simulated plant mutex poisoned");
+        let mut plant = self.plant();
         plant.hot_temperature_c = hot_plateau_c;
         plant.cold_temperature_c = cold_c;
         plant.warming_inlet = Some(HotInlet::default());
@@ -703,13 +705,8 @@ impl Simulator {
     ///
     /// This is simulation diagnostics, not a sensor reading.
     pub fn modeled_water_at_probe_c(&self, gateway: &str, unit: u8) -> Result<f64> {
-        let plant = self.state.lock().expect("simulated plant mutex poisoned");
-        let probe = plant
-            .gateways
-            .iter()
-            .find(|item| item.id == gateway)
-            .and_then(|item| item.devices.get(&unit));
-        let Some(&DeviceRef::Probe(index)) = probe else {
+        let plant = self.plant();
+        let Some(DeviceRef::Probe(index)) = plant.device(gateway, unit) else {
             bail!("the simulator has no probe {gateway}:{unit}");
         };
         Ok(plant.probes[index].water.water_temperature_c())
@@ -717,7 +714,7 @@ impl Simulator {
 
     /// Model flow through a valve, before meter reporting. This is simulation diagnostics.
     pub fn modeled_branch_flow_lpm(&self, gateway: &str, unit: u8) -> Result<f64> {
-        let plant = self.state.lock().expect("simulated plant mutex poisoned");
+        let plant = self.plant();
         let index = plant.valve_index(gateway, unit)?;
         Ok(plant.valves[index].flow_lpm)
     }
@@ -729,7 +726,7 @@ impl Simulator {
         unit: u8,
         strength: SupplyStrength,
     ) -> Result<()> {
-        let mut plant = self.state.lock().expect("simulated plant mutex poisoned");
+        let mut plant = self.plant();
         let index = plant.valve_index(gateway, unit)?;
         plant.valves[index].strength = Some(strength);
         Ok(())
@@ -737,23 +734,19 @@ impl Simulator {
 
     /// Interrupts the water supply upstream of a simulated valve without changing its feedback.
     pub fn cut_branch_supply(&self, gateway: &str, unit: u8) -> Result<()> {
-        let mut plant = self.state.lock().expect("simulated plant mutex poisoned");
+        let mut plant = self.plant();
         let index = plant.valve_index(gateway, unit)?;
         plant.valves[index].supply_available = false;
         Ok(())
     }
 
     pub fn restart_valve_on_reversals(&self, gateway: &str, unit: u8, reversals: u8) -> Result<()> {
-        self.state
-            .lock()
-            .expect("simulated plant mutex poisoned")
+        self.plant()
             .change_valve(gateway, unit, |valve| valve.restart_on_reversals(reversals))
     }
 
     pub fn use_wet_valve_restarts(&self, gateway: &str, unit: u8, seed: u64) -> Result<()> {
-        self.state
-            .lock()
-            .expect("simulated plant mutex poisoned")
+        self.plant()
             .change_valve(gateway, unit, |valve| valve.use_wet_restarts(seed))
     }
 
@@ -763,30 +756,22 @@ impl Simulator {
         unit: u8,
         profile: BenchFeedback,
     ) -> Result<()> {
-        self.state
-            .lock()
-            .expect("simulated plant mutex poisoned")
+        self.plant()
             .change_valve(gateway, unit, |valve| valve.use_bench_feedback(profile))
     }
 
     pub fn leave_valve_reads_unanswered(&self, gateway: &str, unit: u8, reads: u8) -> Result<()> {
-        self.state
-            .lock()
-            .expect("simulated plant mutex poisoned")
+        self.plant()
             .change_valve(gateway, unit, |valve| valve.leave_reads_unanswered(reads))
     }
 
     pub fn drop_out_flowmeter(&self, gateway: &str, unit: u8, seconds: f64) -> Result<()> {
-        self.state
-            .lock()
-            .expect("simulated plant mutex poisoned")
+        self.plant()
             .change_meter(gateway, unit, |meter| meter.drop_out(seconds))
     }
 
     pub fn use_calibration_meter_readout(&self, gateway: &str, unit: u8) -> Result<()> {
-        self.state
-            .lock()
-            .expect("simulated plant mutex poisoned")
+        self.plant()
             .change_meter(gateway, unit, K24Meter::use_calibration_readout)
     }
 
@@ -796,9 +781,7 @@ impl Simulator {
         unit: u8,
         reads: u8,
     ) -> Result<()> {
-        self.state
-            .lock()
-            .expect("simulated plant mutex poisoned")
+        self.plant()
             .change_meter(gateway, unit, |meter| meter.leave_reads_unanswered(reads))
     }
 }

@@ -22,9 +22,7 @@ Compare model changes against the
   simulated gateways, fitted to the traces: 0.69–1.41 s median sample
   intervals by topology, tails up to 4 s, and 11–18 failed reads per live
   run.
-- **Valve feedback and meter lag.** Copy the valve's landing error (−120 to
-  +72 counts), end offsets and mid-move feedback jumps of up to 270 counts,
-  and the K24's slower lag above 43 % and its catch-up steps
+- **Meter lag.** Copy the K24's slower lag above 43 % and its catch-up steps
   ([K24 notes](k24/README.md)).
 - **Regulation.** Once replay errors are small, tune the controller against
   the fitted simulator to meet the

@@ -102,6 +102,14 @@ impl Status {
     }
 }
 
+/// Landing and readback behavior measured on the two bench valves.
+#[derive(Clone, Copy, Debug)]
+pub enum BenchFeedback {
+    Valve70Dry,
+    Valve70Wet,
+    Valve71,
+}
+
 #[derive(Debug)]
 pub struct Valve {
     unit: u8,
@@ -126,6 +134,8 @@ pub struct Valve {
     /// Reads still to come that get no reply. Reading changes nothing else, so it counts them
     /// down through a `Cell`.
     unanswered_reads: Cell<u8>,
+    bench_feedback: Option<BenchFeedback>,
+    moving_reads: Cell<u8>,
 }
 
 impl Valve {
@@ -143,6 +153,8 @@ impl Valve {
             failing_reversals: 0,
             booting_seconds: None,
             unanswered_reads: Cell::new(0),
+            bench_feedback: None,
+            moving_reads: Cell::new(0),
         })
     }
 
@@ -160,6 +172,11 @@ impl Valve {
     /// restarts.
     pub fn leave_reads_unanswered(&mut self, reads: u8) {
         self.unanswered_reads.set(reads);
+    }
+
+    pub fn use_bench_feedback(&mut self, profile: BenchFeedback) {
+        self.bench_feedback = Some(profile);
+        self.moving_reads.set(0);
     }
 
     pub fn opening(&self) -> f64 {
@@ -185,7 +202,7 @@ impl Valve {
             return;
         }
         if error.signum() == self.heading {
-            self.goal = Some(target);
+            self.goal = Some(self.landing(target));
         } else {
             self.reversing_seconds = Some(REVERSAL_SECONDS);
         }
@@ -202,7 +219,7 @@ impl Valve {
                 self.reversing_seconds = None;
                 let target = f64::from(self.target.expect("a target write starts a reversal"));
                 if self.goal.is_some() || (target - self.position).abs() > f64::from(DEAD_BAND) {
-                    self.goal = Some(target);
+                    self.goal = Some(self.landing(target));
                 }
             }
         }
@@ -242,13 +259,65 @@ impl Valve {
         self.booting_seconds = Some(BOOT_SECONDS);
     }
 
+    fn landing(&self, target: f64) -> f64 {
+        let Some(profile) = self.bench_feedback else {
+            return target;
+        };
+        let travel = target - self.position;
+        let direction = travel.signum();
+        let at_end = target == 0.0 || target == f64::from(FULL_SCALE);
+        let offset = match profile {
+            _ if at_end && travel.abs() <= 200.0 => -direction * 20.0,
+            _ if at_end => 0.0,
+            BenchFeedback::Valve70Dry if travel > 0.0 => -70.0,
+            BenchFeedback::Valve70Dry => 40.0,
+            BenchFeedback::Valve70Wet if (0.0..=350.0).contains(&travel) => -12.0,
+            BenchFeedback::Valve70Wet if travel > 0.0 && self.position <= 100.0 => 16.0,
+            BenchFeedback::Valve70Wet => 0.0,
+            BenchFeedback::Valve71 if travel > 0.0 => 10.0,
+            BenchFeedback::Valve71 => -12.0,
+        };
+        if travel > 0.0 {
+            (target + offset).clamp(self.position, f64::from(FULL_SCALE))
+        } else {
+            (target + offset).clamp(0.0, self.position)
+        }
+    }
+
+    fn feedback(&self) -> i16 {
+        let counts = self.position.round() as i16;
+        if self.bench_feedback.is_none() {
+            return counts;
+        }
+        if self.velocity == 0.0 {
+            self.moving_reads.set(0);
+            return match counts {
+                0 => -12,
+                value if value == FULL_SCALE as i16 => value + 24,
+                _ => counts,
+            };
+        }
+        if matches!(
+            self.bench_feedback,
+            Some(BenchFeedback::Valve70Dry | BenchFeedback::Valve70Wet)
+        ) {
+            // A transient readback jump does not move the actuator or change its target.
+            let reads = (self.moving_reads.get() + 1) % 8;
+            self.moving_reads.set(reads);
+            if reads == 0 {
+                return (counts - self.velocity.signum() as i16 * 270).clamp(0, FULL_SCALE as i16);
+            }
+        }
+        counts
+    }
+
     fn register(&self, address: u16) -> Result<u16, Exception> {
         match address {
             ADDRESS => Ok(u16::from(self.unit)),
             POSITION_SETTING => Ok(self.target.unwrap_or(UNSET_TARGET)),
             ERROR_STATUS => Ok(u16::from(self.stalled)),
             POSITION_FEEDBACK if self.booting_seconds.is_some() => Ok(0),
-            POSITION_FEEDBACK => Ok(self.position.round() as i16 as u16),
+            POSITION_FEEDBACK => Ok(self.feedback() as u16),
             COMMUNICATION_LOSS_DELAY | COMMUNICATION_LOSS_ACTION => Ok(0),
             _ => Err(Exception::IllegalDataAddress),
         }
@@ -339,6 +408,28 @@ mod tests {
 
     fn feedback(valve: &Valve) -> u16 {
         valve.read_holding(POSITION_FEEDBACK, 1).unwrap()[0]
+    }
+
+    #[test]
+    fn bench_feedback_jumps_without_moving_the_valve_and_updates_landing() {
+        let mut valve = Valve::new(70).unwrap();
+        valve.use_bench_feedback(BenchFeedback::Valve70Dry);
+        assert_eq!(feedback(&valve) as i16, -12);
+        valve.write_registers(POSITION_SETTING, &[5000]).unwrap();
+        valve.step(1.0);
+        let opening = valve.opening();
+        let steady_read = feedback(&valve);
+        for _ in 0..6 {
+            assert_eq!(feedback(&valve), steady_read);
+        }
+        assert_eq!(feedback(&valve), steady_read - 270);
+        assert_eq!(feedback(&valve), steady_read);
+        assert_eq!(valve.opening(), opening);
+        valve.step(8.0);
+        assert_eq!(feedback(&valve), 4930);
+        valve.write_registers(POSITION_SETTING, &[2500]).unwrap();
+        valve.step(8.0);
+        assert_eq!(feedback(&valve), 2540);
     }
 
     #[test]

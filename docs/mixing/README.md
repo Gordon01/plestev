@@ -252,6 +252,19 @@ pipe at room temperature and does not reconstruct that history. Grid's
 small regression and the remaining `fronts` error are not hidden by changing
 the probe fit. The live traces still lack measured inlet histories.
 
+#### Valve landing and feedback
+
+The bench-valve replay adds separate hot and cold readback error at the
+recorded valve reply times. Wet landing offsets replace the larger dry
+offsets for valve 70; signed end offsets and a representative one-read
+motion jump are modeled separately from the reported target. For example,
+the stationary hot valve in hold 3 improved from about 17 to 8 counts RMS,
+and valve 71 in hold 2 improved from 29 to 24 counts. Live-trace changes
+were mixed: live 1's cold readback is still about 1,580 counts RMS, and
+live 2's probe RMS rose from about 2.64 to 2.89 °C. The replay does not
+reconstruct which writes lost their target or the exact timing of feedback
+jumps, so the profiles are opt-in and are not a claim of overall fit.
+
 ## Meterless mixing experiment
 
 This simulation test uses the configured valve curves to estimate flow and

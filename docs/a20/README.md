@@ -248,6 +248,14 @@ restarted, lost its target or left a read unanswered.
   moves, a reading sometimes jumps back by up to about 270 counts and the
   next one is back on course. 17 of the 26 moves showed one.
 
+The opt-in simulator has separate dry and wet valve 70 landing profiles.
+The dry profile uses representative opening/closing offsets (−70/+40 counts)
+within the observed −120 to +72 range. Wet mixing holds landed nearer their
+targets, so the wet profile uses smaller offsets. Both represent occasional
+backward feedback jumps, without changing the actuator position for that
+reading. Valve 71 uses its own smaller directional offsets. These approximations
+are not a model of every landing or the exact timing of a feedback jump.
+
 A dry `calibrate` rehearsal with the hot
 branch's limits from [config.toml](../../config.toml) passed preflight and settled at 5–20 %,
 including 14.25 % for 15 %. It then stopped at the 20 % proof point for lack of

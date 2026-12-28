@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use plestev_devices::{
     Device, Exception,
-    a20::Valve,
+    a20::{BenchFeedback, Valve},
     curve::ValveFlowModel,
     k24::K24Meter,
     sbwr::{self, SbwrProbe},
@@ -703,6 +703,18 @@ impl Simulator {
             .lock()
             .expect("simulated plant mutex poisoned")
             .change_valve(gateway, unit, |valve| valve.restart_on_reversals(reversals))
+    }
+
+    pub fn use_bench_valve_feedback(
+        &self,
+        gateway: &str,
+        unit: u8,
+        profile: BenchFeedback,
+    ) -> Result<()> {
+        self.state
+            .lock()
+            .expect("simulated plant mutex poisoned")
+            .change_valve(gateway, unit, |valve| valve.use_bench_feedback(profile))
     }
 
     pub fn leave_valve_reads_unanswered(&self, gateway: &str, unit: u8, reads: u8) -> Result<()> {

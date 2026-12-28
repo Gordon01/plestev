@@ -43,6 +43,7 @@ enum Side {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Event {
     Target(Side, u16),
+    Feedback(Side, i16),
     Volume(Side, f64),
     Temperature(f64),
 }
@@ -60,6 +61,10 @@ struct Row {
     event: String,
     detail: String,
     outlet: Option<String>,
+    hot_valve_s: Option<f64>,
+    hot_feedback: Option<i16>,
+    cold_valve_s: Option<f64>,
+    cold_feedback: Option<i16>,
     hot_meter_s: Option<f64>,
     hot_measured_l: Option<f64>,
     cold_meter_s: Option<f64>,
@@ -101,6 +106,16 @@ impl Timeline {
         }
         match row.event.as_str() {
             "" => {
+                for (side, at, feedback) in [
+                    (Side::Hot, row.hot_valve_s, row.hot_feedback),
+                    (Side::Cold, row.cold_valve_s, row.cold_feedback),
+                ] {
+                    if let Some(feedback) = feedback {
+                        let at =
+                            at.with_context(|| format!("missing {side:?} valve reply time"))?;
+                        self.push(at, line, Event::Feedback(side, feedback))?;
+                    }
+                }
                 for (side, at, volume) in [
                     (Side::Hot, row.hot_meter_s, row.hot_measured_l),
                     (Side::Cold, row.cold_meter_s, row.cold_measured_l),
@@ -304,10 +319,11 @@ fn fitted_cold_supply(run: &str) -> Result<Option<SupplyStrength>> {
     }))
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Scenario {
     cold_strength: Option<SupplyStrength>,
     inlet_temperatures: Option<[f64; 2]>,
+    bench_feedback: bool,
 }
 
 impl Scenario {
@@ -322,6 +338,7 @@ impl Scenario {
         Ok(Self {
             cold_strength: fitted_cold_supply(run)?,
             inlet_temperatures,
+            bench_feedback: false,
         })
     }
 }
@@ -330,7 +347,7 @@ async fn replay(
     config: &ServiceConfig,
     events: &[TimedEvent],
     scenario: Scenario,
-) -> Result<[ErrorStats; 3]> {
+) -> Result<[ErrorStats; 5]> {
     const PLANT_TICK: Duration = Duration::from_millis(50);
 
     let installation = Installation::open(config.clone(), Mode::Simulate).await?;
@@ -352,18 +369,30 @@ async fn replay(
     if let Some([hot_c, cold_c]) = scenario.inlet_temperatures {
         simulator.set_warming_supply(hot_c, cold_c)?;
     }
-    if let Some(strength) = scenario.cold_strength {
+    let valves = [hot, cold].map(|id| {
         let branch = config
             .branches
             .iter()
-            .find(|branch| &branch.id == cold)
-            .context("missing shower cold branch")?;
-        let valve = config
+            .find(|branch| &branch.id == id)
+            .with_context(|| format!("missing shower branch {id}"))?;
+        config
             .valves
             .iter()
             .find(|valve| valve.id == branch.valve)
-            .context("missing shower cold valve")?;
-        simulator.set_supply_strength(&valve.gateway, valve.unit, strength)?;
+            .with_context(|| format!("missing valve on {id}"))
+    });
+    let [hot_valve, cold_valve] = valves;
+    let cold_valve = cold_valve?;
+    if let Some(strength) = scenario.cold_strength {
+        simulator.set_supply_strength(&cold_valve.gateway, cold_valve.unit, strength)?;
+    }
+    if scenario.bench_feedback {
+        for (valve, profile) in [
+            (hot_valve?, a20::BenchFeedback::Valve70Wet),
+            (cold_valve, a20::BenchFeedback::Valve71),
+        ] {
+            simulator.use_bench_valve_feedback(&valve.gateway, valve.unit, profile)?;
+        }
     }
     let branches = [
         BranchHandle::new(&installation, hot)?,
@@ -372,6 +401,7 @@ async fn replay(
     let probe = config.locate_probe(probe)?;
     let probe_bus = installation.bus_index(&probe.endpoint)?;
     let mut flows = [FlowError::default(), FlowError::default()];
+    let mut feedback = [ErrorStats::default(), ErrorStats::default()];
     let mut temperature = ErrorStats::default();
     let started = Instant::now();
     for &TimedEvent { at, line, event } in events {
@@ -389,6 +419,14 @@ async fn replay(
                         .valve()
                         .set_target(&installation, target)
                         .await
+                }
+                Event::Feedback(side, recorded) => {
+                    let simulated = branches[side as usize]
+                        .valve()
+                        .read_valve(&installation)
+                        .await?
+                        .feedback;
+                    feedback[side as usize].add(f64::from(recorded), f64::from(simulated))
                 }
                 Event::Volume(side, recorded) => {
                     let simulated = branches[side as usize]
@@ -414,7 +452,14 @@ async fn replay(
         .with_context(|| format!("replay CSV line {line} at {:.3} s", at.as_secs_f64()))?;
     }
     let [hot, cold] = flows;
-    Ok([hot.stats, cold.stats, temperature])
+    let [hot_feedback, cold_feedback] = feedback;
+    Ok([
+        hot.stats,
+        cold.stats,
+        temperature,
+        hot_feedback,
+        cold_feedback,
+    ])
 }
 
 #[tokio::test]
@@ -433,16 +478,30 @@ async fn recorded_shower_baseline() -> Result<()> {
         report(run, baseline)?;
         let scenario = Scenario::fitted(run)?;
         if scenario.cold_strength.is_some() || scenario.inlet_temperatures.is_some() {
-            let fitted = replay(&config, &events, scenario)
+            let fitted = replay(&config, &events, scenario.clone())
                 .await
                 .with_context(|| format!("replay {run} with fitted supply"))?;
             report(&format!("{run} (fitted supply)"), fitted)?;
         }
+        let fitted = replay(
+            &config,
+            &events,
+            Scenario {
+                bench_feedback: true,
+                ..scenario
+            },
+        )
+        .await
+        .with_context(|| format!("replay {run} with bench valve feedback"))?;
+        report(&format!("{run} (bench valves)"), fitted)?;
     }
     Ok(())
 }
 
-fn report(run: &str, [hot, cold, probe]: [ErrorStats; 3]) -> Result<()> {
+fn report(
+    run: &str,
+    [hot, cold, probe, hot_feedback, cold_feedback]: [ErrorStats; 5],
+) -> Result<()> {
     println!(
         "{run}: hot {:.2} L/min (n={}), cold {:.2} L/min (n={}), probe {:.2} C (n={})",
         hot.rms().with_context(|| format!("{run} hot flow"))?,
@@ -453,6 +512,17 @@ fn report(run: &str, [hot, cold, probe]: [ErrorStats; 3]) -> Result<()> {
             .rms()
             .with_context(|| format!("{run} probe temperature"))?,
         probe.count,
+    );
+    println!(
+        "{run}: hot feedback {:.1} counts (n={}), cold feedback {:.1} counts (n={})",
+        hot_feedback
+            .rms()
+            .with_context(|| format!("{run} hot feedback"))?,
+        hot_feedback.count,
+        cold_feedback
+            .rms()
+            .with_context(|| format!("{run} cold feedback"))?,
+        cold_feedback.count,
     );
     Ok(())
 }

@@ -147,7 +147,9 @@ and the calibration CSVs) found:
   up to 13.6 L/min combined. Hot at 24 % gave 2.65 L/min alone and
   2.57–2.62 L/min with cold at 22 %. Cold at 22 % gave 5.30 L/min alone and
   5.28–5.32 L/min with hot at 24 %. No combined flow above 13.6 L/min was
-  recorded.
+  recorded. The simulator models independent branches without a shared cap.
+  Independence above the measured range is an assumption, not a capacity
+  measurement. The service's configured flow limits are unchanged.
 - **Supply strength varies.** Near 25 %, valve 71 passed the same flow on
   24 and 25 December. On 26 December its upper curve was about 15 % higher:
   14.4 L/min at 58 % against 12.7 L/min, and 14.6 L/min at 63 % against

@@ -32,7 +32,6 @@ mod mixing;
 
 use mixing::MixedWater;
 
-const DEFAULT_CAPACITY_LPM: f64 = 16.0;
 const DEFAULT_HOT_C: f64 = 60.0;
 const DEFAULT_COLD_C: f64 = 12.0;
 const DEFAULT_PRESSURE_KPA: f64 = 300.0;
@@ -48,7 +47,6 @@ pub struct Installation {
     pub hot_temperature_c: f64,
     pub cold_temperature_c: f64,
     pub pressure_kpa: f64,
-    pub capacity_lpm: f64,
 }
 
 impl Default for Installation {
@@ -63,7 +61,6 @@ impl Default for Installation {
             hot_temperature_c: DEFAULT_HOT_C,
             cold_temperature_c: DEFAULT_COLD_C,
             pressure_kpa: DEFAULT_PRESSURE_KPA,
-            capacity_lpm: DEFAULT_CAPACITY_LPM,
         }
     }
 }
@@ -162,7 +159,6 @@ struct Plant {
     hot_temperature_c: f64,
     cold_temperature_c: f64,
     pressure_kpa: f64,
-    capacity_lpm: f64,
     unix_time_s: f64,
     valve_speed: f64,
 }
@@ -171,9 +167,6 @@ impl Plant {
     fn new(installation: Installation, unix_time_s: f64) -> Result<Self> {
         if installation.gateways.is_empty() || installation.outlets.is_empty() {
             bail!("simulation requires at least one gateway and outlet");
-        }
-        if !installation.capacity_lpm.is_finite() || installation.capacity_lpm <= 0.0 {
-            bail!("simulator capacity must be finite and positive");
         }
         let mut gateway_indexes = HashMap::new();
         let mut gateways = installation
@@ -349,7 +342,6 @@ impl Plant {
             hot_temperature_c: installation.hot_temperature_c,
             cold_temperature_c: installation.cold_temperature_c,
             pressure_kpa: installation.pressure_kpa,
-            capacity_lpm: installation.capacity_lpm,
             unix_time_s,
             valve_speed: 1.0,
         })
@@ -380,8 +372,8 @@ impl Plant {
         let pressure_scale = (self.pressure_kpa / DEFAULT_PRESSURE_KPA)
             .clamp(0.0, 1.0)
             .sqrt();
-        let mut proposed = Vec::with_capacity(self.valves.len());
-        for valve in &mut self.valves {
+        let mut meter_flows = vec![0.0; self.meters.len()];
+        for (valve, &meter) in self.valves.iter_mut().zip(&self.valve_to_meter) {
             valve.device.step(travel);
             let position = valve.device.opening();
             if position > valve.last_position {
@@ -390,7 +382,7 @@ impl Plant {
                 valve.opening = false;
             }
             valve.last_position = position;
-            let flow = if valve.supply_available {
+            valve.flow_lpm = if valve.supply_available {
                 valve.flow_model.flow_at(position * 100.0, valve.opening)
                     * if valve.pressure_scaled {
                         pressure_scale
@@ -400,18 +392,7 @@ impl Plant {
             } else {
                 0.0
             };
-            proposed.push(flow);
-        }
-        let proposed_total: f64 = proposed.iter().sum();
-        let shared_scale = if proposed_total > self.capacity_lpm {
-            self.capacity_lpm / proposed_total
-        } else {
-            1.0
-        };
-        let mut meter_flows = vec![0.0; self.meters.len()];
-        for (index, (valve, flow)) in self.valves.iter_mut().zip(proposed).enumerate() {
-            valve.flow_lpm = flow * shared_scale;
-            if let Some(meter) = self.valve_to_meter[index] {
+            if let Some(meter) = meter {
                 meter_flows[meter] = valve.flow_lpm;
             }
         }
@@ -720,7 +701,7 @@ impl Drop for Simulator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plestev_devices::k24::INSTANTANEOUS_FLOW_RANGE;
+    use plestev_devices::{a20, k24::INSTANTANEOUS_FLOW_RANGE};
     use tokio_modbus::{client::tcp, prelude::*};
 
     fn installation() -> Installation {
@@ -752,6 +733,43 @@ mod tests {
                 branch: "shower".to_owned(),
             }],
             ..Installation::default()
+        }
+    }
+
+    #[test]
+    fn mixing_branches_do_not_limit_each_other_above_the_old_shared_capacity() {
+        let mut config = installation();
+        config.valves.push(ValveConfig {
+            unit: 71,
+            ..config.valves[0].clone()
+        });
+        config.branches.push(Branch {
+            id: "cold".to_owned(),
+            valve_gateway: "meter-bus".to_owned(),
+            valve_unit: 71,
+            meter_gateway: None,
+            meter_unit: None,
+        });
+        config.outlets = vec![Outlet::Mixing {
+            hot_branch: "shower".to_owned(),
+            cold_branch: "cold".to_owned(),
+            probe_gateway: "meter-bus".to_owned(),
+            probe_unit: 30,
+        }];
+        let mut plant = Plant::new(config, 0.0).unwrap();
+        for (targets, flows) in [
+            ([a20::FULL_SCALE, 0], [10.0, 0.0]),
+            ([a20::FULL_SCALE, a20::FULL_SCALE], [10.0, 10.0]),
+            ([0, a20::FULL_SCALE], [0.0, 10.0]),
+        ] {
+            for (valve, target) in plant.valves.iter_mut().zip(targets) {
+                valve
+                    .device
+                    .write_registers(a20::POSITION_SETTING, &[target])
+                    .unwrap();
+            }
+            plant.step(15.0);
+            assert_eq!([plant.valves[0].flow_lpm, plant.valves[1].flow_lpm], flows);
         }
     }
 

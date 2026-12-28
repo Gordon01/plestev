@@ -26,10 +26,6 @@ Compare model changes against the
   that warms with use and cools at rest, and per-run supply temperatures,
   fitted to the `streams`, `fronts` and `grid` traces. This likely
   contributes to the live trial's overshoot.
-- **Shared capacity.** No coupling between branches was measured up to
-  13.6 L/min combined, so independent branches are right. The simulator's
-  16 L/min shared cap has no measurement behind it. Remove it, or keep it
-  documented as an assumption.
 - **Restarts under flow.** The simulator restarts a controller only at
   double reversals, on request. With water flowing, the bench restarted at
   18 of 31 reversing moves and 9 of 27 continuing moves, and valve 71 often

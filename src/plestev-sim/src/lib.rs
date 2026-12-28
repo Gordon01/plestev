@@ -1,9 +1,10 @@
 use std::{
     collections::HashMap,
-    future::{Ready, ready},
+    future::Future,
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     num::NonZeroU8,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -30,10 +31,13 @@ use tracing::{debug, warn};
 pub mod gateway;
 mod mixing;
 mod supply;
+mod timing;
 
 use mixing::MixedWater;
 use supply::HotInlet;
 pub use supply::SupplyStrength;
+use timing::GatewayTiming;
+pub use timing::{BenchBus, ReadLoss};
 
 const DEFAULT_HOT_C: f64 = 60.0;
 const DEFAULT_COLD_C: f64 = 12.0;
@@ -124,6 +128,7 @@ enum DeviceRef {
 struct GatewayState {
     id: String,
     devices: HashMap<u8, DeviceRef>,
+    timing: Option<GatewayTiming>,
 }
 
 struct ValveState {
@@ -188,6 +193,7 @@ impl Plant {
                 Ok(GatewayState {
                     id: gateway.id.clone(),
                     devices: HashMap::new(),
+                    timing: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -500,12 +506,34 @@ impl Service for ModbusService {
     type Request = SlaveRequest<'static>;
     type Response = Option<Response>;
     type Exception = ExceptionCode;
-    type Future = Ready<std::result::Result<Option<Response>, ExceptionCode>>;
+    type Future = Pin<Box<dyn Future<Output = Result<Option<Response>, ExceptionCode>> + Send>>;
 
     fn call(&self, request: Self::Request) -> Self::Future {
         let SlaveRequest { slave, request } = request;
-        let mut plant = self.0.lock().expect("simulated plant mutex poisoned");
-        ready(plant.serve(self.1, slave, request))
+        let read = matches!(
+            request,
+            Request::ReadHoldingRegisters(..) | Request::ReadInputRegisters(..)
+        );
+        let (response, delay) = {
+            let mut plant = self.0.lock().expect("simulated plant mutex poisoned");
+            let response = plant.serve(self.1, slave, request);
+            match (&mut plant.gateways[self.1].timing, response) {
+                (Some(timing), response @ Ok(Some(_))) => {
+                    if read && timing.loses_read(slave) {
+                        (Ok(None), Duration::ZERO)
+                    } else {
+                        (response, timing.delay())
+                    }
+                }
+                (_, response) => (response, Duration::ZERO),
+            }
+        };
+        Box::pin(async move {
+            if !delay.is_zero() {
+                time::sleep(delay).await;
+            }
+            response
+        })
     }
 }
 
@@ -626,6 +654,23 @@ impl Simulator {
 
     pub fn addresses(&self) -> &HashMap<String, SocketAddr> {
         &self.addresses
+    }
+
+    pub fn use_bench_bus(
+        &self,
+        gateway: &str,
+        bus: BenchBus,
+        loss: Option<ReadLoss>,
+        seed: u64,
+    ) -> Result<()> {
+        let mut plant = self.state.lock().expect("simulated plant mutex poisoned");
+        let gateway = plant
+            .gateways
+            .iter_mut()
+            .find(|item| item.id == gateway)
+            .with_context(|| format!("the simulator has no gateway {gateway}"))?;
+        gateway.timing = Some(GatewayTiming::new(bus, loss, seed));
+        Ok(())
     }
 
     /// Changes the simulated hot inlet without changing the controller's configured estimate.

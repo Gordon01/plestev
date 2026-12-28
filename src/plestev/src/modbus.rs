@@ -958,7 +958,37 @@ mod tests {
     };
 
     use super::*;
-    use plestev_sim::Simulator;
+    use plestev_sim::{BenchBus, ReadLoss, Simulator};
+
+    #[tokio::test]
+    async fn seeded_gateway_loss_times_out_and_next_read_reconnects() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
+        let config = ServiceConfig::load(&path).unwrap();
+        let simulator = Simulator::start(config.simulated_installation().unwrap())
+            .await
+            .unwrap();
+        simulator
+            .use_bench_bus(
+                "waveshare",
+                BenchBus::SplitValves,
+                Some(ReadLoss::Independent(std::num::NonZeroU32::MIN)),
+                42,
+            )
+            .unwrap();
+        let mut bus = Bus::new_simulated(simulator.address("waveshare").unwrap(), IO_TIMEOUT);
+
+        bus.set_valve_target(70, 2400).await.unwrap();
+        let error = bus.read_valve(70).await.unwrap_err();
+        assert_eq!(error.downcast_ref::<NoReply>().unwrap().unit, 70);
+        assert!(bus.context.is_none());
+
+        simulator
+            .use_bench_bus("waveshare", BenchBus::SplitValves, None, 42)
+            .unwrap();
+        let requested_at = Instant::now();
+        assert_eq!(bus.read_valve(70).await.unwrap().target, 2400);
+        assert!(requested_at.elapsed() >= Duration::from_millis(200));
+    }
 
     #[tokio::test]
     async fn another_unit_waits_after_a_multiple_register_write() {

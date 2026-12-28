@@ -452,6 +452,7 @@ name = "plestev-sim"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "fastrand",
  "plestev-devices",
  "tokio",
  "tokio-modbus",

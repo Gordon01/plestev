@@ -164,7 +164,7 @@ and the calibration CSVs) found:
   between samples (maximum 2.66 s). With the meters moved to the DR134, it
   fell to 0.70 s (maximum 2.05 s) without failed reads. The service's live
   traces gave 0.69–0.92 s, with tails up to 4.02 s and 11–18 failed reads
-  per run. The simulator samples every 0.50 s and never loses a reply.
+  per run. Ordinary simulation does not inject transport delays or losses.
 
 ### Simulator replay baseline
 
@@ -289,6 +289,34 @@ Volume-derived RMS was unchanged at reporting precision. The slower
 response worsened all three strong-supply hold replays, including the
 held-out third run. Keep it as a calibration stress profile, not a
 replacement for the nominal readout.
+
+#### Gateway timing
+
+The opt-in gateway profiles delay successful replies and can leave reads
+unanswered. Delays approximate end-to-end cadence, not measured packet
+latency. The shared-bus profile gives a median near 1.41 s for a scan with
+two valve reads, four meter reads and one probe read. On split buses the
+two valve reads run independently of the meter and probe reads.
+
+An offline scan budget across 32 seeds (one-second request timeout and
+the service's 0.25/0.50/1 s backoff) gives:
+
+| Live run | Recorded median / max (s) | Modeled median / typical max (s) | Failed samples, recorded / modeled mean |
+| --- | ---: | ---: | ---: |
+| Live 1 | 0.919 / 2.747 | 0.853 / 3.073 | 18 / 18.5 |
+| Live 2 | 0.694 / 4.022 | 0.707 / 3.911 | 11 / 10.5 |
+
+For Live 1 the budget reads the probe every scan and drops about one in
+1500 answered valve reads and one in 465 sensor reads. For Live 2 it uses
+the current service's every-third-scan probe read and drops about one in
+205 valve reads (sometimes also the next read of that unit) and one in
+800 sensor reads. The historical Live 2 trace read the probe every time;
+the comparison matches the observed aggregate cadence, not its scheduling.
+Two consecutive valve 71 timeouts contributed to its longest gaps. A
+single seed can exceed the recorded maximum. Target loss and bus loss are
+independent: the A20 profile can forget a target without silencing replies,
+and replies already suppressed by a device are not counted as bus losses.
+The fixed recorded-time plant replay does not enable these profiles.
 
 ## Meterless mixing experiment
 

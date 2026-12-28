@@ -6,14 +6,10 @@ matters and what it is waiting for.
 The calibration bench was dismantled after 26 December 2026. Until there is
 new hardware, the simulator is the only plant, and the traces it can be fitted
 to are the local CSVs listed in the [trace review](mixing/README.md#trace-review).
+Those CSVs are git-ignored and remain on the working machine.
 
 ## Simulator from recorded traces
 
-- **Keep the traces.** Every bench and live CSV is git-ignored and exists
-  only in one working tree: `docs/mixing/runs/`, `docs/a20/calibrations/`
-  and `target/shower-live-20261225-230249.csv`. Archive them somewhere
-  durable, such as a release asset or a separate data repository, before
-  fitting anything to them.
 - **Trace replay test.** Replay each recorded run's targets, or the live
   traces' commands, through the simulator and compare branch flows from
   measured volume and probe temperature with the recording. Report RMS

@@ -13,8 +13,12 @@ Those CSVs are git-ignored and remain on the working machine.
 Compare model changes against the
 [simulator replay baseline](mixing/README.md#simulator-replay-baseline).
 
-- **Regulation.** Reduce the replay error at thermal fronts and valve
-  reversals before tuning against the fitted simulator. The
+- **Regulation.** Account for replay errors before tuning against the fitted
+  simulator. [Windowed replay](mixing/README.md#fronts-reversals-and-target-loss)
+  found that a uniform warm start worsens held-out traces, and that Live 1's
+  cold-flow error extends beyond observed target-loss and reversal windows.
+  Check those out-of-window intervals against the recorded command history
+  before changing the valve model. The
   [changing-supply acceptance targets](mixing/README.md#changing-supply-rehearsal-at-bench-cadence)
   are not met: modeled water reached 43.01 °C during the held-out ramp with
   wet restarts against a 40 °C limit, and the direction/dead-band prototype

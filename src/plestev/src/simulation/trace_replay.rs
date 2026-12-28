@@ -1,4 +1,4 @@
-use std::{fs::File, io::Read, path::Path, time::Duration};
+use std::{fs::File, io::Read, ops::RangeInclusive, path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use plestev_devices::a20;
@@ -43,7 +43,7 @@ enum Side {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Event {
     Target(Side, u16),
-    Feedback(Side, i16),
+    Feedback(Side, i16, Option<u16>),
     Meter(Side, f64, Option<f64>),
     Temperature(f64),
 }
@@ -63,8 +63,10 @@ struct Row {
     outlet: Option<String>,
     hot_valve_s: Option<f64>,
     hot_feedback: Option<i16>,
+    hot_target: Option<u16>,
     cold_valve_s: Option<f64>,
     cold_feedback: Option<i16>,
+    cold_target: Option<u16>,
     hot_meter_s: Option<f64>,
     hot_measured_l: Option<f64>,
     hot_flow_lpm: Option<f64>,
@@ -108,14 +110,19 @@ impl Timeline {
         }
         match row.event.as_str() {
             "" => {
-                for (side, at, feedback) in [
-                    (Side::Hot, row.hot_valve_s, row.hot_feedback),
-                    (Side::Cold, row.cold_valve_s, row.cold_feedback),
+                for (side, at, feedback, target) in [
+                    (Side::Hot, row.hot_valve_s, row.hot_feedback, row.hot_target),
+                    (
+                        Side::Cold,
+                        row.cold_valve_s,
+                        row.cold_feedback,
+                        row.cold_target,
+                    ),
                 ] {
                     if let Some(feedback) = feedback {
                         let at =
                             at.with_context(|| format!("missing {side:?} valve reply time"))?;
-                        self.push(at, line, Event::Feedback(side, feedback))?;
+                        self.push(at, line, Event::Feedback(side, feedback, target))?;
                     }
                 }
                 for (side, at, volume, display) in [
@@ -297,7 +304,12 @@ struct FlowError {
 }
 
 impl FlowError {
-    fn observe(&mut self, at: Duration, recorded: f64, simulated: f64) -> Result<()> {
+    fn interval(
+        &mut self,
+        at: Duration,
+        recorded: f64,
+        simulated: f64,
+    ) -> Result<Option<(f64, f64)>> {
         if let Some((before, prior_recorded, prior_simulated)) =
             self.previous.replace((at, recorded, simulated))
         {
@@ -306,11 +318,10 @@ impl FlowError {
             let simulated = simulated - prior_simulated;
             if recorded >= 0.0 && simulated >= 0.0 {
                 let per_minute = 60.0 / (at - before).as_secs_f64();
-                self.stats
-                    .add(recorded * per_minute, simulated * per_minute)?;
+                return Ok(Some((recorded * per_minute, simulated * per_minute)));
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -362,11 +373,98 @@ struct ReplayErrors {
     feedback: [ErrorStats; 2],
     display: [ErrorStats; 2],
     temperature: ErrorStats,
+    windows: [WindowErrors; 3],
+}
+
+#[derive(Default)]
+struct WindowErrors {
+    flows: [ErrorStats; 2],
+    feedback: [ErrorStats; 2],
+    temperature: ErrorStats,
+}
+
+#[derive(Default)]
+struct Windows {
+    fronts: Vec<RangeInclusive<Duration>>,
+    reversals: Vec<RangeInclusive<Duration>>,
+    target_losses: Vec<RangeInclusive<Duration>>,
+}
+
+impl Windows {
+    const LABELS: [&str; 3] = ["front", "reversal", "observed target loss"];
+
+    fn from_events(events: &[TimedEvent]) -> Self {
+        let mut windows = Self::default();
+        let mut targets = [0; 2];
+        let mut directions = [0; 2];
+        let mut last_set = [None; 2];
+        let mut lost_target = [None; 2];
+        for &TimedEvent { at, event, .. } in events {
+            match event {
+                Event::Target(side, target) => {
+                    let i = side as usize;
+                    if let Some((before, _)) = lost_target[i].take() {
+                        windows.target_losses.push(before..=at);
+                    }
+                    let direction = (i32::from(target) - i32::from(targets[i])).signum();
+                    if direction != 0 {
+                        windows
+                            .fronts
+                            .push(at..=at.saturating_add(Duration::from_secs(22)));
+                        if directions[i] == -direction {
+                            windows
+                                .reversals
+                                .push(at..=at.saturating_add(Duration::from_secs(5)));
+                        }
+                        directions[i] = direction;
+                        targets[i] = target;
+                    }
+                }
+                Event::Feedback(side, _, Some(a20::UNSET_TARGET)) => {
+                    let i = side as usize;
+                    if let Some(before) = last_set[i].take() {
+                        lost_target[i] = Some((before, at));
+                    } else if let Some((_, last_unset)) = &mut lost_target[i] {
+                        *last_unset = at;
+                    }
+                }
+                Event::Feedback(side, _, Some(_)) => {
+                    let i = side as usize;
+                    if let Some((before, _)) = lost_target[i].take() {
+                        windows.target_losses.push(before..=at);
+                    }
+                    last_set[i] = Some(at);
+                }
+                _ => {}
+            }
+        }
+        windows.target_losses.extend(
+            lost_target
+                .into_iter()
+                .flatten()
+                .map(|(start, end)| start..=end),
+        );
+        windows
+    }
+
+    fn at<'a>(
+        &self,
+        at: Duration,
+        stats: &'a mut [WindowErrors; 3],
+    ) -> impl Iterator<Item = &'a mut WindowErrors> {
+        let included = [&self.fronts, &self.reversals, &self.target_losses]
+            .map(|ranges| ranges.iter().any(|range| range.contains(&at)));
+        stats
+            .iter_mut()
+            .zip(included)
+            .filter_map(|(stats, included)| included.then_some(stats))
+    }
 }
 
 async fn replay(
     config: &ServiceConfig,
     events: &[TimedEvent],
+    windows: &Windows,
     scenario: Scenario,
 ) -> Result<ReplayErrors> {
     const PLANT_TICK: Duration = Duration::from_millis(50);
@@ -452,13 +550,17 @@ async fn replay(
                         .set_target(&installation, target)
                         .await
                 }
-                Event::Feedback(side, recorded) => {
+                Event::Feedback(side, recorded, _) => {
                     let simulated = branches[side as usize]
                         .valve()
                         .read_valve(&installation)
                         .await?
                         .feedback;
-                    errors.feedback[side as usize].add(f64::from(recorded), f64::from(simulated))
+                    let (recorded, simulated) = (f64::from(recorded), f64::from(simulated));
+                    for window in windows.at(at, &mut errors.windows) {
+                        window.feedback[side as usize].add(recorded, simulated)?;
+                    }
+                    errors.feedback[side as usize].add(recorded, simulated)
                 }
                 Event::Meter(side, recorded, display) => {
                     let simulated = branches[side as usize]
@@ -467,7 +569,15 @@ async fn replay(
                         .read_meter(&installation)
                         .await?
                         .0;
-                    errors.flows[side as usize].observe(at, recorded, simulated.measured_liters)?;
+                    let flow = &mut errors.flows[side as usize];
+                    if let Some((recorded, simulated)) =
+                        flow.interval(at, recorded, simulated.measured_liters)?
+                    {
+                        flow.stats.add(recorded, simulated)?;
+                        for window in windows.at(at, &mut errors.windows) {
+                            window.flows[side as usize].add(recorded, simulated)?;
+                        }
+                    }
                     if let Some(display) = display {
                         errors.display[side as usize].add(display, simulated.flow_lpm)?;
                     }
@@ -479,6 +589,9 @@ async fn replay(
                         .await?
                         .read_probe_temperature(probe.unit)
                         .await?;
+                    for window in windows.at(at, &mut errors.windows) {
+                        window.temperature.add(recorded, simulated)?;
+                    }
                     errors.temperature.add(recorded, simulated)
                 }
             }
@@ -499,13 +612,14 @@ async fn recorded_shower_baseline() -> Result<()> {
         let input = File::open(&path).with_context(|| format!("open trace {}", path.display()))?;
         let events =
             Timeline::read(input).with_context(|| format!("parse trace {}", path.display()))?;
-        let baseline = replay(&config, &events, Scenario::default())
+        let windows = Windows::from_events(&events);
+        let baseline = replay(&config, &events, &windows, Scenario::default())
             .await
             .with_context(|| format!("replay {run}"))?;
         report(run, baseline)?;
         let scenario = Scenario::fitted(run)?;
         if scenario.cold_strength.is_some() || scenario.inlet_temperatures.is_some() {
-            let fitted = replay(&config, &events, scenario.clone())
+            let fitted = replay(&config, &events, &windows, scenario.clone())
                 .await
                 .with_context(|| format!("replay {run} with fitted supply"))?;
             report(&format!("{run} (fitted supply)"), fitted)?;
@@ -514,13 +628,14 @@ async fn recorded_shower_baseline() -> Result<()> {
             bench_valves: true,
             ..scenario
         };
-        let fitted = replay(&config, &events, bench_valves.clone())
+        let fitted = replay(&config, &events, &windows, bench_valves.clone())
             .await
             .with_context(|| format!("replay {run} with bench valves"))?;
         report(&format!("{run} (bench valves)"), fitted)?;
         let calibration = replay(
             &config,
             &events,
+            &windows,
             Scenario {
                 calibration_readout: true,
                 ..bench_valves
@@ -571,6 +686,25 @@ fn report(run: &str, errors: ReplayErrors) -> Result<()> {
             .with_context(|| format!("{run} cold feedback"))?,
         cold_feedback.count,
     );
+    for (label, stats) in Windows::LABELS.into_iter().zip(errors.windows) {
+        let formatted = |stats: ErrorStats| {
+            if stats.count == 0 {
+                "no samples".to_owned()
+            } else {
+                format!(
+                    "{:.2} (n={})",
+                    (stats.squared / f64::from(stats.count)).sqrt(),
+                    stats.count
+                )
+            }
+        };
+        let [hot_flow, cold_flow] = stats.flows.map(formatted);
+        let [hot_feedback, cold_feedback] = stats.feedback.map(formatted);
+        println!(
+            "{run}, {label}: probe {} C, flow hot {hot_flow}/cold {cold_flow} L/min, feedback hot {hot_feedback}/cold {cold_feedback} counts",
+            formatted(stats.temperature)
+        );
+    }
     Ok(())
 }
 
@@ -631,6 +765,34 @@ fn live_replay_uses_the_acknowledged_channels_not_setpoints() -> Result<()> {
 }
 
 #[test]
+fn windows_distinguish_reversals_and_observed_target_loss_from_resends() {
+    use Side::Hot;
+
+    let events: Vec<_> = [
+        (0, Event::Feedback(Hot, 0, Some(a20::UNSET_TARGET))),
+        (1, Event::Target(Hot, 2400)),
+        (3, Event::Feedback(Hot, 2000, Some(2400))),
+        (4, Event::Target(Hot, 2400)),
+        (8, Event::Target(Hot, 1200)),
+        (9, Event::Feedback(Hot, 2100, Some(a20::UNSET_TARGET))),
+        (10, Event::Feedback(Hot, 0, Some(a20::UNSET_TARGET))),
+        (11, Event::Target(Hot, 1200)),
+    ]
+    .into_iter()
+    .map(|(seconds, event)| TimedEvent {
+        at: Duration::from_secs(seconds),
+        line: 0,
+        event,
+    })
+    .collect();
+    let windows = Windows::from_events(&events);
+    let range = |start, end| Duration::from_secs(start)..=Duration::from_secs(end);
+    assert_eq!(windows.fronts, [range(1, 23), range(8, 30)]);
+    assert_eq!(windows.reversals, [range(8, 13)]);
+    assert_eq!(windows.target_losses, [range(3, 11)]);
+}
+
+#[test]
 fn flow_rms_uses_reply_intervals_and_does_not_bridge_a_reset() -> Result<()> {
     let mut flow = FlowError::default();
     for (at, recorded, simulated) in [
@@ -640,7 +802,11 @@ fn flow_rms_uses_reply_intervals_and_does_not_bridge_a_reset() -> Result<()> {
         (5, 0.0, 5.0),
         (7, 1.0, 6.0),
     ] {
-        flow.observe(Duration::from_secs(at), recorded, simulated)?;
+        if let Some((recorded, simulated)) =
+            flow.interval(Duration::from_secs(at), recorded, simulated)?
+        {
+            flow.stats.add(recorded, simulated)?;
+        }
     }
     assert_eq!(flow.stats.count, 3);
     assert!((flow.stats.rms()? - 600.0_f64.sqrt()).abs() < 1e-9);

@@ -207,6 +207,35 @@ and does not fit the supplies per run.
 These are comparison metrics for future simulator changes, not pass
 thresholds or evidence of live control safety.
 
+#### Fronts, reversals and target loss
+
+The replay also scores three sets of windows: 22 s after a changed
+command (two probe time constants), 5 s after a command reverses a
+branch's direction, and from the last set-target read to the next
+replayed write or set-target read when a valve reports `0x8000` in between.
+If recovery is not observed, the last unset read ends the window. A
+resend alone does not mark a restart. Windows can overlap but count each
+observation only once per set, using the ending meter reply for flow.
+
+In a one-off sensitivity check, the same uniform initial pipe and probe
+temperature was applied to each run. No observation initialized the
+model, and the same samples were scored in every case:
+
+| Run | Whole-run probe RMS at 22.9 / 30 / 40 °C start | Front-window probe RMS at 22.9 / 30 / 40 °C start |
+| --- | ---: | ---: |
+| Fronts | 4.81 / 1.83 / 4.01 °C | 2.99 / 2.27 / 2.63 °C |
+| Live 1 | 4.35 / 3.89 / 3.64 °C | 2.73 / 1.79 / 1.13 °C |
+| Dynamics (held out) | 0.63 / 1.28 / 2.53 °C | 0.61 / 1.69 / 3.56 °C |
+| Live 2 (held out) | 2.64 / 3.90 / 7.42 °C | 2.95 / 3.31 / 4.30 °C |
+
+Warm starts explain part of the temperature error, but no uniform warm
+start was retained: it worsened both held-out traces. In Live 1, cold
+flow RMS was 0.70 L/min around reversals and 0.98 L/min around observed
+target losses, versus 2.73 L/min across the full run. The largest errors
+therefore are not confined to those windows. Target readbacks and
+resends bound events but do not identify valve motion between replies.
+The diagnostics change neither the plant model nor controller behavior.
+
 #### Strong cold supply
 
 The replay also runs the three valve 71 holds with an explicit supply profile.

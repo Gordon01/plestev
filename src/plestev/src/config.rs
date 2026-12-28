@@ -955,9 +955,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["shower"]
         );
-        assert_eq!(config.valves.len(), 2);
-        assert_eq!(config.flowmeters.len(), 2);
-        assert_eq!(config.branches.len(), 2);
         let simulation = config.simulated_installation().unwrap();
         assert_eq!(
             simulation

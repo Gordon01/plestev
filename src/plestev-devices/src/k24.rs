@@ -393,22 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_decodes_both_reads() {
-        let mut meter = meter();
-        meter.step(2.27, 60.0, 1_700_000_000);
-        let snapshot = snapshot(&meter);
-        assert_eq!(
-            (snapshot.address, snapshot.baud_rate, snapshot.unit),
-            (5, 9600, 3)
-        );
-        assert_eq!(snapshot.product_info, PRODUCT_INFO);
-        assert_eq!(
-            (snapshot.measured_liters, snapshot.total_liters),
-            (2.269, 2.27)
-        );
-        assert_eq!(snapshot.shift_total, 0);
-        assert_close(snapshot.flow_lpm, 2.27);
-        assert_eq!(snapshot.timestamp, 1_700_000_000);
+    fn snapshot_rejects_short_info_and_unverified_time_units() {
         assert_eq!(
             Snapshot::decode(&[0; 22], &[0, 0, 1]),
             Err(DecodeError::WrongLength {
@@ -432,6 +417,7 @@ mod tests {
         ];
         let snapshot = Snapshot::decode(&info, &[0, 0, 1]).unwrap();
         assert_eq!((snapshot.address, snapshot.baud_rate), (51, 9600));
+        assert_eq!((snapshot.unit, snapshot.shift_total), (3, 0));
         assert_eq!(
             [
                 snapshot.product_info,

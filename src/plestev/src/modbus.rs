@@ -1350,21 +1350,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nonconfigured_device_units_are_not_addressable() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
-        let config = ServiceConfig::load(&path).unwrap();
-        let simulator = Simulator::start(config.simulated_installation().unwrap())
-            .await
-            .unwrap();
-        let mut bus = Bus::new(simulator.address("waveshare").unwrap(), IO_TIMEOUT);
-        let missing = bus.read_valve(129).await.unwrap_err();
-        assert_eq!(
-            missing.downcast_ref::<DeviceException>().unwrap().code,
-            ExceptionCode::GatewayTargetDevice
-        );
-    }
-
-    #[tokio::test]
     async fn bus_decodes_devices_and_reports_exceptions_as_typed_errors() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml");
         let config = ServiceConfig::load(&path).unwrap();

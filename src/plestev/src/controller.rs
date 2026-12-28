@@ -170,6 +170,49 @@ impl StopRequest {
     }
 }
 
+struct VolumeProgress {
+    liters: Option<f64>,
+    since: Instant,
+    expected_lpm: f64,
+}
+
+impl VolumeProgress {
+    fn new(now: Instant) -> Self {
+        Self {
+            liters: None,
+            since: now,
+            expected_lpm: 0.0,
+        }
+    }
+
+    fn reset(&mut self, liters: Option<f64>, now: Instant) {
+        self.liters = liters;
+        self.since = now;
+    }
+
+    fn observe_non_decreasing(&mut self, reading: Option<f64>, now: Instant) -> bool {
+        if let Some((current, previous)) = reading.zip(self.liters) {
+            if current < previous {
+                return false;
+            }
+            if current > previous {
+                self.reset(reading, now);
+            }
+        }
+        true
+    }
+
+    fn lost(&self, demand: u16, now: Instant, grace: Duration) -> bool {
+        let pulse_timeout = if self.expected_lpm > 0.0 {
+            2.0 * 60.0 * PULSE_LITERS / self.expected_lpm
+        } else {
+            0.0
+        };
+        demand >= MIN_COLD_FLOW_COMMAND
+            && now.duration_since(self.since) >= grace + Duration::from_secs_f64(pulse_timeout)
+    }
+}
+
 pub struct OutletController {
     config: OutletConfig,
     target_temperature_c: Option<f64>,
@@ -184,12 +227,8 @@ pub struct OutletController {
     shortfall_since: Option<Instant>,
     flow_shortfall_lpm: f64,
     cold_proof_start_liters: Option<f64>,
-    hot_progress_liters: Option<f64>,
-    hot_progress_since: Instant,
-    cold_progress_liters: Option<f64>,
-    cold_progress_since: Instant,
-    expected_hot_flow_lpm: f64,
-    expected_cold_flow_lpm: f64,
+    hot_progress: VolumeProgress,
+    cold_progress: VolumeProgress,
     stopped_flow_verified: bool,
     missed_samples: u8,
     last_slew_at: Instant,
@@ -218,12 +257,8 @@ impl OutletController {
             shortfall_since: None,
             flow_shortfall_lpm: 0.0,
             cold_proof_start_liters: None,
-            hot_progress_liters: None,
-            hot_progress_since: now,
-            cold_progress_liters: None,
-            cold_progress_since: now,
-            expected_hot_flow_lpm: 0.0,
-            expected_cold_flow_lpm: 0.0,
+            hot_progress: VolumeProgress::new(now),
+            cold_progress: VolumeProgress::new(now),
             stopped_flow_verified: false,
             missed_samples: 0,
             last_slew_at: now,
@@ -389,11 +424,9 @@ impl OutletController {
         self.last_slew_at = now;
         self.slew_remainder = [0.0; 3];
         self.demand = if mixer {
-            self.hot_progress_liters = reading.hot_measured_liters;
-            self.hot_progress_since = now;
+            self.hot_progress.reset(reading.hot_measured_liters, now);
             self.cold_proof_start_liters = reading.cold_measured_liters;
-            self.cold_progress_liters = reading.cold_measured_liters;
-            self.cold_progress_since = now;
+            self.cold_progress.reset(reading.cold_measured_liters, now);
             ValveDemand {
                 hot_per_mille: 0,
                 cold_per_mille: self.config.flow_models[1]
@@ -540,31 +573,20 @@ impl OutletController {
         };
         let supply = supply.unwrap_or_default();
 
-        if self.target_temperature_c.is_some()
-            && let Some(current) = reading.hot_measured_liters
-            && let Some(previous) = self.hot_progress_liters
-        {
-            if current < previous {
+        if self.target_temperature_c.is_some() {
+            if !self
+                .hot_progress
+                .observe_non_decreasing(reading.hot_measured_liters, now)
+            {
                 self.trip_on_meter(now, "hot flow meter volume decreased");
                 return;
             }
-            if current > previous {
-                self.hot_progress_liters = Some(current);
-                self.hot_progress_since = now;
-            }
-        }
-
-        if self.target_temperature_c.is_some()
-            && let Some(current) = reading.cold_measured_liters
-            && let Some(previous) = self.cold_progress_liters
-        {
-            if current < previous {
+            if !self
+                .cold_progress
+                .observe_non_decreasing(reading.cold_measured_liters, now)
+            {
                 self.trip_on_meter(now, "cold flow meter volume decreased");
                 return;
-            }
-            if current > previous {
-                self.cold_progress_liters = Some(current);
-                self.cold_progress_since = now;
             }
         }
 
@@ -581,8 +603,7 @@ impl OutletController {
             if proof_volume && reading.hot_flow_lpm <= MIN_STOPPED_FLOW_LPM {
                 self.state = OutletState::Regulating;
                 self.state_since = now;
-                self.hot_progress_liters = reading.hot_measured_liters;
-                self.hot_progress_since = now;
+                self.hot_progress.reset(reading.hot_measured_liters, now);
             } else if now.duration_since(self.state_since) >= COLD_PROOF_TIMEOUT {
                 self.trip_on_meter(now, "cold flow was not established");
             }
@@ -598,18 +619,16 @@ impl OutletController {
                     self.trip_on_meter(now, "cold flow meter reports stopped flow while mixing");
                     return;
                 }
-                let hot_lost_after =
-                    meter_lost_after(self.expected_hot_flow_lpm, HOT_METER_STARTUP_GRACE);
-                let cold_lost_after =
-                    meter_lost_after(self.expected_cold_flow_lpm, METER_PROGRESS_GRACE);
-                if self.demand.hot_per_mille >= MIN_COLD_FLOW_COMMAND
-                    && now.duration_since(self.hot_progress_since) >= hot_lost_after
+                if self
+                    .hot_progress
+                    .lost(self.demand.hot_per_mille, now, HOT_METER_STARTUP_GRACE)
                 {
                     self.trip_on_meter(now, "hot flow stopped increasing its measured volume");
                     return;
                 }
-                if self.demand.cold_per_mille >= MIN_COLD_FLOW_COMMAND
-                    && now.duration_since(self.cold_progress_since) >= cold_lost_after
+                if self
+                    .cold_progress
+                    .lost(self.demand.cold_per_mille, now, METER_PROGRESS_GRACE)
                 {
                     self.trip_on_meter(now, "cold flow stopped increasing its measured volume");
                     return;
@@ -668,14 +687,14 @@ impl OutletController {
         let pressure_scale = (supply.hot_pressure_kpa.min(supply.cold_pressure_kpa) / 300.0)
             .sqrt()
             .clamp(0.1, 1.0);
-        self.expected_cold_flow_lpm = cold_flow_target / pressure_scale;
-        self.expected_hot_flow_lpm = hot_flow_target / pressure_scale;
+        self.cold_progress.expected_lpm = cold_flow_target / pressure_scale;
+        self.hot_progress.expected_lpm = hot_flow_target / pressure_scale;
         let hot_command = self.config.flow_models[0].target_per_mille(
-            hot_flow_target / pressure_scale,
+            self.hot_progress.expected_lpm,
             hot_flow_target >= reading.hot_flow_lpm,
         );
         let cold_command = self.config.flow_models[1].target_per_mille(
-            cold_flow_target / pressure_scale,
+            self.cold_progress.expected_lpm,
             cold_flow_target >= reading.cold_flow_lpm,
         );
         self.demand = ValveDemand {
@@ -737,15 +756,6 @@ fn bounded_slew(current: u16, target: u16, elapsed: Duration, remainder: &mut f6
     } else {
         current - step
     }
-}
-
-fn meter_lost_after(expected_flow_lpm: f64, grace: Duration) -> Duration {
-    let pulse_timeout = if expected_flow_lpm > 0.0 {
-        2.0 * 60.0 * PULSE_LITERS / expected_flow_lpm
-    } else {
-        0.0
-    };
-    grace + Duration::from_secs_f64(pulse_timeout)
 }
 
 pub fn validate_fault_store(contents: &str) -> Result<std::collections::HashMap<String, String>> {

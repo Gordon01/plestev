@@ -500,12 +500,14 @@ impl ServiceConfig {
                 "configured supply temperatures and pressure are outside healthy operating bounds"
             );
         }
-        let mut gateway_ids = HashSet::new();
+        let mut gateway_by_id = HashMap::new();
         for gateway in &self.gateways {
             validate_id(&gateway.id)
                 .with_context(|| format!("invalid gateway id: {}", gateway.id))?;
             ensure!(
-                gateway_ids.insert(gateway.id.as_str()),
+                gateway_by_id
+                    .insert(gateway.id.as_str(), &gateway.modbus_endpoint)
+                    .is_none(),
                 "duplicate gateway id: {}",
                 gateway.id
             );
@@ -514,33 +516,31 @@ impl ServiceConfig {
         let mut ids = HashSet::with_capacity(self.outlets.len());
         let mut inventory_ids = HashSet::new();
         let mut units = HashSet::new();
-        let gateway_by_id: HashMap<_, _> = self
-            .gateways
-            .iter()
-            .map(|gateway| (gateway.id.as_str(), gateway))
-            .collect();
         let mut valve_by_id = HashMap::new();
         let mut flowmeter_by_id = HashMap::new();
+        let mut reserve_device =
+            |kind, id, gateway, unit, range: Option<std::ops::RangeInclusive<u8>>| {
+                validate_id(id).with_context(|| format!("invalid {kind} id: {id}"))?;
+                ensure!(inventory_ids.insert(id), "duplicate device id: {id}");
+                let endpoint = gateway_by_id
+                    .get(gateway)
+                    .with_context(|| format!("{kind} {id} references unknown gateway {gateway}"))?;
+                let invalid = if range.is_some() { "invalid or " } else { "" };
+                ensure!(
+                    range.is_none_or(|range| range.contains(&unit))
+                        && units.insert((*endpoint, unit)),
+                    "{kind} {id} has an {invalid}already assigned Modbus unit {unit}"
+                );
+                Ok(())
+            };
         for valve in &self.valves {
-            validate_id(&valve.id).with_context(|| format!("invalid valve id: {}", valve.id))?;
-            ensure!(
-                inventory_ids.insert(valve.id.as_str()),
-                "duplicate device id: {}",
-                valve.id
-            );
-            let gateway = gateway_by_id.get(valve.gateway.as_str()).with_context(|| {
-                format!(
-                    "valve {} references unknown gateway {}",
-                    valve.id, valve.gateway
-                )
-            })?;
-            ensure!(
-                (1..=254).contains(&valve.unit)
-                    && units.insert((gateway.modbus_endpoint.clone(), valve.unit)),
-                "valve {} has an invalid or already assigned Modbus unit {}",
-                valve.id,
-                valve.unit
-            );
+            reserve_device(
+                "valve",
+                valve.id.as_str(),
+                valve.gateway.as_str(),
+                valve.unit,
+                Some(1..=254),
+            )?;
             ensure!(
                 valve.nominal_diameter_mm > 0 && (1..=180).contains(&valve.v_port_angle_degrees),
                 "valve {} has invalid geometry",
@@ -554,47 +554,23 @@ impl ServiceConfig {
             valve_by_id.insert(valve.id.as_str(), valve);
         }
         for meter in &self.flowmeters {
-            validate_id(&meter.id)
-                .with_context(|| format!("invalid flowmeter id: {}", meter.id))?;
-            ensure!(
-                inventory_ids.insert(meter.id.as_str()),
-                "duplicate device id: {}",
-                meter.id
-            );
-            let gateway = gateway_by_id.get(meter.gateway.as_str()).with_context(|| {
-                format!(
-                    "flowmeter {} references unknown gateway {}",
-                    meter.id, meter.gateway
-                )
-            })?;
-            ensure!(
-                (1..=254).contains(&meter.unit)
-                    && units.insert((gateway.modbus_endpoint.clone(), meter.unit)),
-                "flowmeter {} has an invalid or already assigned Modbus unit {}",
-                meter.id,
-                meter.unit
-            );
+            reserve_device(
+                "flowmeter",
+                meter.id.as_str(),
+                meter.gateway.as_str(),
+                meter.unit,
+                Some(1..=254),
+            )?;
             flowmeter_by_id.insert(meter.id.as_str(), meter);
         }
         for probe in &self.probes {
-            validate_id(&probe.id).with_context(|| format!("invalid probe id: {}", probe.id))?;
-            ensure!(
-                inventory_ids.insert(probe.id.as_str()),
-                "duplicate device id: {}",
-                probe.id
-            );
-            let gateway = gateway_by_id.get(probe.gateway.as_str()).with_context(|| {
-                format!(
-                    "probe {} references unknown gateway {}",
-                    probe.id, probe.gateway
-                )
-            })?;
-            ensure!(
-                units.insert((gateway.modbus_endpoint.clone(), probe.unit.get())),
-                "probe {} has an already assigned Modbus unit {}",
-                probe.id,
-                probe.unit.get()
-            );
+            reserve_device(
+                "probe",
+                probe.id.as_str(),
+                probe.gateway.as_str(),
+                probe.unit.get(),
+                None,
+            )?;
         }
         let mut assigned_devices = HashSet::new();
         let mut branch_ids = HashSet::new();
@@ -1079,6 +1055,16 @@ mod tests {
         // Above the SBWR's address range, which a valve or meter could use.
         let config = include_str!("../../../config.toml").replace("unit = 30", "unit = 248");
         assert!(ServiceConfig::from_toml(&config).is_err());
+    }
+
+    #[test]
+    fn device_units_are_reserved_per_endpoint_not_gateway_id() {
+        let mut config = ServiceConfig::from_toml(include_str!("../../../config.toml")).unwrap();
+        config.flowmeters[0].unit = config.valves[0].unit;
+        config.validate().unwrap();
+
+        config.gateways[1].modbus_endpoint = config.gateways[0].modbus_endpoint.clone();
+        assert!(config.validate().is_err());
     }
 
     #[test]

@@ -422,3 +422,4 @@ async fn meterless_mixing_experiment_exposes_probe_lag_after_cold_loss() {
 }
 
 mod safety;
+mod trace_replay;

@@ -164,6 +164,47 @@ and the calibration CSVs) found:
   traces gave 0.69–0.92 s, with tails up to 4.02 s and 11–18 failed reads
   per run. The simulator samples every 0.50 s and never loses a reply.
 
+### Simulator replay baseline
+
+Run the opt-in test with the original CSVs in `docs/mixing/runs/` and
+`target/shower-live-20261225-230249.csv`. Ordinary builds and tests do not
+need them. The simulator comparison CSV and single-branch calibration exports
+are not scored.
+
+```sh
+nix develop -c cargo test -p plestev --lib \
+    simulation::trace_replay::recorded_shower_baseline -- --exact --ignored --nocapture
+```
+
+The test replays the manual steps and the live service's acknowledged valve
+writes and re-sends, not the dashboard commands. Acknowledgement time is an
+approximation of when a write took effect. The simulation does not force the
+recorded valve feedback, controller restarts, or lost replies. Each run
+starts with closed valves and water at 22.9 °C in the model pipe, with fixed
+supplies of 52 °C hot, 19.5 °C cold, and 300 kPa from
+[`config.toml`](../../config.toml).
+
+Both recorded and simulated flows come from consecutive measured-volume
+readings at each meter's reply times, skipping intervals across counter
+resets. Probe temperatures are compared at the probe's own reply times.
+Unlike the temperature fit above, this baseline starts from valve commands
+and does not fit the supplies per run.
+
+| Run | Hot RMS (L/min) | Cold RMS (L/min) | Probe RMS (°C) | Intervals per branch | Probe samples |
+| --------------- | --------------: | ---------------: | -------------: | -------------------: | ------------: |
+| Streams | 0.74 | 1.38 | 2.27 | 164 | 165 |
+| Grid | 0.24 | 0.81 | 0.64 | 416 | 417 |
+| Dynamics | 0.22 | 0.99 | 0.63 | 319 | 320 |
+| Fronts | 0.31 | 0.70 | 4.81 | 321 | 322 |
+| Valve 71 hold 1 | 0.00 | 2.36 | 1.01 | 382 | 383 |
+| Valve 71 hold 2 | 0.00 | 2.42 | 2.11 | 268 | 269 |
+| Valve 71 hold 3 | 0.00 | 2.46 | 2.06 | 468 | 469 |
+| Live 1 | 0.26 | 2.73 | 4.35 | 1,466 | 1,467 |
+| Live 2 | 0.28 | 0.39 | 2.65 | 551 | 552 |
+
+These are comparison metrics for future simulator changes, not pass
+thresholds or evidence of live control safety.
+
 ## Meterless mixing experiment
 
 This simulation test uses the configured valve curves to estimate flow and

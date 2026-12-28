@@ -10,12 +10,9 @@ Those CSVs are git-ignored and remain on the working machine.
 
 ## Simulator from recorded traces
 
-- **Trace replay test.** Replay each recorded run's targets, or the live
-  traces' commands, through the simulator and compare branch flows from
-  measured volume and probe temperature with the recording. Report RMS
-  errors per run, so that each change below can show its effect. The four
-  mixing runs already fit within 0.3–1.1 °C RMS, given each run's supply
-  temperatures.
+Compare model changes against the
+[simulator replay baseline](mixing/README.md#simulator-replay-baseline).
+
 - **Supply strength.** The bench's flow at the same opening varied from day
   to day by about 15 % at the top of the curve, and drifted 0.3 L/min within
   a minute. The simulator's pressure scale cannot raise flow above the

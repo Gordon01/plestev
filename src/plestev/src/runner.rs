@@ -9,7 +9,6 @@ use std::{
 
 use anyhow::{Context, Result};
 use futures_util::future::join_all;
-use plestev_devices::a20;
 use tokio::{
     sync::mpsc,
     task::JoinHandle,
@@ -29,8 +28,8 @@ use crate::{
     device_io::{CloseError, valve_at_rest},
     meter_progress::MeterProgress,
     modbus::{
-        MeterFeedback, ModbusAdapter, ModbusReader, OutletSample, ReadError, SampleUpdate,
-        TimedMeterReading, ValveFeedback,
+        BranchSample, ModbusAdapter, ModbusReader, OutletSample, ReadError, SampleUpdate,
+        ValveFeedback,
     },
     parking::{ParkingStore, TRUSTED_FLAT},
     trace::{Event, Trace},
@@ -174,7 +173,7 @@ impl OutletRunner {
             if let Ok(sample) = sample {
                 trip_on_valve_error(
                     controller,
-                    sample.valves,
+                    sample.valves(),
                     sample.valve_feedback_fresh([None; 2]),
                     now,
                 );
@@ -182,11 +181,11 @@ impl OutletRunner {
             controller.step(
                 now,
                 runner.supply,
-                sample.as_ref().ok().map(|sample| sample.reading),
+                sample.as_ref().ok().map(OutletSample::reading),
             );
             if sample
                 .as_ref()
-                .is_ok_and(|sample| sample.reading.total_flow_lpm() > STOPPED_FLOW_LPM)
+                .is_ok_and(|sample| sample.reading().total_flow_lpm() > STOPPED_FLOW_LPM)
             {
                 controller.trip(now, "startup flow was not verified stopped");
             }
@@ -247,7 +246,7 @@ impl OutletRunner {
 
     pub fn reading(&self, index: usize) -> Result<OutletReading> {
         let sample = self.sample(index)?;
-        let mut reading = sample.reading;
+        let mut reading = sample.reading();
         reading.valves_at_rest = rest_reached(
             sample,
             self.controllers[index].rest_targets(),
@@ -260,7 +259,7 @@ impl OutletRunner {
         let sample = self.sample(index)?;
         let feedback_fresh = sample.valve_feedback_fresh(self.last_write_at[index]);
         if let Some((_, valve)) = sample
-            .valves
+            .valves()
             .statuses()
             .enumerate()
             .find(|(index, _)| !feedback_fresh[*index])
@@ -268,7 +267,7 @@ impl OutletRunner {
             return Err(CommandError::ValveFeedbackStale(valve.address).into());
         }
         if let Some((valve, _)) = sample
-            .valves
+            .valves()
             .statuses()
             .zip(self.controllers[index].rest_targets())
             .find(|&(status, rest)| !valve_at_rest(status, rest))
@@ -345,7 +344,7 @@ impl OutletRunner {
         self.samples = samples;
         for (index, sample) in self.samples.iter_mut().enumerate() {
             if let Ok(sample) = sample {
-                sample.reading.valves_at_rest = rest_reached(
+                sample.valves_at_rest = rest_reached(
                     sample,
                     self.controllers[index].rest_targets(),
                     self.last_write_at[index],
@@ -380,7 +379,7 @@ impl OutletRunner {
             } else if let Ok(sample) = sample {
                 let feedback_fresh = sample.valve_feedback_fresh(self.last_write_at[index]);
                 observe_meters(progress, sample, feedback_fresh);
-                trip_on_valve_error(controller, sample.valves, feedback_fresh, now);
+                trip_on_valve_error(controller, sample.valves(), feedback_fresh, now);
             }
             controller.set_park([0, 1].map(|channel| {
                 if progress[channel].can_verify_stopped_flow() {
@@ -389,7 +388,7 @@ impl OutletRunner {
                     0
                 }
             }));
-            let reading = sample.as_ref().ok().map(|sample| sample.reading);
+            let reading = sample.as_ref().ok().map(OutletSample::reading);
             controller.step(now, self.supply, reading);
             stop.sync_request(controller.stop_request(), progress);
             let outlet = controller.config().id.clone();
@@ -461,7 +460,7 @@ impl OutletRunner {
             if let Some(trace) = trace.as_deref_mut() {
                 let outlet = &outlet;
                 match sample {
-                    Ok(sample) => trace.sample(outlet, step, sample, &[])?,
+                    Ok(sample) => trace.sample(outlet, step, sample.channels, &[])?,
                     Err(error) => {
                         trace.event(outlet, step, Event::ReadFailed, &format!("{error:#}"))?;
                     }
@@ -512,7 +511,7 @@ impl OutletRunner {
             .with_context(|| format!("unknown outlet index {index}"))?;
         if let Some(Ok(sample)) = self.samples.get(index) {
             let was_faulted = controller.has_fault();
-            let mut reading = sample.reading;
+            let mut reading = sample.reading();
             reading.valves_at_rest =
                 rest_reached(sample, controller.rest_targets(), self.last_write_at[index]);
             controller.step(TokioInstant::now().into_std(), self.supply, Some(reading));
@@ -544,7 +543,7 @@ impl OutletRunner {
             feedback_fresh = [true; 2];
             None
         } else {
-            sample.map(|sample| sample.valves)
+            sample.map(OutletSample::valves)
         };
         let demand = self.controllers[index].demand();
         self.write_demand(index, demand, feedback, feedback_fresh, trace, step)
@@ -564,9 +563,9 @@ impl OutletRunner {
         let was_faulted = controller.has_fault();
         let feedback_fresh = feedback.feedback_fresh(self.last_write_at[index]);
         if let Some(Ok(sample)) = self.samples.get_mut(index) {
-            sample.valves = sample.valves.merge_fresh(feedback, feedback_fresh);
-            sample.reading.valves_at_rest = feedback_fresh.iter().all(|fresh| *fresh)
-                && sample.valves.at_rest(controller.rest_targets());
+            sample.merge_valves(feedback, feedback_fresh);
+            sample.valves_at_rest = feedback_fresh.iter().all(|fresh| *fresh)
+                && sample.valves().at_rest(controller.rest_targets());
         }
         trip_on_valve_error(
             controller,
@@ -762,14 +761,14 @@ fn rest_reached(
     rest: [u16; 2],
     last_write: [Option<TokioInstant>; 2],
 ) -> bool {
-    !sample.valve_feedback_fresh(last_write).contains(&false) && sample.valves.at_rest(rest)
+    !sample.valve_feedback_fresh(last_write).contains(&false) && sample.valves().at_rest(rest)
 }
 
 /// Each channel's branch sample, or `None` when the outlet read failed.
 fn parking_branches(sample: Option<&OutletSample>) -> [Option<BranchSample>; 2] {
     let mut branches = [None, None];
     if let Some(sample) = sample {
-        for (channel, branch) in branch_samples(sample).enumerate() {
+        for (channel, branch) in sample.branches().enumerate() {
             branches[channel] = Some(branch);
         }
     }
@@ -894,7 +893,7 @@ fn observe_meters(
 ) {
     use plestev_devices::a20::{DEAD_BAND, FULL_SCALE};
 
-    for (index, BranchSample { valve, meter, .. }) in branch_samples(sample).enumerate() {
+    for (index, BranchSample { valve, meter, .. }) in sample.branches().enumerate() {
         if !feedback_fresh[index] {
             continue;
         }
@@ -912,45 +911,6 @@ fn observe_meters(
     }
 }
 
-#[derive(Clone, Copy)]
-struct BranchSample {
-    valve: a20::Status,
-    valve_at: TokioInstant,
-    meter: TimedMeterReading,
-}
-
-fn branch_samples(sample: &OutletSample) -> impl Iterator<Item = BranchSample> {
-    let branch = |valve, valve_at, meter| {
-        Some(BranchSample {
-            valve,
-            valve_at,
-            meter,
-        })
-    };
-    match (sample.valves, sample.meters) {
-        (
-            ValveFeedback::Mixing {
-                hot,
-                cold,
-                received_at,
-            },
-            MeterFeedback::Mixing {
-                hot: hot_meter,
-                cold: cold_meter,
-            },
-        ) => [
-            branch(hot, received_at[0], hot_meter),
-            branch(cold, received_at[1], cold_meter),
-        ],
-        (ValveFeedback::Clean { valve, received_at }, MeterFeedback::Clean { meter }) => {
-            [branch(valve, received_at, meter), None]
-        }
-        _ => unreachable!("outlet sample valve and meter layouts match"),
-    }
-    .into_iter()
-    .flatten()
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -960,8 +920,9 @@ mod tests {
     use super::*;
     use crate::{
         config::{OutletKind, PhysicalBranch},
+        device_io::MixingSample,
         installation::Mode,
-        modbus::{Bus, IO_TIMEOUT},
+        modbus::{Bus, IO_TIMEOUT, SampleChannels, TimedMeterReading},
     };
 
     fn config() -> ServiceConfig {
@@ -1008,34 +969,19 @@ mod tests {
         positions: [i16; 2],
         volumes: [f64; 2],
     ) -> OutletSample {
-        let ValveFeedback::Mixing {
-            mut hot, mut cold, ..
-        } = sample.valves
-        else {
+        let SampleChannels::Mixing(MixingSample { hot, cold, .. }) = &mut sample.channels else {
             panic!("expected mixing feedback");
         };
-        hot.target = 0;
-        cold.target = 0;
-        hot.feedback = positions[0];
-        cold.feedback = positions[1];
-        sample.valves = ValveFeedback::Mixing {
-            hot,
-            cold,
-            received_at: [now - Duration::from_millis(100); 2],
-        };
-        sample.meters = MeterFeedback::Mixing {
-            hot: TimedMeterReading {
-                snapshot: meter_snapshot(volumes[0], clock),
+        for (index, branch) in [hot, cold].into_iter().enumerate() {
+            branch.valve.target = 0;
+            branch.valve.feedback = positions[index];
+            branch.valve_at = now - Duration::from_millis(100);
+            branch.meter = TimedMeterReading {
+                snapshot: meter_snapshot(volumes[index], clock),
                 received_at: now,
-            },
-            cold: TimedMeterReading {
-                snapshot: meter_snapshot(volumes[1], clock),
-                received_at: now,
-            },
-        };
-        sample.reading.valves_at_rest = sample.valves.all_closed();
-        sample.reading.hot_measured_liters = Some(volumes[0]);
-        sample.reading.cold_measured_liters = Some(volumes[1]);
+            };
+        }
+        sample.valves_at_rest = sample.valves().all_closed();
         sample
     }
 
@@ -1109,35 +1055,24 @@ mod tests {
         }
 
         let baseline = TokioInstant::now();
-        let template = OutletSample {
-            valves: ValveFeedback::Mixing {
-                hot: a20::Status {
-                    address: 70,
-                    target: 0,
-                    error: 0,
-                    feedback: 0,
-                },
-                cold: a20::Status {
-                    address: 71,
-                    target: 0,
-                    error: 0,
-                    feedback: 0,
-                },
-                received_at: [baseline; 2],
+        let branch = |address| BranchSample {
+            valve: a20::Status {
+                address,
+                target: 0,
+                error: 0,
+                feedback: 0,
             },
-            meters: MeterFeedback::Mixing {
-                hot: TimedMeterReading {
-                    snapshot: meter_snapshot(1.0, 1),
-                    received_at: baseline,
-                },
-                cold: TimedMeterReading {
-                    snapshot: meter_snapshot(1.0, 1),
-                    received_at: baseline,
-                },
+            valve_at: baseline,
+            meter: TimedMeterReading {
+                snapshot: meter_snapshot(1.0, 1),
+                received_at: baseline,
             },
-            reading: OutletReading::default(),
-            probe: None,
         };
+        let template = OutletSample::new(SampleChannels::Mixing(MixingSample {
+            hot: branch(70),
+            cold: branch(71),
+            probe: None,
+        }));
         let progress = [proven_meter_progress(), proven_meter_progress()];
         for interruption in [
             Interruption::MissingSample,
@@ -1244,11 +1179,17 @@ mod tests {
             .ingest(samples, None::<&mut Trace<Vec<u8>>>)
             .await
             .unwrap();
-        assert!(!runner.samples()[0].as_ref().unwrap().reading.valves_at_rest);
+        assert!(
+            !runner.samples()[0]
+                .as_ref()
+                .unwrap()
+                .reading()
+                .valves_at_rest
+        );
         poller.stop().await.unwrap();
 
         let readback = runner.io.read_all().await;
-        let ValveFeedback::Mixing { hot, cold, .. } = readback[0].as_ref().unwrap().valves else {
+        let ValveFeedback::Mixing { hot, cold, .. } = readback[0].as_ref().unwrap().valves() else {
             panic!("expected mixing feedback");
         };
         assert_eq!(hot.target, 0);
@@ -1268,7 +1209,7 @@ mod tests {
         let valve = runner.samples()[0]
             .as_ref()
             .unwrap()
-            .valves
+            .valves()
             .statuses()
             .next()
             .unwrap()
@@ -1343,7 +1284,7 @@ mod tests {
             OutletState::Regulating
         ));
         let samples = runner.io.read_all().await;
-        let ValveFeedback::Mixing { hot, cold, .. } = samples[0].as_ref().unwrap().valves else {
+        let ValveFeedback::Mixing { hot, cold, .. } = samples[0].as_ref().unwrap().valves() else {
             panic!("expected mixing feedback");
         };
         assert_eq!((hot.target, cold.target), (0, 0));
@@ -1360,7 +1301,7 @@ mod tests {
         runner.react::<Vec<u8>>(0, None).await.unwrap();
 
         let samples = runner.io.read_all().await;
-        let ValveFeedback::Mixing { hot, cold, .. } = samples[0].as_ref().unwrap().valves else {
+        let ValveFeedback::Mixing { hot, cold, .. } = samples[0].as_ref().unwrap().valves() else {
             panic!("expected mixing feedback");
         };
         let demand = runner.controllers()[0].demand();
@@ -1376,7 +1317,7 @@ mod tests {
             .stop(TokioInstant::now().into_std());
         runner.react::<Vec<u8>>(0, None).await.unwrap();
         let stopped = runner.io.read_all().await;
-        let ValveFeedback::Mixing { hot, cold, .. } = stopped[0].as_ref().unwrap().valves else {
+        let ValveFeedback::Mixing { hot, cold, .. } = stopped[0].as_ref().unwrap().valves() else {
             panic!("expected mixing feedback");
         };
         assert_eq!((hot.target, cold.target), (0, 0));
@@ -1401,7 +1342,13 @@ mod tests {
         crate::advance_test_time(Duration::from_millis(100)).await;
         runner.cycle::<Vec<u8>>(None).await.unwrap();
         assert_eq!(runner.controllers()[0].state_name(), "stopping");
-        assert!(!runner.samples()[0].as_ref().unwrap().reading.valves_at_rest);
+        assert!(
+            !runner.samples()[0]
+                .as_ref()
+                .unwrap()
+                .reading()
+                .valves_at_rest
+        );
 
         runner
             .start_outlet(0, TokioInstant::now().into_std(), true)
@@ -1476,7 +1423,7 @@ mod tests {
         start(&mut runner, 0);
         runner.cycle::<Vec<u8>>(None).await.unwrap();
         let sample = runner.io.read_all().await;
-        let ValveFeedback::Mixing { cold, .. } = sample[0].as_ref().unwrap().valves else {
+        let ValveFeedback::Mixing { cold, .. } = sample[0].as_ref().unwrap().valves() else {
             panic!("expected mixing feedback");
         };
         assert!(cold.target > 0);
@@ -1490,7 +1437,7 @@ mod tests {
             std::io::ErrorKind::StorageFull
         );
         let sample = runner.io.read_all().await;
-        let ValveFeedback::Mixing { hot, cold, .. } = sample[0].as_ref().unwrap().valves else {
+        let ValveFeedback::Mixing { hot, cold, .. } = sample[0].as_ref().unwrap().valves() else {
             panic!("expected mixing feedback");
         };
         assert_eq!((hot.target, cold.target), (0, 0));
@@ -1703,7 +1650,7 @@ mod tests {
     }
 
     fn valve_targets(sample: &OutletSamples) -> (u16, u16) {
-        let ValveFeedback::Mixing { hot, cold, .. } = sample[0].as_ref().unwrap().valves else {
+        let ValveFeedback::Mixing { hot, cold, .. } = sample[0].as_ref().unwrap().valves() else {
             panic!("expected mixing feedback");
         };
         (hot.target, cold.target)

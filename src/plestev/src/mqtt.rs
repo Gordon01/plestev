@@ -295,8 +295,8 @@ impl MqttBridge {
             let root = self.outlet_topic(&controller.config().id);
             let sample = runner.samples().get(index);
             let sample_value = sample.and_then(|sample| sample.as_ref().ok());
-            let reading = sample_value.map(|sample| &sample.reading);
-            let valve_feedback = sample_value.map(|sample| sample.valves);
+            let reading = sample_value.map(crate::modbus::OutletSample::reading);
+            let valve_feedback = sample_value.map(crate::modbus::OutletSample::valves);
             let mut telemetry = vec![("actual_flow", reading.map(|value| value.total_flow_lpm()))];
             if controller.config().temperature_limits().is_some() {
                 telemetry.extend([
@@ -744,6 +744,54 @@ mod tests {
         );
         publish.retain = retain;
         publish
+    }
+
+    #[tokio::test]
+    async fn reconnect_only_publishes_current_retained_topics() {
+        use rumqttc::v5::Request;
+
+        let config = config();
+        let mut bridge = MqttBridge::new(&config).unwrap();
+        let (client, mut eventloop) = AsyncClient::new(
+            MqttOptions::new("test", "localhost", 1883),
+            MQTT_QUEUE_CAPACITY,
+        );
+        bridge.client = client;
+        for _ in 0..2 {
+            bridge.on_connected(&config).unwrap();
+            eventloop.clean();
+            let published = eventloop
+                .pending
+                .drain(..)
+                .filter_map(|request| match request {
+                    Request::Publish(publish) => Some(publish),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                published
+                    .iter()
+                    .all(|publish| publish.retain && publish.qos == QoS::AtLeastOnce)
+            );
+            assert!(published.iter().any(|publish| {
+                publish.topic.as_ref() == b"plestev/house/availability"
+                    && publish.payload.as_ref() == b"online"
+            }));
+            assert!(
+                published
+                    .iter()
+                    .any(|publish| publish.topic.starts_with(b"homeassistant/"))
+            );
+            for retired in ["start/state", "temperature", "flow_total"] {
+                let topic = format!("plestev/house/shower/{retired}");
+                assert!(
+                    published
+                        .iter()
+                        .all(|publish| publish.topic.as_ref() != topic.as_bytes())
+                );
+            }
+            bridge.on_disconnected();
+        }
     }
 
     #[tokio::test]

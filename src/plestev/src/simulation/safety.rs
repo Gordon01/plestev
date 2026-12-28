@@ -84,12 +84,12 @@ async fn cold_supply_loss_at_bench_cadence_latches_on_first_stopped_flow_sample(
                 hot_zero.get_or_insert(elapsed);
             }
             let sample = runner.samples()[0].as_ref().unwrap();
-            let ValveFeedback::Mixing { hot, cold, .. } = sample.valves else {
+            let ValveFeedback::Mixing { hot, cold, .. } = sample.valves() else {
                 panic!("expected mixing valve feedback");
             };
             if elapsed == CYCLE {
-                assert_eq!(sample.reading.cold_flow_lpm, 0.0);
-                assert!(sample.reading.mixed_temperature_c.unwrap() < trip_c);
+                assert_eq!(sample.reading().cold_flow_lpm, 0.0);
+                assert!(sample.reading().mixed_temperature_c.unwrap() < trip_c);
                 assert!(cold.feedback > 0);
             }
             if hot.target == 0 {

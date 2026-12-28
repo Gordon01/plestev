@@ -3,7 +3,7 @@ use std::time::Duration;
 use plestev_devices::{a20, k24};
 use tokio::time::Instant;
 
-use super::{BranchSample, branch_samples};
+use super::BranchSample;
 use crate::{
     controller::{OutletState, StopRequest},
     device_io::{CLOSED_FEEDBACK_TOLERANCE, CLOSED_FLOW_LPM, Confirmation, valve_at_rest},
@@ -101,7 +101,7 @@ impl StopTracker {
                 valve_at,
                 meter,
             },
-        ) in branch_samples(sample).enumerate()
+        ) in sample.branches().enumerate()
         {
             let requested_at = Instant::from_std(request.at);
             let after = last_write[index].map_or(requested_at, |write| write.max(requested_at));
@@ -182,7 +182,7 @@ impl ClosingEdges {
             }
             return evidence;
         };
-        for (index, branch) in branch_samples(sample).enumerate() {
+        for (index, branch) in sample.branches().enumerate() {
             let fresh = |branch: BranchSample| {
                 last_write[index]
                     .is_none_or(|at| at <= branch.valve_at && at <= branch.meter.received_at)

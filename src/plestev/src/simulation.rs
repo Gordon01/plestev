@@ -29,7 +29,7 @@ async fn configured_shower_reaches_its_temperature_and_flow_targets() {
     };
     let probe = config.probes.iter().find(|item| item.id == *probe).unwrap();
     let modeled_probe = (probe.gateway.as_str(), probe.unit.get());
-    let mut reading = adapter.read_all().await[0].as_ref().unwrap().reading;
+    let mut reading = adapter.read_all().await[0].as_ref().unwrap().reading();
     let now = Instant::now().into_std();
     let mut controller = OutletController::new(config.outlets[0].clone(), now, None);
     controller.start(now, true, supply, reading).unwrap();
@@ -42,7 +42,7 @@ async fn configured_shower_reaches_its_temperature_and_flow_targets() {
     let mut max_modeled_water_c = f64::MIN;
     for _ in 0..1800 {
         crate::advance_test_time(Duration::from_millis(50)).await;
-        reading = adapter.read_all().await[0].as_ref().unwrap().reading;
+        reading = adapter.read_all().await[0].as_ref().unwrap().reading();
         hottest_c = hottest_c.max(reading.mixed_temperature_c.unwrap());
         max_hot_measured_liters = max_hot_measured_liters.max(reading.hot_measured_liters.unwrap());
         max_hot_flow_lpm = max_hot_flow_lpm.max(reading.hot_flow_lpm);
@@ -174,13 +174,13 @@ async fn simulated_hot_only_volume(sequential: bool) -> (f64, f64) {
         crate::advance_test_time(STEP).await;
         let samples = adapter.read_all().await;
         let sample = samples[0].as_ref().unwrap();
-        let ValveFeedback::Mixing { hot, .. } = sample.valves else {
+        let ValveFeedback::Mixing { hot, .. } = sample.valves() else {
             panic!("expected mixing-valve feedback");
         };
         if sequential
             && !cold_close_sent
             && valve_reports_closed(hot)
-            && sample.reading.hot_flow_lpm <= FLOW_STOPPED_LPM
+            && sample.reading().hot_flow_lpm <= FLOW_STOPPED_LPM
         {
             adapter
                 .write_valves(0, ValveDemand::default())
@@ -391,7 +391,7 @@ async fn meterless_mixing_experiment_exposes_probe_lag_after_cold_loss() {
     let mut probe_c = adapter.read_all().await[0]
         .as_ref()
         .unwrap()
-        .reading
+        .reading()
         .mixed_temperature_c
         .unwrap();
     for _ in 0..1200 {
@@ -404,7 +404,7 @@ async fn meterless_mixing_experiment_exposes_probe_lag_after_cold_loss() {
         probe_c = adapter.read_all().await[0]
             .as_ref()
             .unwrap()
-            .reading
+            .reading()
             .mixed_temperature_c
             .unwrap();
     }
@@ -436,7 +436,7 @@ async fn meterless_mixing_experiment_exposes_probe_lag_after_cold_loss() {
         probe_c = adapter.read_all().await[0]
             .as_ref()
             .unwrap()
-            .reading
+            .reading()
             .mixed_temperature_c
             .unwrap();
         let water_c = adapter

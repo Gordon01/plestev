@@ -24,7 +24,7 @@ use crate::{
     device_io::{CloseBranch, CloseError, DeviceHandle, MeterRead, MixingHandle, close_and_verify},
     installation::{Installation, Mode},
     meter_progress::{FLOW_BY_PERCENT, MeterProgress, MeterReset, MeterStopped},
-    modbus::{IO_TIMEOUT, Resends},
+    modbus::{IO_TIMEOUT, Resends, SampleChannels},
     trace::{Event, Trace},
 };
 
@@ -464,22 +464,25 @@ async fn run_plan(
             let (probe, _) = cycle
                 .probe
                 .context("mixing cycle did not include a probe sample")?;
+            let hot_reading = cycle.hot;
+            let cold_reading = cycle.cold;
             ensure!(
-                cycle.hot_valve.error == 0,
+                hot_reading.valve.error == 0,
                 "hot valve {} reports error status {}",
                 hot_valve.unit(),
-                cycle.hot_valve.error
+                hot_reading.valve.error
             );
             ensure!(
-                cycle.cold_valve.error == 0,
+                cold_reading.valve.error == 0,
                 "cold valve {} reports error status {}",
                 cold_valve.unit(),
-                cycle.cold_valve.error
+                cold_reading.valve.error
             );
+            let combined_flow =
+                hot_reading.meter.snapshot.flow_lpm + cold_reading.meter.snapshot.flow_lpm;
             ensure!(
-                cycle.hot_meter.flow_lpm + cycle.cold_meter.flow_lpm <= setup.max_flow_lpm,
-                "combined flow {:.2} L/min exceeds limit {:.2} L/min",
-                cycle.hot_meter.flow_lpm + cycle.cold_meter.flow_lpm,
+                combined_flow <= setup.max_flow_lpm,
+                "combined flow {combined_flow:.2} L/min exceeds limit {:.2} L/min",
                 setup.max_flow_lpm
             );
             ensure!(
@@ -491,18 +494,18 @@ async fn run_plan(
             progress[0].check(
                 hot_meter.unit(),
                 hot_opening.percent(),
-                cycle.hot_meter,
+                hot_reading.meter.snapshot,
                 now,
             )?;
             progress[1].check(
                 cold_meter.unit(),
                 cold_opening.percent(),
-                cycle.cold_meter,
+                cold_reading.meter.snapshot,
                 now,
             )?;
             for (side, valve, status, target) in [
-                ("hot", hot_valve, cycle.hot_valve, hot),
-                ("cold", cold_valve, cycle.cold_valve, cold),
+                ("hot", hot_valve, hot_reading.valve, hot),
+                ("cold", cold_valve, cold_reading.valve, cold),
             ] {
                 let outcome = valve
                     .reconcile_target(&rig.installation, status, target, &mut resends)
@@ -543,7 +546,12 @@ async fn run_plan(
                     &format!("registers={other_changes:?}"),
                 )?;
             }
-            trace.mixing_sample(&rig.id, &step.label, cycle, &changed)?;
+            trace.sample(
+                &rig.id,
+                &step.label,
+                SampleChannels::Mixing(cycle),
+                &changed,
+            )?;
             previous_registers = Some(probe.registers);
             tokio::time::sleep_until((sample_started + SAMPLE_INTERVAL).min(step_deadline)).await;
         }

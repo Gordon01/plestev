@@ -96,7 +96,7 @@ fn check(
         .as_ref()
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
     ensure!(
-        sample.reading.total_flow_lpm() <= setup.max_flow_lpm,
+        sample.reading().total_flow_lpm() <= setup.max_flow_lpm,
         "combined flow exceeds the run limit {:.2} L/min",
         setup.max_flow_lpm
     );

@@ -9,7 +9,10 @@ use tokio::{
 
 use crate::{
     installation::Installation,
-    modbus::{Bus, Resends, SampleUpdate, TargetOutcome, Unanswered, ValveFeedback},
+    modbus::{
+        BranchSample, Bus, Resends, SampleUpdate, TargetOutcome, TimedMeterReading, Unanswered,
+        ValveFeedback,
+    },
     net::Endpoint,
 };
 
@@ -252,12 +255,9 @@ pub(crate) struct MixingHandle {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MixingSample {
-    pub hot_valve: a20::Status,
-    pub cold_valve: a20::Status,
-    pub hot_meter: k24::Snapshot,
-    pub cold_meter: k24::Snapshot,
+    pub hot: BranchSample,
+    pub cold: BranchSample,
     pub probe: Option<(sbwr::Snapshot, Instant)>,
-    pub received_at: [Instant; 4],
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -313,7 +313,7 @@ impl MixingHandle {
                     .await
                     .context("publish early valve feedback")?;
             }
-            anyhow::Ok((hot, cold, hot_at, cold_at))
+            anyhow::Ok(((hot, hot_at), (cold, cold_at)))
         };
         let sensors = async {
             let (hot, hot_at) = hot_meter
@@ -334,18 +334,23 @@ impl MixingHandle {
             } else {
                 None
             };
-            anyhow::Ok((hot, cold, probe, hot_at, cold_at))
+            anyhow::Ok(((hot, hot_at), (cold, cold_at), probe))
         };
         let (valves, sensors) = tokio::join!(valves, sensors);
-        let (hot_valve, cold_valve, hot_valve_at, cold_valve_at) = valves?;
-        let (hot_meter, cold_meter, probe, hot_meter_at, cold_meter_at) = sensors?;
+        let (hot_valve, cold_valve) = valves?;
+        let (hot_meter, cold_meter, probe) = sensors?;
+        let branch = |(valve, valve_at), (snapshot, received_at)| BranchSample {
+            valve,
+            valve_at,
+            meter: TimedMeterReading {
+                snapshot,
+                received_at,
+            },
+        };
         Ok(MixingSample {
-            hot_valve,
-            cold_valve,
-            hot_meter,
-            cold_meter,
+            hot: branch(hot_valve, hot_meter),
+            cold: branch(cold_valve, cold_meter),
             probe,
-            received_at: [hot_valve_at, cold_valve_at, hot_meter_at, cold_meter_at],
         })
     }
 
@@ -355,12 +360,12 @@ impl MixingHandle {
         sleep(PREFLIGHT_IDLE_WAIT).await;
         let second = self.sample(installation, false, true, None).await?;
         self.validate_preflight(second)?;
-        validate_meter_idle(first.hot_meter, second.hot_meter, second.hot_meter.address)?;
-        validate_meter_idle(
-            first.cold_meter,
-            second.cold_meter,
-            second.cold_meter.address,
-        )?;
+        for (before, after) in [
+            (first.hot.meter.snapshot, second.hot.meter.snapshot),
+            (first.cold.meter.snapshot, second.cold.meter.snapshot),
+        ] {
+            validate_meter_idle(before, after, after.address)?;
+        }
         Ok(())
     }
 
@@ -374,12 +379,14 @@ impl MixingHandle {
             self.probe.unit(),
             probe.address
         );
-        for (branch, valve, meter) in [
-            (self.hot, sample.hot_valve, sample.hot_meter),
-            (self.cold, sample.cold_valve, sample.cold_meter),
-        ] {
+        for (branch, reading) in [(self.hot, sample.hot), (self.cold, sample.cold)] {
             let meter_unit = branch.meter.context("branch needs a flowmeter")?.unit();
-            validate_branch_preflight_sample(valve, meter, branch.valve.unit(), meter_unit)?;
+            validate_branch_preflight_sample(
+                reading.valve,
+                reading.meter.snapshot,
+                branch.valve.unit(),
+                meter_unit,
+            )?;
         }
         Ok(())
     }

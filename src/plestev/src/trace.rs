@@ -4,7 +4,10 @@ use anyhow::{Context, Result};
 use plestev_devices::{a20, k24};
 use tokio::time::Instant;
 
-use crate::modbus::{MeterFeedback, OutletSample, TargetOutcome, ValveFeedback};
+use crate::{
+    device_io::MixingSample,
+    modbus::{SampleChannels, TargetOutcome},
+};
 
 const HEADER: &str = concat!(
     "elapsed_s,event,step,hot_target,hot_feedback,hot_error,hot_valve_s,",
@@ -104,16 +107,6 @@ impl<W: Write> Trace<W> {
         })
     }
 
-    pub(crate) fn mixing_sample(
-        &mut self,
-        outlet: &str,
-        step: &str,
-        sample: crate::device_io::MixingSample,
-        changed: &[usize],
-    ) -> Result<()> {
-        self.sample(outlet, step, &OutletSample::from(sample), changed)
-    }
-
     pub fn event(&mut self, outlet: &str, step: &str, event: Event, detail: &str) -> Result<()> {
         let mut row = self.row(outlet, step);
         row[1] = event.name().to_owned();
@@ -138,36 +131,28 @@ impl<W: Write> Trace<W> {
         &mut self,
         outlet: &str,
         step: &str,
-        sample: &OutletSample,
+        sample: SampleChannels,
         changed: &[usize],
     ) -> Result<()> {
         let mut row = self.row(outlet, step);
-        match sample.valves {
-            ValveFeedback::Mixing {
-                hot,
-                cold,
-                received_at,
-            } => {
-                valve(&mut row[3..6], hot);
-                valve(&mut row[7..10], cold);
-                row[6] = self.elapsed(received_at[0]);
-                row[10] = self.elapsed(received_at[1]);
+        let probe = match sample {
+            SampleChannels::Mixing(MixingSample { hot, cold, probe }) => {
+                for (branch, valve_col, meter_col) in [(hot, 3, 11), (cold, 7, 16)] {
+                    valve(&mut row[valve_col..valve_col + 3], branch.valve);
+                    row[valve_col + 3] = self.elapsed(branch.valve_at);
+                    meter(&mut row[meter_col..meter_col + 4], branch.meter.snapshot);
+                    row[meter_col + 4] = self.elapsed(branch.meter.received_at);
+                }
+                probe
             }
-            ValveFeedback::Clean { valve: status, .. } => valve(&mut row[28..31], status),
-        }
-        match sample.meters {
-            MeterFeedback::Mixing { hot, cold } => {
-                meter(&mut row[11..15], hot.snapshot);
-                meter(&mut row[16..20], cold.snapshot);
-                row[15] = self.elapsed(hot.received_at);
-                row[20] = self.elapsed(cold.received_at);
+            SampleChannels::Clean(branch) => {
+                valve(&mut row[28..31], branch.valve);
+                meter(&mut row[31..35], branch.meter.snapshot);
+                row[35] = self.elapsed(branch.meter.received_at);
+                None
             }
-            MeterFeedback::Clean { meter: reading } => {
-                meter(&mut row[31..35], reading.snapshot);
-                row[35] = self.elapsed(reading.received_at);
-            }
-        }
-        if let Some((probe, received_at)) = sample.probe {
+        };
+        if let Some((probe, received_at)) = probe {
             row[21] = format!("{:.1}", probe.temperature_c);
             row[22] = probe.registers[7].to_string();
             row[23] = probe.registers[9].to_string();
@@ -228,6 +213,48 @@ fn meter(fields: &mut [String], snapshot: k24::Snapshot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modbus::{BranchSample, TimedMeterReading};
+    use tokio::time::Duration;
+
+    #[test]
+    fn mixing_trace_pairs_each_device_with_its_own_reply_time() {
+        let mut trace = Trace::new(Vec::new()).unwrap();
+        let branch = |target, flow, valve_s, meter_s| BranchSample {
+            valve: a20::Status {
+                address: 70,
+                target,
+                error: 0,
+                feedback: 0,
+            },
+            valve_at: trace.started + Duration::from_secs(valve_s),
+            meter: TimedMeterReading {
+                snapshot: k24::Snapshot::decode(&[0; 23], &[0, flow, 1]).unwrap(),
+                received_at: trace.started + Duration::from_secs(meter_s),
+            },
+        };
+        let sample = SampleChannels::Mixing(MixingSample {
+            hot: branch(100, 125, 1, 2),
+            cold: branch(200, 250, 3, 4),
+            probe: None,
+        });
+        trace.sample("shower", "", sample, &[]).unwrap();
+        let csv = String::from_utf8(trace.writer).unwrap();
+        let mut lines = csv.lines().map(|line| line.split(','));
+        let row: std::collections::HashMap<_, _> =
+            lines.next().unwrap().zip(lines.next().unwrap()).collect();
+        for (name, value) in [
+            ("hot_target", "100"),
+            ("hot_valve_s", "1.000"),
+            ("hot_flow_lpm", "1.250"),
+            ("hot_meter_s", "2.000"),
+            ("cold_target", "200"),
+            ("cold_valve_s", "3.000"),
+            ("cold_flow_lpm", "2.500"),
+            ("cold_meter_s", "4.000"),
+        ] {
+            assert_eq!(row[name], value, "{name}");
+        }
+    }
 
     #[test]
     fn records_mqtt_arrival_separately_from_trace_processing_time() {

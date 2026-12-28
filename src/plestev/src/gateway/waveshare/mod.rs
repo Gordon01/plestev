@@ -15,13 +15,12 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use plestev_devices::gateway::waveshare::{BLOCK_LEN, Block, DeviceId, MANAGEMENT_PORT};
 use plestev_sim::gateway::waveshare::{BENCH_RESTART, ManagementSimulator};
-use tracing::info;
 
 pub use client::{GatewayError, Timing, commit, discover, plan, read, resolve};
 use settings::settings_of;
-pub use settings::{GatewayConfig, Plan, Settings, SettingsError};
+pub use settings::{Plan, Settings, SettingsError};
 
-use super::{commit_if_needed, format_groups, listed, or_unknown};
+use super::{commit_if_needed, format_groups, or_unknown};
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -197,27 +196,6 @@ pub async fn run(command: Command) -> Result<()> {
             Ok(())
         }
     }
-}
-
-/// Brings the gateway to its configured settings, writing only when one differs.
-pub async fn set_up(config: &GatewayConfig) -> Result<()> {
-    let address = resolve(&config.host).await?;
-    let plan = plan(
-        address,
-        config.device_id,
-        &config.settings,
-        Timing::default(),
-    )
-    .await?;
-    if plan.is_noop() {
-        info!(%address, "serial gateway settings already applied");
-        return Ok(());
-    }
-    let changes = listed(&plan.changes());
-    info!(%address, %changes, "writing serial gateway settings");
-    commit(&plan, Timing::default()).await?;
-    info!(%address, "serial gateway restarted with the new settings");
-    Ok(())
 }
 
 #[cfg(test)]

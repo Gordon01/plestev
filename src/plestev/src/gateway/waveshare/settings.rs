@@ -1,5 +1,4 @@
-//! The gateway settings plestev manages, as the command line and the configuration take
-//! them, and what applying them to a gateway would change.
+//! Command-line settings for the Waveshare gateway and what applying them would change.
 
 use std::{net::SocketAddr, num::NonZeroU16};
 
@@ -7,70 +6,46 @@ use clap::Args;
 use plestev_devices::gateway::{
     DataBits, StopBits,
     waveshare::{
-        Baud, Block, BusIdleRequired, DeviceId, Mode, ModeError, MultiHostWait, Name, Parity,
-        Protocol,
+        Baud, Block, BusIdleRequired, Mode, ModeError, MultiHostWait, Name, Parity, Protocol,
     },
 };
-use serde::Deserialize;
 use thiserror::Error;
 
-use crate::gateway::{Change, changes, checked, number, or_unknown, parsed};
-
-/// A Waveshare gateway to bring to its settings when the service starts.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GatewayConfig {
-    /// HOST or HOST:PORT of the management port, which defaults to 1092.
-    pub host: String,
-    /// Refuse to write to a gateway with another device ID.
-    #[serde(default, deserialize_with = "parsed")]
-    pub device_id: Option<DeviceId>,
-    #[serde(default)]
-    pub settings: Settings,
-}
+use crate::gateway::{Change, changes, number, or_unknown};
 
 /// The settings plestev manages. Network settings stay with Vircom, because a wrong address
 /// would cut the gateway off.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Args, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Args)]
 pub struct Settings {
     /// Name shown in Vircom, up to 9 ASCII characters.
     #[arg(long)]
-    #[serde(deserialize_with = "parsed")]
     pub name: Option<Name>,
     /// TCP port for Modbus TCP clients.
     #[arg(long)]
     pub modbus_port: Option<NonZeroU16>,
     /// Serial baud rate.
     #[arg(long, value_parser = number::<u32, Baud>)]
-    #[serde(deserialize_with = "checked::<_, u32, _>")]
     pub baud: Option<Baud>,
     /// none, odd, even, mark or space.
     #[arg(long)]
-    #[serde(deserialize_with = "parsed")]
     pub parity: Option<Parity>,
     /// 5 to 8.
     #[arg(long, value_parser = number::<u8, DataBits>)]
-    #[serde(deserialize_with = "checked::<_, u8, _>")]
     pub data_bits: Option<DataBits>,
     /// 1 or 2.
     #[arg(long, value_parser = number::<u8, StopBits>)]
-    #[serde(deserialize_with = "checked::<_, u8, _>")]
     pub stop_bits: Option<StopBits>,
     /// modbus-tcp converts Modbus TCP to RTU; none passes bytes through; or realcom.
     #[arg(long)]
-    #[serde(deserialize_with = "parsed")]
     pub protocol: Option<Protocol>,
     /// How the gateway shares the serial bus: simple, multi-host, storage or
     /// client-and-slave. Every mode but simple needs a multi-host wait, given here or
     /// already set on the gateway.
     #[arg(long)]
-    #[serde(deserialize_with = "parsed")]
     pub mode: Option<Mode>,
     /// How long a queued request waits for its reply; rounded up to 32 ms steps. On its own
     /// it keeps the gateway's mode, which must not be simple.
     #[arg(long, value_parser = number::<u16, MultiHostWait>)]
-    #[serde(deserialize_with = "checked::<_, u16, _>")]
     pub multi_host_wait_ms: Option<MultiHostWait>,
     /// How long the bus must be quiet before the gateway sends.
     #[arg(long)]

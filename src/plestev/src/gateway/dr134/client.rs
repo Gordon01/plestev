@@ -104,10 +104,6 @@ impl Gateway {
         }
     }
 
-    pub fn address(&self) -> SocketAddr {
-        self.address
-    }
-
     /// The body of a `200 OK` reply.
     async fn get(&self, path: &str, timeout: Duration) -> Result<String> {
         let gateway = self.address;

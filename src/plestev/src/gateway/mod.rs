@@ -1,14 +1,12 @@
-//! Sets up the serial gateways. Each model has its own management interface, so each has its
-//! own subcommands and configuration.
+//! Command-line management for the serial gateways, with subcommands for each model.
 
 pub mod dr134;
 pub mod waveshare;
 
 use std::{fmt, fmt::Write as _, future::Future, str::FromStr};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::Result;
 use clap::Subcommand;
-use serde::{Deserialize, Deserializer, de};
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -24,43 +22,6 @@ pub async fn run(command: Command) -> Result<()> {
     match command {
         Command::Waveshare(command) => waveshare::run(command).await,
         Command::Dr134(command) => dr134::run(command).await,
-    }
-}
-
-/// A serial gateway to bring to its settings when the service starts, by `model`.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(tag = "model", rename_all = "lowercase")]
-pub enum GatewayConfig {
-    Waveshare(waveshare::GatewayConfig),
-    Dr134(dr134::GatewayConfig),
-}
-
-impl GatewayConfig {
-    pub fn host(&self) -> &str {
-        match self {
-            Self::Waveshare(config) => &config.host,
-            Self::Dr134(config) => &config.host,
-        }
-    }
-
-    /// Rejects settings that no gateway of the model accepts.
-    pub fn check(&self) -> Result<()> {
-        ensure!(
-            !self.host().trim().is_empty(),
-            "gateway host must not be empty"
-        );
-        match self {
-            Self::Waveshare(config) => config.settings.check().context("invalid gateway settings"),
-            Self::Dr134(_) => Ok(()),
-        }
-    }
-
-    /// Brings the gateway to its settings, writing only when one differs.
-    pub async fn set_up(&self) -> Result<()> {
-        match self {
-            Self::Waveshare(config) => waveshare::set_up(config).await,
-            Self::Dr134(config) => dr134::set_up(config).await,
-        }
     }
 }
 
@@ -89,14 +50,6 @@ fn changes<const N: usize>(
         .filter(|(before, after)| before.1 != after.1)
         .map(|((setting, from), (_, to))| Change { setting, from, to })
         .collect()
-}
-
-fn listed(changes: &[Change]) -> String {
-    changes
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 fn print_changes(heading: &str, changes: &[Change]) {
@@ -146,30 +99,6 @@ fn format_groups(groups: &[(&str, &[(&str, String)])]) -> String {
 
 fn or_unknown(value: Option<impl fmt::Display>) -> String {
     value.map_or_else(|| "unknown".to_owned(), |value| value.to_string())
-}
-
-/// Deserializes an optional value from its string form.
-fn parsed<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: FromStr<Err: fmt::Display>,
-{
-    String::deserialize(deserializer)?
-        .parse()
-        .map(Some)
-        .map_err(de::Error::custom)
-}
-
-/// Deserializes an optional value from the raw value it is checked from.
-fn checked<'de, D, R, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    R: Deserialize<'de>,
-    T: TryFrom<R, Error: fmt::Display>,
-{
-    T::try_from(R::deserialize(deserializer)?)
-        .map(Some)
-        .map_err(de::Error::custom)
 }
 
 /// Parses a command-line number, then checks it.

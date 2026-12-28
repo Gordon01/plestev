@@ -8,15 +8,14 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use plestev_devices::gateway::dr134::{DEFAULT_PASSWORD, DEFAULT_USER, Mac, Parameters, Status};
 use plestev_sim::gateway::dr134::{BENCH_RESTART, WebSimulator};
-use tracing::info;
 
 pub use client::{
     Gateway, GatewayError, Timing, commit, plan, read_parameters, read_status, resolve,
 };
 use settings::settings_of;
-pub use settings::{GatewayConfig, Plan, Settings};
+pub use settings::{Plan, Settings};
 
-use super::{commit_if_needed, format_groups, listed, or_unknown};
+use super::{commit_if_needed, format_groups, or_unknown};
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -149,22 +148,6 @@ pub async fn run(command: Command) -> Result<()> {
             Ok(())
         }
     }
-}
-
-/// Brings the gateway to its configured settings, writing only when one differs.
-pub async fn set_up(config: &GatewayConfig) -> Result<()> {
-    let gateway = Gateway::new(resolve(&config.host).await?, &config.user, &config.password);
-    let address = gateway.address();
-    let plan = plan(gateway, config.mac, &config.settings, Timing::default()).await?;
-    if plan.is_noop() {
-        info!(%address, "serial gateway settings already applied");
-        return Ok(());
-    }
-    let changes = listed(&plan.changes());
-    info!(%address, %changes, "writing serial gateway settings");
-    commit(&plan, Timing::default()).await?;
-    info!(%address, "serial gateway restarted with the new settings");
-    Ok(())
 }
 
 #[cfg(test)]

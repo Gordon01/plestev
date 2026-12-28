@@ -1,83 +1,45 @@
-//! The USR-DR134 settings plestev manages, as the command line and the configuration take
-//! them, and what applying them to a gateway would change.
+//! Command-line settings for the USR-DR134 and what applying them would change.
 
 use std::num::NonZeroU16;
 
 use clap::Args;
 use plestev_devices::gateway::{
     DataBits, StopBits,
-    dr134::{
-        Baud, DEFAULT_PASSWORD, DEFAULT_USER, Mac, ModbusMode, Name, Parameters, Parity,
-        PollTimeout,
-    },
+    dr134::{Baud, ModbusMode, Name, Parameters, Parity, PollTimeout},
 };
-use serde::Deserialize;
 
 use super::client::Gateway;
-use crate::gateway::{Change, changes, checked, number, or_unknown, parsed};
-
-/// A USR-DR134 to bring to its settings when the service starts.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GatewayConfig {
-    /// HOST or HOST:PORT of the web interface, which defaults to port 80.
-    pub host: String,
-    /// Refuse to write to a gateway with another MAC address.
-    #[serde(default, deserialize_with = "parsed")]
-    pub mac: Option<Mac>,
-    #[serde(default = "default_user")]
-    pub user: String,
-    #[serde(default = "default_password")]
-    pub password: String,
-    #[serde(default)]
-    pub settings: Settings,
-}
-
-fn default_user() -> String {
-    DEFAULT_USER.to_owned()
-}
-
-fn default_password() -> String {
-    DEFAULT_PASSWORD.to_owned()
-}
+use crate::gateway::{Change, changes, number, or_unknown};
 
 /// The settings plestev manages. Network settings stay with the web interface, because a
 /// wrong address would cut the gateway off.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Args, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Args)]
 pub struct Settings {
     /// Name shown in the web interface: up to 14 letters, digits, spaces, '-', '_' or '.'.
     #[arg(long)]
-    #[serde(deserialize_with = "parsed")]
     pub name: Option<Name>,
     /// TCP port for Modbus TCP clients.
     #[arg(long)]
     pub modbus_port: Option<NonZeroU16>,
     /// Serial baud rate, 600 to 230400.
     #[arg(long, value_parser = number::<u32, Baud>)]
-    #[serde(deserialize_with = "checked::<_, u32, _>")]
     pub baud: Option<Baud>,
     /// none, even, odd, mark or space.
     #[arg(long)]
-    #[serde(deserialize_with = "parsed")]
     pub parity: Option<Parity>,
     /// 5 to 8.
     #[arg(long, value_parser = number::<u8, DataBits>)]
-    #[serde(deserialize_with = "checked::<_, u8, _>")]
     pub data_bits: Option<DataBits>,
     /// 1 or 2.
     #[arg(long, value_parser = number::<u8, StopBits>)]
-    #[serde(deserialize_with = "checked::<_, u8, _>")]
     pub stop_bits: Option<StopBits>,
     /// What the gateway does with Modbus: off, simple, multi-host, custom-polling or
     /// light-edge.
     #[arg(long)]
-    #[serde(deserialize_with = "parsed")]
     pub mode: Option<ModbusMode>,
     /// How long the gateway waits for a serial reply before it serves the next request; at
     /// least 50 ms.
     #[arg(long, value_parser = number::<u16, PollTimeout>)]
-    #[serde(deserialize_with = "checked::<_, u16, _>")]
     pub poll_timeout_ms: Option<PollTimeout>,
     /// The gap the gateway leaves between serial requests.
     #[arg(long)]

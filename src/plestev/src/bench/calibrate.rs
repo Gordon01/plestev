@@ -183,10 +183,12 @@ async fn run_in(args: Args, config: Option<&Path>, root: &Path, out: &mut dyn Wr
         "Read-only preflight passed. Idle checks do not prove the meter can detect flow.",
     );
     let sweep = Sweep::new(&installation, branch, settings, &mut file, out, started)?;
-    let acquisition =
-        acquire_until(sweep, deadline, tokio::signal::ctrl_c(), args.learn_shut).await?;
-    let (points, output) = match (acquisition, output) {
-        (Acquisition::Shut(percent), None) => {
+    let (points, output) = match output {
+        None => {
+            let percent = acquire_until(sweep, deadline, tokio::signal::ctrl_c(), async |sweep| {
+                sweep.learn_shut().await
+            })
+            .await?;
             event(
                 &mut file,
                 settings,
@@ -203,8 +205,13 @@ async fn run_in(args: Args, config: Option<&Path>, root: &Path, out: &mut dyn Wr
             );
             return Ok(());
         }
-        (Acquisition::Calibration(points), Some(output)) => (points, output),
-        _ => unreachable!("acquisition and output use the same mode"),
+        Some(output) => (
+            acquire_until(sweep, deadline, tokio::signal::ctrl_c(), async |sweep| {
+                sweep.collect().await
+            })
+            .await?,
+            output,
+        ),
     };
     progress(
         out,
@@ -354,12 +361,12 @@ fn event_on_failure(
     }
 }
 
-async fn acquire_until(
+async fn acquire_until<T>(
     mut sweep: Sweep<'_>,
     deadline: Instant,
     interrupt: impl Future<Output = std::io::Result<()>>,
-    learn_shut: bool,
-) -> Result<Acquisition> {
+    acquire: impl AsyncFnOnce(&mut Sweep<'_>) -> Result<T>,
+) -> Result<T> {
     let settings = sweep.settings;
     writeln!(sweep.csv, "{CSV_HEADER}")?;
     sweep.record_event(None, "settings", &format!("{settings:?}"))?;
@@ -370,7 +377,7 @@ async fn acquire_until(
             Err(error) => Err(anyhow::Error::new(error).context("listen for Ctrl+C")),
         },
         _ = time::sleep_until(deadline) => Err(Stop::Deadline.into()),
-        result = sweep.acquire(learn_shut) => result,
+        result = acquire(&mut sweep) => result,
     };
     if result.is_ok() && sweep.meter_progress.last_proven().is_none() {
         let error = CloseError::FlowUnverified(sweep.meter.unit()).into();
@@ -383,12 +390,11 @@ async fn acquire_until(
         );
         return Err(error);
     }
-    if let Err(error) = &result {
-        event_on_failure(sweep.csv, settings, sweep.started, "aborted", error);
-    }
-    if let Err(error) = &result
-        && sweep.armed
-    {
+    let Err(error) = &result else {
+        return result;
+    };
+    event_on_failure(sweep.csv, settings, sweep.started, "aborted", error);
+    if sweep.armed {
         let reason = if matches!(error.downcast_ref::<Stop>(), Some(Stop::Interrupted)) {
             "Interrupted."
         } else {
@@ -454,11 +460,6 @@ async fn acquire_until(
     result
 }
 
-enum Acquisition {
-    Calibration(Vec<Point>),
-    Shut(u8),
-}
-
 #[derive(PartialEq, Eq)]
 enum FlowEvidence {
     Growth,
@@ -504,13 +505,6 @@ impl<'a> Sweep<'a> {
             name,
             detail,
         )?)
-    }
-
-    async fn acquire(&mut self, learn_shut: bool) -> Result<Acquisition> {
-        if learn_shut {
-            return self.learn_shut().await.map(Acquisition::Shut);
-        }
-        self.collect().await.map(Acquisition::Calibration)
     }
 
     async fn learn_shut(&mut self) -> Result<u8> {

@@ -25,8 +25,8 @@ use super::args::{Args, Settings};
 use super::curve::{Calibration, Point};
 use super::output::{Output, PublishMode};
 use super::{
-    Acquisition, COARSE, SHORT_WINDOW, STEP, Sample, Stop, Sweep, WindowFlow, acquire_until,
-    load_config, rate_lpm, resolution_lpm, run_in, sampling, skips_opening_change, steady_halves,
+    COARSE, SHORT_WINDOW, STEP, Sample, Stop, Sweep, WindowFlow, acquire_until, load_config,
+    rate_lpm, resolution_lpm, run_in, sampling, skips_opening_change, steady_halves,
 };
 
 fn parse(options: &[&str]) -> Result<Args, clap::Error> {
@@ -254,11 +254,10 @@ async fn acquire(
     let started = Instant::now();
     let deadline = started + Duration::from_secs(settings.max_seconds.into());
     let sweep = Sweep::new(installation, branch, settings, csv, out, started)?;
-    let Acquisition::Calibration(points) = acquire_until(sweep, deadline, interrupt, false).await?
-    else {
-        unreachable!("test requested a calibration")
-    };
-    Ok(points)
+    acquire_until(sweep, deadline, interrupt, async |sweep| {
+        sweep.collect().await
+    })
+    .await
 }
 
 #[tokio::test(start_paused = true)]
@@ -323,7 +322,7 @@ async fn shut_experiment_returns_to_zero_if_no_positive_target_is_available() {
         sweep,
         started + Duration::from_secs(settings.max_seconds.into()),
         pending(),
-        true,
+        async |sweep| sweep.learn_shut().await,
     )
     .await;
     assert!(

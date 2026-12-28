@@ -705,6 +705,13 @@ impl Simulator {
             .change_valve(gateway, unit, |valve| valve.restart_on_reversals(reversals))
     }
 
+    pub fn use_wet_valve_restarts(&self, gateway: &str, unit: u8, seed: u64) -> Result<()> {
+        self.state
+            .lock()
+            .expect("simulated plant mutex poisoned")
+            .change_valve(gateway, unit, |valve| valve.use_wet_restarts(seed))
+    }
+
     pub fn use_bench_valve_feedback(
         &self,
         gateway: &str,

@@ -1444,6 +1444,45 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn stop_resends_an_unset_target_after_a_seeded_wet_restart() {
+        let config = config();
+        let cold = config.valves.iter().find(|valve| valve.unit == 71).unwrap();
+        let adapter = ModbusAdapter::connect(&config, Mode::Simulate)
+            .await
+            .unwrap();
+        let mut runner = OutletRunner::start(&config, adapter, &HashMap::new()).await;
+        start(&mut runner, 0);
+        run_for(&mut runner, Duration::from_secs(15)).await;
+        assert_eq!(runner.controllers()[0].state_name(), "regulating");
+        runner
+            .simulator()
+            .unwrap()
+            .use_wet_valve_restarts(&cold.gateway, cold.unit, 2)
+            .unwrap();
+        let mut bytes = Vec::new();
+        let mut trace = Trace::new(&mut bytes).unwrap();
+
+        runner
+            .controller(0)
+            .unwrap()
+            .stop(TokioInstant::now().into_std());
+        runner.react(0, Some(&mut trace)).await.unwrap();
+        for _ in 0..80 {
+            crate::advance_test_time(Duration::from_millis(250)).await;
+            runner.cycle(Some(&mut trace)).await.unwrap();
+        }
+
+        let trace = String::from_utf8(bytes).unwrap();
+        assert!(
+            trace
+                .lines()
+                .any(|line| line.contains(",target_resent,") && line.contains("channel=1"))
+        );
+        assert_eq!(runner.controllers()[0].state_name(), "off");
+        assert_eq!(valve_targets(&runner.io.read_all().await), (0, 0));
+    }
+
     /// A shower whose cold valve has learned `candidates` from earlier Stops.
     async fn parking_shower(candidates: [u16; 2]) -> OutletRunner {
         let mut config = config();

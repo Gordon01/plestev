@@ -13,11 +13,6 @@ Those CSVs are git-ignored and remain on the working machine.
 Compare model changes against the
 [simulator replay baseline](mixing/README.md#simulator-replay-baseline).
 
-- **Restarts under flow.** The simulator restarts a controller only at
-  double reversals, on request. With water flowing, the bench restarted at
-  18 of 31 reversing moves and 9 of 27 continuing moves, and valve 71 often
-  lost its target again on the re-send. Add a seeded, probabilistic restart
-  model with these rates so regulation and Stop see realistic re-sends.
 - **Imperfect bus.** Add seeded reply latency and lost replies to the
   simulated gateways, fitted to the traces: 0.69–1.41 s median sample
   intervals by topology, tails up to 4 s, and 11–18 failed reads per live

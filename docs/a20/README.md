@@ -224,6 +224,15 @@ Later that day, under closed-loop control in the
 54 targets in 22 minutes. 14 came within 1.5 s of an
 earlier re-send to the same valve; once, valve 71 needed five in a row.
 
+The opt-in wet simulator draws once per effective target change, at the
+start of motion rather than at an inferred point in the recorded poll
+interval. It uses 18/31 for a reversal of the previous commanded direction
+and 9/27 otherwise (also for the first move). It treats a resend separately:
+valve 70 accepts it, and valve 71 has a roughly one-in-three chance of
+losing it again, at most four times after the initial loss. This is a stress
+profile for a water-connected run, including start and closure, not a
+prediction of which write will be lost. It does not suppress bus replies.
+
 ### Valve 70
 
 Unit 70 is a new DN20 valve for the hot branch with meter 50. These tests

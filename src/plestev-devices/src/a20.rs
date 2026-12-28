@@ -111,6 +111,48 @@ pub enum BenchFeedback {
 }
 
 #[derive(Debug)]
+struct WetRestarts {
+    rng: fastrand::Rng,
+    previous_opening: Option<bool>,
+    lost_target: Option<u16>,
+    repeat_losses: u8,
+    pending: bool,
+}
+
+impl WetRestarts {
+    fn write_target(&mut self, target: u16) {
+        self.pending = true;
+        if self.lost_target != Some(target) {
+            self.lost_target = None;
+            self.repeat_losses = 0;
+        }
+    }
+
+    fn loses_move(&mut self, unit: u8, target: u16, opening: bool) -> bool {
+        if !std::mem::take(&mut self.pending) {
+            return false;
+        }
+        let lost = if self.lost_target == Some(target) {
+            let lost = unit == 71 && self.repeat_losses < 4 && self.rng.u32(..3) == 0;
+            self.repeat_losses += u8::from(lost);
+            lost
+        } else {
+            let reverses = self
+                .previous_opening
+                .replace(opening)
+                .is_some_and(|last| last != opening);
+            if reverses {
+                self.rng.u32(..31) < 18
+            } else {
+                self.rng.u32(..27) < 9
+            }
+        };
+        self.lost_target = lost.then_some(target);
+        lost
+    }
+}
+
+#[derive(Debug)]
 pub struct Valve {
     unit: u8,
     target: Option<u16>,
@@ -129,6 +171,7 @@ pub struct Valve {
     stalled: bool,
     /// Reversals of both the drive and the controller still to come that restart the controller.
     failing_reversals: u8,
+    wet_restarts: Option<WetRestarts>,
     /// Seconds left of the controller's start-up, while the feedback reads 0.
     booting_seconds: Option<f64>,
     /// Reads still to come that get no reply. Reading changes nothing else, so it counts them
@@ -151,6 +194,7 @@ impl Valve {
             commanded: -1.0,
             stalled: false,
             failing_reversals: 0,
+            wet_restarts: None,
             booting_seconds: None,
             unanswered_reads: Cell::new(0),
             bench_feedback: None,
@@ -166,6 +210,17 @@ impl Valve {
     /// last motion and the controller's last move, as the bench valve did at more than half.
     pub fn restart_on_reversals(&mut self, reversals: u8) {
         self.failing_reversals = reversals;
+    }
+
+    /// Simulate target loss on the wet bench, with repeat losses on unit 71.
+    pub fn use_wet_restarts(&mut self, seed: u64) {
+        self.wet_restarts = Some(WetRestarts {
+            rng: fastrand::Rng::with_seed(seed),
+            previous_opening: None,
+            lost_target: None,
+            repeat_losses: 0,
+            pending: false,
+        });
     }
 
     /// Leaves the next `reads` reads unanswered, as the bench valve left one at a few of its
@@ -227,9 +282,19 @@ impl Valve {
             self.velocity = 0.0;
             return;
         };
-        let direction = (goal - self.position).signum();
+        let travel = goal - self.position;
+        let direction = travel.signum();
         if direction != self.heading && direction != self.commanded && self.failing_reversals > 0 {
             self.failing_reversals -= 1;
+            self.restart();
+            return;
+        }
+        if travel != 0.0
+            && self.reversing_seconds.is_none()
+            && let Some(wet) = &mut self.wet_restarts
+            && let Some(target) = self.target
+            && wet.loses_move(self.unit, target, travel > 0.0)
+        {
             self.restart();
             return;
         }
@@ -387,6 +452,11 @@ impl Device for Valve {
             match write {
                 Write::Address(unit) => self.unit = unit,
                 Write::Target(target) => {
+                    if self.target != Some(target)
+                        && let Some(wet) = &mut self.wet_restarts
+                    {
+                        wet.write_target(target);
+                    }
                     self.target = Some(target);
                     self.command(target);
                 }
@@ -408,6 +478,69 @@ mod tests {
 
     fn feedback(valve: &Valve) -> u16 {
         valve.read_holding(POSITION_FEEDBACK, 1).unwrap()[0]
+    }
+
+    fn try_move(valve: &mut Valve, target: u16) -> bool {
+        valve.write_registers(POSITION_SETTING, &[target]).unwrap();
+        valve.step(5.0);
+        valve.read_holding(POSITION_SETTING, 1).unwrap()[0] == UNSET_TARGET
+    }
+
+    #[test]
+    fn wet_restart_rates_distinguish_reversals_and_bound_repeat_losses() {
+        const SEEDS: u32 = 2048;
+        let mut losses = [0; 2];
+        let mut repeat_losses = 0;
+        for seed in 0..SEEDS {
+            for (bucket, target) in [1200, 3200].into_iter().enumerate() {
+                let mut valve = Valve::new(71).unwrap();
+                valve.use_wet_restarts(u64::from(seed));
+                let mut retries = 0;
+                while try_move(&mut valve, 2400) {
+                    retries += 1;
+                    assert!(retries <= 5);
+                }
+                assert_eq!(feedback(&valve), 2400);
+                if try_move(&mut valve, target) {
+                    losses[bucket] += 1;
+                    assert_eq!(feedback(&valve), 2400);
+                    let mut retries = 0;
+                    while try_move(&mut valve, target) {
+                        retries += 1;
+                        assert!(retries <= 4);
+                    }
+                    repeat_losses += u32::from(retries > 0);
+                }
+                assert_eq!(feedback(&valve), target);
+            }
+        }
+        for (observed, expected) in losses.into_iter().zip([18.0 / 31.0, 9.0 / 27.0]) {
+            let rate = f64::from(observed) / f64::from(SEEDS);
+            assert!((rate - expected).abs() < 0.035, "{rate}");
+        }
+        let rate = f64::from(repeat_losses) / f64::from(losses.iter().sum::<u32>());
+        assert!((rate - 1.0 / 3.0).abs() < 0.045, "{rate}");
+    }
+
+    #[test]
+    fn ignored_and_duplicate_writes_do_not_advance_the_wet_restart_sequence() {
+        for seed in 0..32 {
+            let mut plain = Valve::new(70).unwrap();
+            let mut noisy = Valve::new(70).unwrap();
+            plain.use_wet_restarts(seed);
+            noisy.use_wet_restarts(seed);
+            assert!(!try_move(&mut noisy, 80));
+            for target in [2400, 3200, 1800, 0] {
+                let lost = try_move(&mut plain, target);
+                noisy.write_registers(POSITION_SETTING, &[target]).unwrap();
+                assert_eq!(lost, try_move(&mut noisy, target));
+                if lost {
+                    assert!(!try_move(&mut plain, target));
+                    assert!(!try_move(&mut noisy, target));
+                }
+                assert_eq!(feedback(&noisy), feedback(&plain));
+            }
+        }
     }
 
     #[test]
